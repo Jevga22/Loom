@@ -68,21 +68,7 @@ For each page the runner replays the prefix up to the first difference, then rem
 
 The final JSON groups contain the seeds and a reduced example for each combination of remaining view structure and actions. Check these examples against the renderers to confirm the cause. When the white host reveals a difference in an otherwise uniform capture, the report includes the host and reduction keeps it. Unavailable captures and failures to repeat are reported separately. Any difference or error gives a nonzero exit.
 
-## Pointer tilt
-
-Run `python3 -B rust/runtime-proof/check_pixel_tilt.py SWIFT_RECORDER NATIVE_RECORDER` to compare a card that follows the pointer. Its test block uses `hover(x, y)`, which the recorder delivers to the desktop surface as a pointer move and the Rust runtime takes as `PageLayout::point_at`. Each page is hovered at six points and then far outside, with frame steps between, so the lean, the settling and the return to rest are compared at both scales. The pages cover pitch, yaw, perspective, origin, scale, depth, fit, thickness, shift, rotate, the return spring, raw, the colors of a tint along both axes, clips, shadows and two layers of one card.
-
-## Tooltips
-
-Run `python3 -B rust/runtime-proof/check_pixel_tooltips.py SWIFT_RECORDER NATIVE_RECORDER` to compare the tooltip of a view at the backing scales 1, 1.25, 1.5 and 2. The pointer rests at the middle and near the edges of the window until the tooltip is open, then until it has closed. The pages cover one word, wrapped text, lines of their own, more than twenty lines, Hebrew, Arabic, emoji, light and dark, a window smaller than the tooltip, a right-to-left page and a tooltip that moves on to its neighbour. An LPX1 header carries a scale of 1 or 2 as it is and any other scale in hundredths.
-
-## Zoomed pictures
-
-Run `python3 -B rust/runtime-proof/check_pixel_zoomed_pictures.py SWIFT_RECORDER NATIVE_RECORDER` to compare pictures that a transform makes larger, smaller, turned, mirrored or uneven, at the backing scales 1, 1.25, 1.5 and 2. Every picture is drawn with the samplings `linear`, `nearest` and `trilinear`, with its own transform and inside a group that has it. A box and a word go through the same transforms.
-
 ## Hosted media
-
-Run `python3 -B rust/runtime-proof/check_hosted_resize.py SWIFT_RECORDER NATIVE_RECORDER` to check requested sizes, padding and sampling during a resize. The test supplies stripes at the two layout sizes and checks every intermediate checkpoint on both scales. It is separate from the page corpus.
 
 With a Telegram checkout, the runner supplies Resources/tgs to both captures. Set LOOM_PROOF_SLOT_ROOT to the equivalent directory for a standalone checkout. The generated layout scenarios use the desktop benchmark’s sticker and emoji frames. Both hosts use the recorded clock. An undecodable bundled animation fails the capture.
 
@@ -92,7 +78,7 @@ A visible match requires a nonuniform checkpoint at each backing scale. If a mat
 
 To replay a group, append `--previous FULL.jsonl --cause 'hosted slot'` to the pixels.py invocation. Use an exact first-causes.tsv label and repeat --cause for a union. The previous results select source paths. Each replay uses the local bundles, projection and renderer binaries.
 
-Set `LOOM_PROOF_ACTIVE=1` for scripts that need an active window, such as particle emitters. Both recorders then paint at every explicit checkpoint, including steps between scheduled animation frames. The default remains inactive. Run `python3 -B rust/runtime-proof/check_pixel_active.py SWIFT_RECORDER NATIVE_RECORDER` to verify both states and both scales.
+Set `LOOM_PROOF_ACTIVE=1` for scripts that need an active window, such as particle emitters. Both recorders then paint at every explicit checkpoint, including steps between scheduled animation frames. The default remains inactive.
 
 On the farm, pixels.py shares completed Swift streams in ~/farm/handover/loom-rust-tools/swift-frames. Set --swift-frames DIR or LOOM_SWIFT_FRAMES elsewhere. Use --no-swift-frames to measure independent Swift repeats. Use the same recorder executable and frozen catalog for all lanes. Keep input directories, the recorder, and its library search paths immutable during a run. Each new pixels.py command resolves the libraries again. On Windows, the Swift toolchain’s `llvm-readobj` reads the recorder’s PE imports without loading it; the key conservatively fingerprints the existing candidates for each directly imported Loom DLL in the executable directory, standard Windows locations, working directory and PATH. A missing reader or unresolved imported Loom DLL fails the cache lookup; use `--no-swift-frames` for an independent replay. The key includes the bundle contents, scale, backing, recorder and linked Loom libraries on macOS, Linux ELF and Windows PE recorders, profile and selected resources. Only the selected day and night directories contribute catalog bytes. A writer validates every Swift frame and the process exit before atomically publishing a compressed stream. The comparison still checks the current Rust stream against each byte, including the hosted slot audit.
 
@@ -104,4 +90,4 @@ When a replay using fresh drawing replies reaches an archived move without a des
 
 When a view-size retry encounters an unrecorded action, the recorder collects the calls made while drawing at that scale. It compares again from the first checkpoint and keeps the action failure in `drawingError`.
 
-While drawing, `theme.scale` is recorded at the backing scale being drawn, and every `effects.fly` and `effects.play` call with the handlers it sends and when. Run `python3 -B rust/runtime-proof/check_pixel_drawing_answers.py SWIFT_RECORDER NATIVE_RECORDER` to compare a page that measures text, reads both theme sources beside a bound host source and flies a sticker. Recording swaps the libraries of the open page, which binds its sources again. A source call the swap repeats with the same arguments is recorded once.
+While drawing, `theme.scale` is recorded at the backing scale being drawn, and every `effects.fly` and `effects.play` call with the handlers it sends and when. Recording swaps the libraries of the open page, which binds its sources again. A source call the swap repeats with the same arguments is recorded once.

@@ -284,3 +284,55 @@ TokenField("To", text: $text, tokens: [["id": 1, "title": "Alice"]], failed: fai
     screen.set("failed", Input::List(&[]));
     assert_eq!(sample(&screen), (false, false));
 }
+
+#[test]
+fn people_removed_one_after_another_leave_from_their_places_in_both_directions() {
+    use loom_runtime::{layout::box_model::Size, page::Surface};
+    let people = [(1, "Alice"), (2, "Bob"), (3, "Christopher"), (4, "Dora")].map(|(id, title)| format!(r#"["id": {id}, "title": "{title}"]"#));
+    let open = |people: &[String], right_to_left: bool| {
+        let source = format!(
+            r#"state text = ""
+state people = [{}]
+on remove() {{ people = filter(people, p => p.id != people[0].id) }}
+TokenField("To", text: $text, tokens: people).id("people").frame(width: 200, height: 140)"#,
+            people.join(", ")
+        );
+        let mut screen = desktop_input::Screen::open(&source, Surface { viewport: Size { width: 200., height: 140. }, right_to_left, ..Surface::default() });
+        screen.page.set_native_loops();
+        screen.page.set_scene_only(true);
+        screen.surface.resources += 1;
+        screen.frame_at(1.);
+        screen
+    };
+    let chips = |screen: &desktop_input::Screen| {
+        let page = screen.page.snapshot().unwrap();
+        let instance = screen.page.named_instance("people").unwrap();
+        page.display.drawing().unwrap().token_field(instance).unwrap().chips.clone()
+    };
+    let places = |screen: &desktop_input::Screen| chips(screen).into_iter().map(|chip| (chip.id, chip.leaving, chip.frame)).collect::<Vec<_>>();
+    let shown = [false, true].map(|right_to_left| {
+        let mut screen = open(&people, right_to_left);
+        let all = places(&screen);
+        screen.frame_at(2.);
+        screen.send("remove", &[]);
+        screen.settle();
+        let first = places(&screen);
+        assert_eq!(first[0], (1, true, all[0].2), "{right_to_left}");
+        assert_eq!(first[1..], places(&open(&people[1..], right_to_left)), "{right_to_left}");
+        screen.frame_at(2.07);
+        screen.send("remove", &[]);
+        screen.settle();
+        let second = places(&screen);
+        assert_eq!(second[..2], [(1, true, all[0].2), (2, true, first[1].2)], "{right_to_left}");
+        assert_eq!(second[2..], places(&open(&people[2..], right_to_left)), "{right_to_left}");
+        assert!(chips(&screen).iter().all(|chip| chip.pose.is_some()), "{right_to_left}");
+        screen.frame_at(4.);
+        screen.surface.resources += 1;
+        screen.frame_at(4.1);
+        let rest = chips(&screen);
+        assert_eq!(places(&screen), second[2..], "{right_to_left}");
+        assert!(rest.iter().all(|chip| chip.pose.is_none()), "{right_to_left}");
+        second
+    });
+    assert_eq!(shown[0], shown[1]);
+}

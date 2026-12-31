@@ -235,4 +235,27 @@ mod tests {
         assert!(tooltip.prepare_live(&mut drawing, &mut paragraphs, Some(tip)).is_err());
         assert!(drawing.is_none());
     }
+
+    #[test]
+    fn a_tooltip_holds_every_kind_of_text_inside_its_frame_and_the_window() {
+        let _guard = crate::desktop::media::tests::exclusive();
+        crate::desktop::text::tests::install_bundled();
+        for (text, lines, rtl) in [
+            ("12:30", 1..=1, false), ("Love \u{2764}\u{fe0f} \u{1f600} it", 1..=1, false), ("Zoom \u{5d4}\u{5d2}\u{5d3}\u{5dc}\u{5d4} 125%", 1..=1, false),
+            ("Donaudampfschifffahrtsgesellschaftskapitaenswitwenrentenauszahlungsstelle", 2..=3, false),
+            ("\u{62a}\u{635}\u{644} \u{627}\u{644}\u{631}\u{633}\u{627}\u{626}\u{644} \u{641}\u{64a} \u{647}\u{630}\u{647} \u{627}\u{644}\u{62f}\u{631}\u{62f}\u{634}\u{629} \u{628}\u{62f}\u{648}\u{646} \u{635}\u{648}\u{62a} \u{62d}\u{62a}\u{649} \u{635}\u{628}\u{627}\u{62d} \u{627}\u{644}\u{63a}\u{62f} \u{641}\u{64a} \u{627}\u{644}\u{633}\u{627}\u{639}\u{629} \u{627}\u{644}\u{62a}\u{627}\u{633}\u{639}\u{629}", 2..=4, true),
+        ] {
+            let (mut tooltip, mut paragraphs, mut drawing) = (Tooltip::default(), Paragraphs::default(), None);
+            let mut tip = live(text);
+            tip.viewport = Size { width: 200., height: 240. };
+            tooltip.prepare_live(&mut drawing, &mut paragraphs, Some(tip)).unwrap();
+            let list = drawing.as_ref().unwrap().list();
+            let frame = list.quads[0].shape.frame;
+            assert!(lines.contains(&list.text.len()), "{text}: {}", list.text.len());
+            assert!(frame.x >= 0. && frame.x + frame.width <= 200., "{text}: {frame:?}");
+            assert!(list.text.iter().all(|line| f64::from(line.x) >= frame.x + 7.9 && f64::from(line.baseline) < frame.y + frame.height), "{text}");
+            let left = list.text.iter().map(|line| line.x).fold(f32::INFINITY, f32::min);
+            assert_eq!(list.text.iter().any(|line| line.x > left + 1.), rtl, "{text}");
+        }
+    }
 }

@@ -24,14 +24,8 @@ public struct LoomMarkdown {
             return LoomMarkdown(string: text, bold: [], links: [])
         }
         let string = result.string()
-        let boldCount = result.number()
-        var bold: [NSRange] = []
-        bold.reserveCapacity(boldCount)
-        for _ in 0..<boldCount { bold.append(result.range()) }
-        let linkCount = result.number()
-        var links: [(NSRange, String)] = []
-        links.reserveCapacity(linkCount)
-        for _ in 0..<linkCount { links.append((result.range(), result.string())) }
+        let bold = (0..<result.number()).map { _ in result.range() }
+        let links = (0..<result.number()).map { _ in (result.range(), result.string()) }
         return LoomMarkdown(string: string, bold: bold, links: links)
     }
 
@@ -46,11 +40,8 @@ public struct LoomMarkdown {
             append(text, nil)
             return
         }
-        while true {
-            let kind = result.byte()
-            if kind == 0 { return }
-            let piece = result.string()
-            append(piece, kind == 2 ? result.string() : nil)
+        while case let kind = result.byte(), kind != 0 {
+            append(result.string(), kind == 2 ? result.string() : nil)
         }
     }
 }
@@ -69,9 +60,8 @@ private struct MarkdownResult {
     }
 
     mutating func number() -> Int {
-        let i = position
-        position += 4
-        return Int(UInt32(bytes[i]) | UInt32(bytes[i + 1]) << 8 | UInt32(bytes[i + 2]) << 16 | UInt32(bytes[i + 3]) << 24)
+        defer { position += 4 }
+        return Int(UInt32(bytes[position]) | UInt32(bytes[position + 1]) << 8 | UInt32(bytes[position + 2]) << 16 | UInt32(bytes[position + 3]) << 24)
     }
 
     mutating func range() -> NSRange {
@@ -80,9 +70,8 @@ private struct MarkdownResult {
 
     mutating func string() -> String {
         let count = number()
-        let start = position
-        position += count
-        return String(decoding: bytes[start..<position], as: UTF8.self)
+        defer { position += count }
+        return String(decoding: bytes[position..<position + count], as: UTF8.self)
     }
 
     mutating func byte() -> UInt8 {

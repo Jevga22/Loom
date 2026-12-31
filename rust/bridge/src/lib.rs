@@ -265,7 +265,6 @@ pub use clock::{FiniteTrack, continue_window_track, window_track};
 mod scroll;
 mod menu;
 mod menu_stack;
-mod surface_menu;
 mod find_text;
 mod flight;
 pub use flight::drop_look;

@@ -793,7 +793,7 @@ impl<'doc> Page<'doc> {
     }
 
     /// A page under an effect budget leaves its emitters to the host, which holds them to it.
-    pub fn set_hosts_emitters(&mut self, hosts: bool) {
+    pub fn set_hosts_emitters(&mut self, hosts: Option<crate::display::EmitterBudget>) {
         if self.layout.hosts_emitters != hosts {
             self.layout.hosts_emitters = hosts;
             self.invalidate_host_layout();
@@ -1773,20 +1773,19 @@ impl<'doc> Page<'doc> {
         }
     }
 
-    pub fn adjust_step(&mut self, identity: u64, direction: i32) -> Option<usize> {
-        use crate::controls::widgets::Kind::StepSlider;
+    pub fn adjust_step(&mut self, identity: u64, direction: i32) -> Option<Input<'static>> {
+        use crate::controls::widgets::Kind::{Slider, StepSlider};
         self.sync_controls().ok()?;
         let state = self.interaction.as_mut()?;
         let id = InstanceId(identity);
-        let instance = state.view.targets().iter().position(|target| {
-            target.identity == id && target.control.kind == StepSlider && !target.control.disabled && !target.control.busy
-        })? as u32;
+        let (instance, kind) = state.view.targets().iter().enumerate().find_map(|(instance, target)| {
+            let control = &target.control;
+            (target.identity == id && matches!(control.kind, Slider | StepSlider) && !control.disabled && !control.busy)
+                .then_some((instance as u32, control.kind))
+        })?;
         match state.controls.adjust(instance, id, direction)? {
-            Change::Pick { index, .. } => Some(index),
-            Change::Adjust { .. } => match state.actions.adjustment(&self.session, instance, StepSlider, direction).ok()?? {
-                Input::Int(index) => usize::try_from(index).ok(),
-                _ => None,
-            },
+            Change::Pick { index, .. } => Some(Input::Int(index as i64)),
+            Change::Adjust { .. } => state.actions.adjustment(&self.session, instance, kind, direction).ok()?,
             _ => None,
         }
     }
@@ -3418,6 +3417,11 @@ impl<'doc> Page<'doc> {
 
     pub fn wheel_targets(&mut self, point: Point, dx: f64, dy: f64, paging: Option<crate::controls::batch::PagerInput>) -> Result<crate::controls::batch::WheelTargets> {
         self.after_slide(None, |controls, scene, _| controls.wheel_targets(scene, point, dx, dy, paging))
+    }
+
+    pub fn scrolls_at(&mut self, point: Point, room: Option<FieldRoom>) -> Result<crate::controls::batch::ScrollsAt> {
+        let in_field = self.wheel_is_over_field(room, point)?;
+        self.after_slide(None, |controls, scene, _| controls.scrolls_at(scene, point, in_field))
     }
 
     pub fn wheel_handler(&mut self, point: Point, slide: Option<Scroll>) -> Result<Option<u32>> {
@@ -5262,7 +5266,7 @@ impl<'doc> Page<'doc> {
         let changes = props.iter().any(|p| p.key == 36 && p.action.is_some());
         let text = self.layout.content(&self.session, instance)?.0;
         let typing = match &mut interaction.typing {
-            Some(typing) if typing.identity == identity && typing.secure() == secure => typing,
+            Some(typing) if typing.identity == identity && typing.secure() == secure && typing.secret == (secure || has_secret_name) => typing,
             slot => slot.insert(Typing::field(identity, &text, multiline, limit, system, secure)),
         };
         typing.is_search = search;

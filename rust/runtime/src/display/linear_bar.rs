@@ -538,6 +538,7 @@ mod tests {
             ("align", Input::Text("center")),
             ("round", Input::Bool(true)),
             ("radius", Input::Int(0)),
+            ("minimum", Input::Bool(true)),
             ("preview", Input::Double(0.6)),
             ("previewColor", Input::Text("#ff0000")),
             ("ranges", Input::List(&ranges)),
@@ -558,6 +559,7 @@ mod tests {
         assert_eq!(bar.options.align, Align::Center);
         assert!(bar.options.round);
         assert_eq!(bar.options.radius, Some(0.));
+        assert!(bar.options.minimum);
         assert_eq!(
             bar.options.ranges,
             [Range {
@@ -567,6 +569,41 @@ mod tests {
         );
         assert_eq!(bar.options.preview, Some(0.6));
         assert_eq!(theme.rgba(bar.preview), [1., 0., 0., 1.]);
+    }
+
+    #[test]
+    fn endless_ranges_are_clamped_and_ranges_without_a_number_are_dropped() {
+        let constants = Constants::default();
+        let mut arena = Arena::default();
+        let ranges = [
+            Input::List(&[Input::Text("-inf"), Input::Text("inf")]),
+            Input::List(&[Input::Text("nan"), Input::Int(1)]),
+            Input::List(&[Input::Int(0), Input::Double(f64::NAN)]),
+        ];
+        let record = Input::Record(&[("ranges", Input::List(&ranges))]).value(&constants, &mut arena).unwrap();
+        let mut theme = Theme::standard(false);
+        for (record, ranges) in [(record, vec![Range { start: -1e7, end: 1e7 }]), (Value::Null, vec![])] {
+            let bar = Bar::read(Values { constants: &constants, arena: &arena }, record, None, &mut theme).unwrap();
+            assert_eq!(bar.options, LinearOptions { ranges, ..Default::default() });
+        }
+    }
+
+    #[test]
+    fn playback_needs_a_duration_and_truncates_a_seek_that_fits() {
+        let constants = Constants::default();
+        let read = |fields: &[(&str, Input<'_>)]| {
+            let mut arena = Arena::default();
+            let record = Input::Record(fields).value(&constants, &mut arena).unwrap();
+            Bar::read_playback(Values { constants: &constants, arena: &arena }, Some(record)).unwrap()
+        };
+        assert_eq!(read(&[("begin", Input::Int(1))]), None);
+        let whole = Playback { duration: 30., begin: Some(9.), offset: 3., speed: 2., seek: Some(7) };
+        let fields = [("duration", Input::Int(30)), ("speed", Input::Int(2)), ("begin", Input::Int(9)), ("seek", Input::Int(7)), ("offset", Input::Int(3))];
+        assert_eq!(read(&fields), Some(whole));
+        let plain = Playback { duration: 10., begin: None, offset: 0., speed: 1., seek: None };
+        for (seek, whole) in [(2.9, Some(2)), (1e300, None), (-1e300, None), (f64::INFINITY, None), (f64::NAN, None)] {
+            assert_eq!(read(&[("seek", Input::Double(seek)), ("duration", Input::Int(10))]), Some(Playback { seek: whole, ..plain }));
+        }
     }
 
     #[test]

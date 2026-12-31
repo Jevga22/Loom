@@ -378,8 +378,14 @@ fn field_reply(live: &mut super::LivePage, question: &[Input<'_>], header: Vec<u
         w.floats(&[x, y, width, height])?;
         return Some(w.0);
     }
-    if question.is_empty() && live.page.types_time() {
+    if question.is_empty() && let Some(Frame { x, y, width, height }) = live.page.time_frame() {
         w.put(&identity.0.to_le_bytes())?;
+        if live.display_link {
+            for number in [0, 0, 0, 0, u32::MAX, u32::MAX, 0] {
+                w.u32(number)?;
+            }
+            w.floats(&[x, y, width, height])?;
+        }
         return Some(w.0);
     }
     if question.is_empty() {

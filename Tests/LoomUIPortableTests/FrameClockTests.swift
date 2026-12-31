@@ -103,6 +103,31 @@ final class FrameClockTests: XCTestCase {
         XCTAssertNil(host.changed)
     }
 
+    func testReplacingSubscribersWhileHiddenDoesNotStartOrKeepALink() throws {
+        let host = StubHost()
+        host.visible = false
+        let clock = LoomFrameClock(view: host)
+        let stop = clock.add(maxFps: 0, fast: true) { _ in XCTFail("removed subscriber") }
+        var steps: [Double] = []
+        let cancel = clock.add(maxFps: 120, untrusted: true) { steps.append($0) }
+        stop()
+        XCTAssertTrue(host.links.isEmpty)
+        host.visible = true
+        try XCTUnwrap(host.changed)()
+        let link = try XCTUnwrap(host.links.first)
+        link.step(LoomFrameTick(timestamp: 1, target: 1.01))
+        link.step(LoomFrameTick(timestamp: 1.01, target: 1.02))
+        XCTAssertEqual(steps, [0])
+        host.visible = false
+        try XCTUnwrap(host.changed)()
+        cancel()
+        host.visible = true
+        clock.refresh()
+        XCTAssertEqual(host.links.map(\.isValid), [false])
+        XCTAssertNil(host.changed)
+        XCTAssertFalse(clock.isRunning)
+    }
+
     func testDeliversTheLinkTargetAndItsPeriod() throws {
         let host = StubHost()
         let clock = LoomFrameClock(view: host)

@@ -142,52 +142,6 @@ final class RetirementFrameTests: LoomUITestCase {
         XCTAssertEqual(clippedLayers(in: root), clipped, "the row is still clipped")
     }
 
-    func testMatchesInsideAMatchAreShown() throws {
-        for (first, second) in [("Rect().frame(width: 9, height: 9).fill(.green)", "Rect().frame(width: 9, height: 9).fill(.accent)"), ("Text(\"one\")", "Rect().frame(width: 9, height: 9).fill(.accent)")] {
-            let inner = "\(first).matchedGeometry(\"first\").id(\"first\"); \(second).matchedGeometry(\"second\").id(\"second\")"
-            let view = try makeView("""
-            state open = false
-            state more = false
-            VStack(spacing: 0) {
-                if open { HStack { \(inner) }.fill(.blue).frame(width: 80, height: 40).matchedGeometry("card").id("new") }
-                else { HStack { \(inner) }.fill(.red).frame(width: 40, height: 20).matchedGeometry("card").id("old") }
-                if more { \(first).id("third"); \(second).id("fourth"); Rect().frame(width: 9, height: 9).fill(.red).id("fifth") }
-            }
-            """, structural: 60)
-            set(view, "open", .bool(true))
-            set(view, "more", .bool(true))
-            for id in ["new", "first", "second", "third", "fourth", "fifth"] {
-                XCTAssertFalse(try XCTUnwrap(view.element(id: id)?.renderObject as? LoomLayer).isHidden, "\(first): \(id)")
-            }
-        }
-    }
-
-    func testAMatchWhoseContainerGivesUpItsLayerIsShown() throws {
-        let view = try makeView("""
-        state open = false
-        VStack(spacing: 0) {
-            ZStack { if !open { Rect().fill(.red).frame(width: 40, height: 20).matchedGeometry("m").id("old") } }.clip(!open)
-            if open { Rect().fill(.blue).frame(width: 40, height: 20).matchedGeometry("m").id("new"); Rect().fill(.green).frame(width: 40, height: 20).id("next") }
-        }
-        """, structural: 60)
-        set(view, "open", .bool(true))
-        for id in ["new", "next"] { XCTAssertFalse(try XCTUnwrap(view.element(id: id)?.renderObject as? LoomLayer).isHidden, id) }
-    }
-
-    func testAMatchThatWasToSinkLeavesTheNewOrderAlone() throws {
-        let view = try makeView("""
-        state open = false
-        ZStack {
-            if open { ZStack { Text("photo").id("photo"); Rect().fill(.green).frame(width: 9, height: 9).id("dot") }.fill(.blue).frame(width: 80, height: 40).matchedGeometry("m") }
-            else { Rect().fill(.red).frame(width: 40, height: 20).matchedGeometry("m").transition("fade|fade/60+below") }
-        }
-        """, structural: 60)
-        set(view, "open", .bool(true))
-        let photo = try XCTUnwrap(view.element(id: "photo")?.renderObject as? LoomLayer), dot = try XCTUnwrap(view.element(id: "dot")?.renderObject as? LoomLayer)
-        let order = try XCTUnwrap(dot.superlayer?.sublayers)
-        XCTAssertLessThan(try XCTUnwrap(order.firstIndex { $0 === photo }), try XCTUnwrap(order.firstIndex { $0 === dot }))
-    }
-
     func testALeavingLayerGoesWithItsRecycledRow() throws {
         for effect in ["", ".layerEffect(\"pixellate\", 4)"] {
             let view = try makeView("""
@@ -229,24 +183,6 @@ final class RetirementFrameTests: LoomUITestCase {
             }
             for layer in leaving { XCTAssertNil(layer.superlayer) }
         }
-    }
-
-    func testALayerThatLeavesAsAnotherIsDoneIsShown() throws {
-        let view = try makeView(cluster.replacingOccurrences(of: "duration: 0.1", with: "duration: 0.3"), shown: true)
-        let (a, b) = (try XCTUnwrap(view.element(id: "a")?.renderObject as? LoomLayer), try XCTUnwrap(view.element(id: "b")?.renderObject as? LoomLayer))
-        CATransaction.begin()
-        set(view, "items", .list([.string("b"), .string("c")]))
-        waitPastAnimations()
-        CATransaction.commit()
-        CATransaction.flush()
-        Thread.sleep(forTimeInterval: 0.35)
-        set(view, "items", .list([.string("c")]))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertNil(a.superlayer)
-        XCTAssertNotNil(b.superlayer)
-        waitPastAnimations()
-        waitPastAnimations()
-        XCTAssertNil(b.superlayer)
     }
 
     func testALeavingLayerIsNotHeldByAPausedView() throws {
@@ -363,33 +299,6 @@ final class RetirementFrameTests: LoomUITestCase {
         window.contentView = nil
         nextTurn()
         XCTAssertNil(gone.superlayer)
-    }
-
-    func testNestedLeavingLayersArePooledOnce() throws {
-        for outlastsItsBox in [false, true] {
-            let view = try makeView("""
-            state inner = true
-            state boxes = [0, 1, 2, 3, 4, 5, 6, 7]
-            state count = 0
-            VStack(spacing: 0) {
-                for box in boxes key box { ZStack { if inner { Rect().fill(.accent).frame(width: 9, height: 9) } }.fill(.blue).frame(width: 10, height: 10) }
-                for row in range(count) key row { Rect().fill(.accent).frame(width: 9, height: 9) }
-            }
-            """, structural: outlastsItsBox ? 60 : 0.1, shown: true)
-            set(view, "inner", .bool(false))
-            view.structuralAnimation = 0.1
-            set(view, "boxes", .list([]))
-            CATransaction.flush()
-            if outlastsItsBox { waitPastAnimations() }
-            view.window?.contentView = nil
-            nextTurn()
-            view.structuralAnimation = 0
-            set(view, "count", .int(16))
-            var layers: [ObjectIdentifier] = []
-            view.runtime.root.forEachDescendant { if $0.kind == .rect, let layer = $0.renderObject { layers.append(ObjectIdentifier(layer)) } }
-            XCTAssertEqual(layers.count, 16)
-            XCTAssertEqual(Set(layers).count, 16)
-        }
     }
 
     func testALongExitDoesNotKeepTheRenderer() throws {

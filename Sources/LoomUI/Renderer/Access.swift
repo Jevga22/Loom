@@ -26,8 +26,6 @@ public struct Access {
             case .radioGroup: self = .radioGroup
             }
         }
-
-        var holdsState: Bool { self == .checkBox || self == .radioButton || self == .toggle }
     }
 
     public enum Action: UInt32 { case press, menu, increment, decrement, focus, edit, reveal, named, select }

@@ -31,6 +31,21 @@ fn mock_constant_reports_identifier_name_and_location() {
 }
 
 #[test]
+fn a_test_body_names_the_unsupported_statement() {
+    let no_host = |_, _| panic!("parsing uses no host function");
+    let message = |source: &str| {
+        let result = request(&format!(r#"{{"operation":"fixtures","source":"{source}","keyword":"test"}}"#), &no_host);
+        let failure = result.as_record().unwrap().get("failure").unwrap().as_record().unwrap();
+        (failure.get("message").and_then(Value::as_str).unwrap().to_owned(), failure.get("line").and_then(Value::as_int))
+    };
+    let (text, line) = message(r#"test \"t\" {\n    let w = 3\n    expect(w == 3)\n}"#);
+    assert_eq!(line, Some(2));
+    assert!(text.starts_with("a test takes only command calls such as set(…), tap(…) and expect(…); `let` is not supported."), "{text}");
+    let (text, _) = message(r#"test \"t\" { items = 3 }"#);
+    assert_eq!(text, "expected '(' after items: each step of a test is a command call such as tap(\"id\") or expect(…)");
+}
+
+#[test]
 fn fixture_expression_checks_builtin_arity() {
     let host = |kind, question: Vec<u8>| {
         assert_eq!(kind, 3);

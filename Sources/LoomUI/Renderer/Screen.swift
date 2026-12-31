@@ -281,18 +281,14 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if scrolling { pointer = p }
         if !page.wheelFrames, heldCursor != nil, runtime.hasPendingChanges { wakeHostedPage() }
         if !pressing, let rustLook, rustLook == (id, p, runtime.changeCount, page.scrollGeneration, heldCursor), shownCursor != nil, !page.isMoving || page.scrolling || page.wheelFrames { return }
-        guard var look = page.observe([.string("pointer"), .double(p.x), .double(p.y), .bool(LoomView.buttonPointer)]),
-              let flags = look.byte(), let kind = look.integer(4) else { return }
-        let cursor = kind == UInt32.max ? nil : UInt32(kind)
-        let resolved: UInt32?? = heldCursor ?? .some(flags & 2 == 0 ? pointerCursor?(p).map(CursorName.kind) ?? cursor : cursor)
+        guard let look = PageLook(self, at: p) else { return }
+        let flags = look.flags
+        let resolved: UInt32?? = heldCursor ?? .some(flags & 2 == 0 ? pointerCursor?(p).map(CursorName.kind) ?? look.cursor : look.cursor)
         if pressing { heldCursor = resolved; return }
-        guard let color = look.integer(8), let content = look.integer(8),
-              let tip = look.integer(8), let text = look.text(), look.isAtEnd else { return }
         if page.wheelFrames || runtime.hoverHandlers && (flags & 4 != 0 || !page.scrolls.isEmpty), !painter.bar.isFrozen, parent?.pressedChild == nil, heldCursor == nil {
             if scrolling, flags & 1 != 0 { hostedPointer([[.int(2), .double(p.x), .double(p.y), .null, .bool(true)]], at: p, modifiers: scrollModifiers) }
-            (painter.hoverColored, painter.hoverContent) = (runtime.projectedElement(instance: color), runtime.projectedElement(instance: content))
-            if showsTooltip, !text.isEmpty { tooltips.aim(at: page, p, tip: (tip, text)) }
-            else { tooltips.aim(at: showsTooltip ? hostTooltip(p) : nil, p) }
+            (painter.hoverColored, painter.hoverContent) = (look.color, look.content)
+            aimTooltip(at: p, look)
         }
         rustLook = (id, p, runtime.changeCount, page.scrollGeneration, heldCursor)
         shownCursor = resolved
@@ -491,7 +487,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var updates: [String: Value]
     private var previousLayers: Value?
     public private(set) var size: CGSize
-    private var pointer: CGPoint?, drawnPointer: PointerLook?, drawnDue: Double?
+    var pointer: CGPoint?, drawnPointer: PointerLook?, drawnDue: Double?
     private var cursorChecks = CursorChecks()
     var shownCursor: UInt32??
     private var heldCursor: UInt32??
@@ -931,6 +927,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return (session.engine.measurePage(runtime, CGSize(width: width, height: .infinity)).height, list)
     }
 
+    public func preparePage(scale: CGFloat) -> Bool {
+        guard let view = hostingView else { return false }
+        let window = RenderWindows.all.first { $0.stage?.window === view.window } ?? RenderWindows.current
+        if !shown, let screen = window.screen { clock.advance(to: screen.clock.now, resumingFrames: true, joining: true) }
+        return updateHostedPage(view.bounds.size, scale: scale, time: clock.now) == nil
+    }
+
     private(set) weak var fittedList: Element?
 
     public func fitList(in room: CGSize, inset: CGFloat, scale: Double, time: Double) -> (root: Element, list: Element?) {
@@ -963,8 +966,14 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     public func isBusy(_ e: Element) -> Bool { runtime.hasBusy && e.isInBusySubtree || hosting.map { $0.parent.isBusy($0.element) } == true }
 
+    func wakeForHit() {
+        guard !drawing else { return }
+        if drawsRustPage, hostedPage?.holdsLists == true || runtime.hasDeferredRust || runtime.root.frame.isEmpty { wakeHostedPage() }
+        finishOpening()
+    }
+
     public func hit(_ p: CGPoint, _ match: (Element) -> Bool) -> (element: Element, local: CGPoint)? {
-        if !drawing, drawsRustPage, hostedPage?.holdsLists == true || runtime.hasDeferredRust || runtime.root.frame.isEmpty { wakeHostedPage() }
+        wakeForHit()
         guard let found = uncoveredHit(p, { e, _ in match(e) }), !isBusy(found.element) else { return nil }
         return found
     }
@@ -1145,33 +1154,17 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                 hostedPointer([[.int(2)], [.int(2), .null] + exit], at: .zero, modifiers: 0)
             }
         }
-        if point == nil { shownCursor = nil } else if !hearsPointer, painter.pressed == nil { return aimTooltip(at: point) }
+        if let point, !hearsPointer, painter.pressed == nil {
+            aimTooltip(at: point, PageLook(self, at: point), isActive: RenderWindows.isActive)
+            if pointerChangesPicture { requestHostFrame(176) }
+            return
+        }
+        if point == nil { shownCursor = nil }
         var acted = redraws
         pointer = point
-        var tooltipHit: (element: Element, local: CGPoint)?
-        var topHit: (element: Element, local: CGPoint)?
-        var questions = LoomHoverTargets.Questions(in: runtime, color: relights && painter.hoverColors, content: relights && painter.stateContent,
-                                                  segments: false, chart: painter.hasCharts)
-        questions.remove(.scrub)
-        questions.remove(.action)
-        var found = LoomHoverTargets(questions)
-        let showsTooltip = self.showsTooltip
-        if let point, !painter.bar.isPressed {
-            _ = hitTargets(point) { e, local in
-                if showsTooltip, tooltipHit == nil, !e.style.tooltip.isEmpty { tooltipHit = (e, local) }
-                if topHit == nil, !e.kind.isTransparent { topHit = (e, local) }
-                found.take(e, at: local, changesContent: { _ in false }, hasGlass: { _ in false })
-                return topHit != nil && (!showsTooltip || tooltipHit != nil) && found.isComplete
-            }
-        }
-        let p = showBar(point.flatMap { barHits(at: $0) }) ? nil : point
-        if p == nil { (tooltipHit, topHit, found) = (nil, nil, LoomHoverTargets()) }
-        found.drop(where: isBusy)
-        tooltips.aim(at: tooltipHit.flatMap { !isBusy($0.element) ? $0.element : nil } ?? (showsTooltip ? p.flatMap(hostTooltip) : nil), p)
-        painter.hovered = topHit.flatMap { !isBusy($0.element) ? $0.element : nil }
-        painter.hoveredChart = found.chart?.element
-        if let chart = found.chart { painter.chartPointer = chart.local }
-        if relights { (painter.hoverColored, painter.hoverContent) = (found.color?.element, found.content?.element) }
+        let p = showBar(point.flatMap { barHits(at: $0) }) ? nil : point, look = p.flatMap { PageLook(self, at: $0) }
+        aimTooltip(at: p, look)
+        if relights { (painter.hoverColored, painter.hoverContent) = (look?.color, look?.content) }
         if cause != nil {
             if scenes?.hover(p) == true { acted = true }
         }
@@ -2706,12 +2699,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     func step(_ e: Element, by direction: Int) {
-        if e.kind == .stepSlider {
-            guard let page = hostedPage, let id = page.handles([e]).first?.id,
-                  var answer = page.observe([.string("adjustStep"), .int(id), .int(direction)]), let index = answer.count() else { return }
-            return change(e, .int(index))
-        }
-        if e.kind == .slider, let next = LoomSliderStep.value(from: currentValue(e.style), by: direction, style: e.style) { change(e, .double(next)) }
+        guard let page = hostedPage, let id = page.handles([e]).first?.id,
+              var answer = page.observe([.string("adjustStep"), .int(id), .int(direction)]),
+              let next = e.kind == .slider ? answer.double().map(Value.double) : answer.count().map(Value.int) else { return }
+        change(e, next)
     }
 
     func reveal(_ e: Element, _ part: CGRect? = nil, pages: Bool = true, margin: CGFloat = 0) {

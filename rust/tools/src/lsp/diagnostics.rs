@@ -64,17 +64,8 @@ pub(super) fn refresh_saved(reports: &mut BTreeMap<String, Found>) {
 }
 
 pub(super) fn issue(text: &Text, error: &CompileError, is_error: bool) -> Value {
-    let mut units = 0;
-    let mut place = 0..1;
-    for (i, whole) in text.as_str().split_inclusive('\n').enumerate() {
-        if i == error.line.max(1) as usize - 1 {
-            let line = whole.strip_suffix('\n').unwrap_or(whole);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            place = loom_compiler::error_range(line, error.column.max(1));
-            break;
-        }
-        units += whole.encode_utf16().count();
-    }
+    let (units, line) = text.diagnostic_line(error.line.saturating_sub(1) as usize);
+    let place = loom_compiler::error_range(line, error.column.max(1));
     let range = range(text, units + place.start, units + place.end);
     super::server::diagnostic(range, is_error, &error.message)
 }

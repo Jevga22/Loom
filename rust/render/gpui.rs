@@ -380,6 +380,7 @@ impl Presenter {
         navigation.marks.clear();
         super::swap(&mut self.stage);
         super::expect_single_frame();
+        self.exits.turn(list, crate::desktop::window::staged_at());
         super::begin(rect(0., 0., surface.width, surface.height), surface.scale);
         stage(|s| s.navigation = navigation);
         let mut batch = Batch::new(DisplayList::default(), surface.effects);

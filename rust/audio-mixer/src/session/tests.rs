@@ -915,6 +915,36 @@ fn a_second_longer_fade_keeps_the_sound() {
 }
 
 #[test]
+fn repeated_stops_do_not_prolong_the_fade_of_a_sound() {
+    for loops in [true, false] {
+        let mut stage = Stage::new();
+        stage.page().play(&flat(4.0), keyed("engine", loops));
+        stage.render(0.1);
+        for is_playing in [true, false] {
+            for _ in 0..18 {
+                stage.page().stop("engine", 0.5);
+                stage.render(1.0 / 60.0);
+            }
+            assert_eq!(stage.page().is_playing("engine"), is_playing);
+        }
+        assert_eq!(peak(&stage.render(0.1).left), 0.0);
+        assert!(!stage.page().needs_frames());
+    }
+}
+
+#[test]
+fn a_shorter_stop_near_the_end_of_a_fade_keeps_its_end() {
+    let mut stage = Stage::new();
+    stage.page().play(&flat(4.0), keyed("engine", true));
+    stage.page().stop("engine", 1.0);
+    stage.render(0.9);
+    stage.page().stop("engine", 0.5);
+    stage.render(0.2);
+    assert!(!stage.page().is_playing("engine"));
+    assert_eq!(peak(&stage.render(0.1).left), 0.0);
+}
+
+#[test]
 fn a_new_pitch_during_a_fade_moves_the_end() {
     let mut stage = Stage::new();
     let low = Sound {

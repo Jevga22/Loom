@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use crate::builtins;
 use crate::document::{Document, Instruction};
 use crate::journal::Moment;
-use crate::model::{ExprId, SlotId, Trust, Value};
+use crate::model::{ExprId, SlotId, StringId, Trust, Value};
 use crate::operations::binary;
 use crate::values::{Arena, Error, Result, Values};
 
@@ -185,6 +185,12 @@ pub(crate) struct Machine<'a, 'input> {
     pub budget: &'a mut Budget,
     pub reads: &'a mut Vec<SlotId>,
     pub stack: &'a mut Vec<Value>,
+}
+
+struct ItemField {
+    id: StringId,
+    steps: usize,
+    compared: Option<(u8, Value)>,
 }
 
 impl Machine<'_, '_> {
@@ -918,6 +924,60 @@ impl Machine<'_, '_> {
         Ok(Some(result))
     }
 
+    fn item_field(
+        &mut self,
+        code: &[Instruction],
+        outer: std::ops::Range<usize>,
+    ) -> Result<Option<ItemField>> {
+        use Instruction::*;
+        let [Local(at), Field(id), rest @ ..] = code else {
+            return Ok(None);
+        };
+        if usize::from(*at) != outer.len() {
+            return Ok(None);
+        }
+        let (source, field, op) = match rest {
+            [] => return Ok(Some(ItemField { id: *id, steps: 2, compared: None })),
+            [source, Binary(op @ 5..=10)] => (source, None, *op),
+            [source, Field(field), Binary(op @ 5..=10)] => (source, Some(*field), *op),
+            _ => return Ok(None),
+        };
+        let mut wanted = match source {
+            Push(value) => *value,
+            Slot(slot) => {
+                self.reads.push(*slot);
+                *self.slots.get(slot.0 as usize).ok_or(Error::InvalidReference)?
+            }
+            Local(at) if usize::from(*at) < outer.len() => self.local(&outer, *at),
+            _ => return Ok(None),
+        };
+        if let Some(field) = field {
+            let Value::Record(record) = wanted else {
+                return Ok(None);
+            };
+            wanted = self.arena.lookup_record_field(&self.document.constants, record, field)?;
+        }
+        let steps = if field.is_some() { 6 } else { 2 };
+        Ok(Some(ItemField { id: *id, steps, compared: Some((op, wanted)) }))
+    }
+
+    fn field_of(&mut self, field: &ItemField, record: u32) -> Result<(Value, usize)> {
+        let constants = &self.document.constants;
+        let value = self.arena.lookup_record_field(constants, record, field.id)?;
+        let Some((op, wanted)) = field.compared else {
+            return Ok((value, field.steps));
+        };
+        let mut cost = 0;
+        let result = match fast::compare_fast(self.values(), op, value, wanted, &mut cost)? {
+            Some(result) => result,
+            None => {
+                cost = self.value_cost(value, false)? + self.value_cost(wanted, false)?;
+                binary(constants, self.arena, op, value, wanted)?
+            }
+        };
+        Ok((result, field.steps + cost))
+    }
+
     fn each(
         &mut self,
         op: u8,
@@ -1006,6 +1066,11 @@ impl Machine<'_, '_> {
                 let idx_slot = self.stack.len();
                 self.stack.push(Null);
                 let body_base = self.stack.len();
+                let field = if op == 11 {
+                    None
+                } else {
+                    self.item_field(body_code, start..item_slot)?
+                };
                 for i in 0..count {
                     let item = self.values().list(range)?[i];
                     if let Some(at) = acc_slot {
@@ -1013,7 +1078,9 @@ impl Machine<'_, '_> {
                     }
                     self.stack[item_slot] = item;
                     self.stack[idx_slot] = Int(i as i64);
-                    let (result, work) = if let Some(value) =
+                    let (result, work) = if let (Some(field), Record(record)) = (&field, item) {
+                        self.field_of(field, record)?
+                    } else if let Some(value) =
                         self.collection_operand(body_code, start..body_base)?
                     {
                         (value, 2)

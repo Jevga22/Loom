@@ -43,6 +43,29 @@ final class SliderDirectionTests: StepSliderTestCase {
         try click(view, "s", x: 50)
         XCTAssertEqual(double(view, "v"), 75, accuracy: 0.5)
     }
+
+    func testASliderIsPressedDraggedAndHoveredWhileAFieldHasTheKeyboard() throws {
+        let view = try view("""
+        state v = 50.0
+        state draft = ""
+        state log = []
+        VStack(spacing: 10) {
+            TextField(text: $draft).frame(width: 200, height: 24).id("field")
+            Slider(value: $v, min: 0, max: 100, lineWidth: 3).linear(["live": false]).onScrub { log.append(phase) }.frame(width: 200, height: 20).id("s")
+        }
+        """, rtl: false)
+        view.focus(try XCTUnwrap(view.element(id: "field")))
+        let e = try XCTUnwrap(view.element(id: "s"))
+        view.mouseMoved(with: mouse(.mouseMoved, view, e, x: 40))
+        view.updateNow()
+        XCTAssertEqual(view.runtime.value(of: "log"), .list([.string("hover")]))
+        view.mouseDown(with: mouse(.leftMouseDown, view, e, x: 50))
+        view.mouseDragged(with: mouse(.leftMouseDragged, view, e, x: 150))
+        XCTAssertEqual(double(view, "v"), 50)
+        view.mouseUp(with: mouse(.leftMouseUp, view, e, x: 160))
+        view.updateNow()
+        XCTAssertEqual(double(view, "v"), 80, accuracy: 0.5)
+    }
 }
 
 final class ControlPaddingTests: StepSliderTestCase {

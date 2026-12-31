@@ -6,7 +6,6 @@ public enum LoomRuntimeLimits {
     public static let sourceSubscriptions = 32
     public static let stateBytes = 16 << 20
     public static let stringBytes = 1 << 20
-    public static let valueNodes = 1 << 20
     public static let valueDepth = 32
     public static let elements = 100_000
     public static let nativeViews = 256

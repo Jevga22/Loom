@@ -273,17 +273,6 @@ final class DeveloperCommandDiagnosticsTests: XCTestCase {
         XCTAssertTrue(errors["focus far"]!.hasPrefix("cannot focus #far: it is outside the 300×300 viewport"), errors["focus far"]!)
     }
 
-    func testATestBodyNamesTheUnsupportedStatement() {
-        XCTAssertThrowsError(try LoomFixtureBlock.parse("test \"t\" {\n    let w = 3\n    expect(w == 3)\n}", keyword: "test")) { error in
-            let error = error as? CompileError
-            XCTAssertEqual(error?.line, 2)
-            XCTAssertEqual(error?.message.hasPrefix("a test takes only command calls such as set(…), tap(…) and expect(…); `let` is not supported."), true)
-        }
-        XCTAssertThrowsError(try LoomFixtureBlock.parse("test \"t\" { items = 3 }", keyword: "test")) { error in
-            XCTAssertEqual((error as? CompileError)?.message, "expected '(' after items: each step of a test is a command call such as tap(\"id\") or expect(…)")
-        }
-    }
-
     func testDiffRejectsInvalidTolerancesAndKeepsFractionalPoints() throws {
         let folder = try workspace()
         try write("before.json", #"[{"frame":[0,0,10,10]}]"#, to: folder)

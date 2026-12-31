@@ -178,7 +178,7 @@ fn value_cost_fast(values: Values<'_>, v: Value) -> Result<usize> {
 }
 
 #[inline(always)]
-fn compare_fast(
+pub(super) fn compare_fast(
     values: Values<'_>,
     op: u8,
     lhs: Value,

@@ -574,6 +574,10 @@ impl Session<'_> {
                 continue;
             }
             voice.sound.loops = false;
+            let is_fading = |old: &Fade| old.length >= fade && old.start + old.length <= now + fade;
+            if voice.fade.as_ref().is_some_and(is_fading) {
+                continue;
+            }
             voice.fade = Some(Fade {
                 start: now,
                 length: fade,

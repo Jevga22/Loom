@@ -3,10 +3,10 @@ use super::{
     cursor::{Call, receiver_call},
     entries::{Entry, Parameter, cells},
     index::{Item, pool, rank},
-    units::{Tokens, partial, start, trim},
+    units::{Tokens, start, valid},
 };
-use crate::{Builtin, documentation::topics, fixture::COMMANDS};
-use std::{ops::Range, sync::Arc};
+use crate::{Builtin, Token, TokenKind, documentation::topics, fixture::COMMANDS};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 const COMMAND: &str = "Test Command";
 const VALUE: &str = "Test Expression";
@@ -114,10 +114,16 @@ impl Data<'_> {
             .is_some_and(|path| path.ends_with(".test.loom"))
     }
 
-    fn place(&self, at: usize) -> Place {
-        let tokens = &partial(self.source)[..];
+    fn place(&self, at: usize) -> (Place, usize, Cow<'_, [Token]>) {
+        let tokens = &self.symbols.tokens;
+        let tokens: Cow<'_, [Token]> = if tokens.last().is_some_and(|t| t.kind == TokenKind::Eof) {
+            tokens.into()
+        } else {
+            valid(self.source).into()
+        };
+        let index = tokens.partition_point(|token| start(token) < at);
         let mut open = Vec::new();
-        for i in (0..tokens.len()).take_while(|&i| start(&tokens[i]) < at) {
+        for i in 0..index {
             match tokens.symbol(i) {
                 Some(symbol @ ("(" | "[" | "{")) => open.push(symbol),
                 Some(")" | "]" | "}") => {
@@ -126,11 +132,12 @@ impl Data<'_> {
                 _ => {}
             }
         }
-        match open[..] {
+        let place = match open[..] {
             [] => Place::File,
             ["{"] => Place::Test,
             _ => Place::Expression,
-        }
+        };
+        (place, index, tokens)
     }
 
     fn element_fields(&self, from: usize) -> Vec<Entry> {
@@ -186,13 +193,14 @@ impl Data<'_> {
             });
             return rank(&pool(fields), partial);
         }
-        match self.place(from) {
+        let (place, index, tokens) = self.place(from);
+        match place {
             Place::File => rank(
                 &pool([Item::new(test(), "keyword", "test \"name\" {}")]),
                 partial,
             ),
             Place::Test => {
-                let is_first = self.units.previous(from) == Some('{');
+                let is_first = index > 0 && tokens.is_symbol(index - 1, "{");
                 let found = merged(commands()).into_iter().filter(|e| match &*e.name {
                     "scenario" => is_first,
                     name => name != "fixture",
@@ -214,20 +222,17 @@ impl Data<'_> {
     }
 
     pub(super) fn test_form(&self, call: &Call, cursor: usize) -> Option<Arc<Entry>> {
-        let place = self.place(call.start);
+        let (place, index, tokens) = self.place(call.start);
         let forms = match place {
             _ if call.is_modifier => return None,
             Place::File => return None,
             Place::Test => commands(),
             Place::Expression => values(),
         };
-        let typed = self.units.text(call.start..cursor);
-        let label = typed
-            .split_once('(')?
-            .1
-            .split_once(':')
-            .map(|(label, _)| trim(label));
-        let is_labelled = label.is_some_and(|s| !s.contains(['"', ',', '(', '[']));
+        let is_labelled = tokens.is_symbol(index + 1, "(")
+            && tokens.ident(index + 2).is_some()
+            && tokens.is_symbol(index + 3, ":")
+            && start(&tokens[index + 3]) < cursor;
         let forms = forms.into_iter().filter(|e| e.name == call.callee);
         let form = forms.max_by_key(|e| {
             (
@@ -253,13 +258,14 @@ impl Data<'_> {
         let entry = if range.start > 0 && self.units.is(range.start - 1, '.') {
             named(self.element_fields(range.start))
         } else {
-            match (self.place(range.start), next) {
+            let (place, index, tokens) = self.place(range.start);
+            match (place, tokens.symbol(index + 1).or(next)) {
                 (Place::File, _) => named(vec![test()]),
                 (Place::Test, Some("(")) => named(merged(commands())),
                 (Place::Expression, Some("(")) => named(merged(values()))
                     .or_else(|| self.index.doc(&word).filter(|_| is_value(&word))),
                 (Place::Expression, Some(":"))
-                    if matches!(self.units.previous(range.start), Some('(' | ',')) =>
+                    if index > 0 && matches!(tokens.symbol(index - 1), Some("(" | ",")) =>
                 {
                     self.help(range.start).map(|h| h.entry)
                 }

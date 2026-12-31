@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -15,17 +14,15 @@ extension LoomMenuPointHost {
     }
     func segmentIndex(_ e: Element, at point: CGPoint) -> Int {
         guard e.kind == .segments, let segments = menuSegments(e, at: point) else { return -1 }
-        return loom_menu_segment(segments.x, segments.slots.map(LoomControlRect.init), segments.slots.count)
+        return segments.slots.firstIndex { segments.x >= $0.minX && segments.x < $0.maxX } ?? -1
     }
     func tapPointArguments(_ e: Element, _ local: CGPoint?) -> [Value] {
         guard e.style.tapPoint else { return [] }
-        let frame = absoluteFrame(e), mod = tapModifiers(onPress: e.style.tapOnPress)
-        let p = loom_menu_point(.init(frame), local != nil, Double(local?.x ?? 0), Double(local?.y ?? 0))
-        return [.double(p.x), .double(p.y), .double(p.width), .double(p.height), mod]
+        let frame = absoluteFrame(e), p = local ?? CGPoint(x: frame.width / 2, y: frame.height / 2)
+        return [.double(Double(p.x)), .double(Double(p.y)), .double(Double(frame.minX + p.x)), .double(Double(frame.minY + p.y)), tapModifiers(onPress: e.style.tapOnPress)]
     }
     func menuPoint(_ element: Element, at local: CGPoint?) -> CGPoint {
-        let frame = absoluteFrame(element)
-        let p = loom_menu_point(.init(frame), local != nil, Double(local?.x ?? 0), Double(local?.y ?? 0))
-        return CGPoint(x: p.width, y: p.height)
+        let frame = absoluteFrame(element), p = local ?? CGPoint(x: frame.width / 2, y: frame.height / 2)
+        return CGPoint(x: frame.minX + p.x, y: frame.minY + p.y)
     }
 }

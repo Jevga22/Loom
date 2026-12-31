@@ -250,6 +250,20 @@ fn an_inserted_keyed_child_grows_from_a_fifth_and_fades_in() {
     near(middle.opacity, 0.5);
 }
 
+#[test]
+fn a_child_that_leaves_as_another_is_done_is_shown() {
+    let source = CLUSTER.replace("0.2", "0.3").replace("on add()", "on next() { items = [\"c\"] }\non add()");
+    let mut screen = open(&source, 300., 100.);
+    screen.at(1., "");
+    screen.at(2., "drop");
+    let shot = screen.at(2.31, "next");
+    assert_eq!(shot.leaving.len(), 1);
+    near(shot.leaving[0].scale, 1.);
+    near(shot.leaving[0].opacity, 1.);
+    near(screen.at(2.46, "").leaving[0].scale, 0.6);
+    assert!(screen.at(2.62, "").leaving.is_empty());
+}
+
 // testSpringExitUsesTheBounceSpringOverTheGivenDuration
 #[test]
 fn a_spring_exit_shrinks_to_a_fifth_over_the_given_duration() {
@@ -525,6 +539,67 @@ ZStack(alignment: .topLeading) {
     let start = screen.at(2., "go").wide(40.).frame;
     near(start.x, old.x);
     near(start.y, old.y);
+}
+
+#[test]
+fn matches_inside_a_match_are_shown() {
+    let rect = "Rect().frame(width: 9, height: 9).fill(.accent)";
+    for (first, kind) in [("Rect().frame(width: 9, height: 9).fill(.green)", Kind::Fill), ("Text(\"one\")", Kind::Text)] {
+        let inner = format!(r#"{first}.matchedGeometry("first").id("first"); {rect}.matchedGeometry("second").id("second")"#);
+        let mut screen = open(&format!(r#"meta structuralAnimation = 60
+state open = false
+state more = false
+on go() {{ open = true }}
+on grow() {{ more = true }}
+VStack(spacing: 0) {{
+    if open {{ HStack {{ {inner} }}.fill(.blue).frame(width: 80, height: 40).matchedGeometry("card").id("new") }}
+    else {{ HStack {{ {inner} }}.fill(.red).frame(width: 40, height: 20).matchedGeometry("card").id("old") }}
+    if more {{ {first}.id("third"); {rect}.id("fourth"); Rect().frame(width: 9, height: 9).fill(.red).id("fifth") }}
+}}"#), 300., 100.);
+        let kinds = |shot: Shot| shot.drawn.iter().filter(|drawn| drawn.opacity > 0.).map(|drawn| drawn.kind).collect::<Vec<_>>();
+        let (card, more) = ([Kind::Fill, kind, Kind::Fill], [kind, Kind::Fill, Kind::Fill]);
+        assert_eq!(kinds(screen.at(1., "")), card);
+        assert_eq!(kinds(screen.at(2., "go")), card);
+        screen.at(2., "grow");
+        for time in [3., 32., 63.] {
+            assert_eq!(kinds(screen.at(time, "")), [card, more].concat(), "{first} at {time}");
+        }
+    }
+}
+
+#[test]
+fn a_match_whose_container_gives_up_its_layer_is_shown() {
+    let mut screen = open(r#"meta structuralAnimation = 60
+state open = false
+on go() { open = true }
+VStack(spacing: 0) {
+    ZStack { if !open { Rect().fill(.red).frame(width: 40, height: 20).matchedGeometry("m").id("old") } }.clip(!open)
+    if open { Rect().fill(.blue).frame(width: 40, height: 20).matchedGeometry("m").id("new"); Rect().fill(.green).frame(width: 40, height: 20).id("next") }
+}"#, 300., 100.);
+    screen.at(1., "");
+    screen.at(2., "go");
+    for time in [3., 32., 63.] {
+        let shot = screen.at(time, "");
+        let [new, next] = shot.fills()[..] else { panic!("{time}: {:?}", shot.drawn) };
+        assert!(new.opacity > 0. && next.opacity > 0., "{time}: {:?}", shot.drawn);
+    }
+}
+
+#[test]
+fn a_match_that_was_to_sink_leaves_the_new_order_alone() {
+    let mut screen = open(r#"meta structuralAnimation = 60
+state open = false
+on go() { open = true }
+ZStack {
+    if open { ZStack { Text("photo").id("photo"); Rect().fill(.green).frame(width: 9, height: 9).id("dot") }.fill(.blue).frame(width: 80, height: 40).matchedGeometry("m") }
+    else { Rect().fill(.red).frame(width: 40, height: 20).matchedGeometry("m").transition("fade|fade/60+below") }
+}"#, 300., 100.);
+    screen.at(1., "");
+    screen.at(2., "go");
+    for time in [3., 32., 63.] {
+        let shot = screen.at(time, "");
+        assert_eq!(shot.drawn.iter().map(|drawn| drawn.kind).collect::<Vec<_>>(), [Kind::Fill, Kind::Text, Kind::Fill], "{time}");
+    }
 }
 
 fn resized(animation: &str) -> (Screen, f64) {

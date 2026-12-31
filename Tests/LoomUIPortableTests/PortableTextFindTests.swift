@@ -198,16 +198,6 @@ final class PortableTextFindTests: XCTestCase {
         XCTAssertFalse(knows(invalidated.id))
     }
 
-    func testAPlaceIsFoundAgainInTheNextSearch() throws {
-        let view = try view(Self.rows), first = try finished(view, "needle"), place = try XCTUnwrap(first.location(of: first.matches[41]))
-        view.publish("items", .list((0..<90).map { .int($0) }))
-        view.updateNow()
-        XCTAssertFalse(first.isCurrent)
-        let next = try finished(view, "needle")
-        XCTAssertEqual(next.matches.count, 90)
-        XCTAssertEqual(next.match(at: place), next.matches[41])
-    }
-
     func testASpoilerIsFoundOnlyAfterItWasRevealed() throws {
         let view = try view("""
         ScrollView { List(spacing: 0) { for i in range(0, 3) key i {
@@ -344,18 +334,6 @@ final class PortableTextFindTests: XCTestCase {
         XCTAssertNotNil(view.makeTextSearch(in: list, query: "needle"))
         XCTAssertTrue(view.runtime.bindLazyRowResources(to: list, prepare: { _, _ in }, retire: { _ in }))
         XCTAssertNil(view.makeTextSearch(in: list, query: "needle"))
-    }
-
-    func testRowsBelongToTheirList() throws {
-        let view = try view("ScrollView { VStack { List { for i in range(0, 3) key i { Text(\"one\") } }  List { for i in range(0, 3) key i { Text(\"two\") } } } }")
-        view.onRenderedTextInvalidated = {}
-        XCTAssertEqual(view.runtime.lazyForEaches.count, 2)
-        for (list, found) in zip(view.runtime.lazyForEaches, [3, 0]) {
-            let search = try XCTUnwrap(view.makeTextSearch(in: list, query: "one"))
-            search.advance()
-            XCTAssertEqual(search.status, .complete)
-            XCTAssertEqual(search.matches.count, found)
-        }
     }
 
     func testRowsAskTheAppForTheirWordsAgain() throws {

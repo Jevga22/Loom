@@ -166,6 +166,10 @@ impl Target {
         }
     }
 
+    fn scrolls_content(&self) -> bool {
+        self.scroll.is_some_and(|s| s.furthest > 0.) && !(self.scroll_policy.pager && self.control.disabled)
+    }
+
     fn keeps_press(&self) -> bool {
         self.takes_press_first || self.control.kind == Kind::Field
     }
@@ -1067,9 +1071,7 @@ impl Controls {
         if let Some(hit) = self.drag_hit(scene, point) {
             targets.draggable = true;
             targets.long_press = scene.targets[hit.instance as usize].control.long_press.is_some();
-            targets.scrolling = in_scroll || self.hit(scene, point, |_, t| {
-                t.scroll.is_some_and(|s| s.furthest > 0.) && !(t.scroll_policy.pager && t.control.disabled)
-            }).is_some();
+            targets.scrolling = in_scroll || self.hit(scene, point, |_, t| t.scrolls_content()).is_some();
             targets.menu = !targets.long_press && !targets.scrolling
                 && self.hit(scene, point, |_, t| t.on_menu.is_some() && !t.control.disabled).is_some();
         }
@@ -1811,8 +1813,11 @@ impl Controls {
                 Input::HoverAction { point, slide } => {
                     self.leave_removed();
                     let place = scene.slide(slide);
-                    let hit = point.and_then(|p| self.hover_targets(scene, p, 1).targets[0]);
-                    self.hover_action(scene, hit.map(|h| Hit { instance: h.instance, point: h.local }), None, point, false);
+                    let questions = if scene.sliders.is_empty() { 1 } else { 1 | 8 };
+                    let targets = point.map_or_else(Default::default, |p| self.hover_targets(scene, p, questions).targets);
+                    let [hit, _, _, scrubbed, ..] = targets.map(|t| t.map(|h| Hit { instance: h.instance, point: h.local }));
+                    self.scrub_hover(scene, scrubbed);
+                    self.hover_action(scene, hit, None, point, false);
                     scene.put_back(place);
                 }
                 Input::LeaveHover(point) => {
@@ -3028,6 +3033,22 @@ impl Controls {
             Some(PagerTurn { owner: route.owner, locked: route.axis.is_some(), consumed: !steps.is_empty() || route.owner.is_some() && rest == 0., steps })
         });
         WheelTargets { targets: [container, handler, above], tokens, pager }
+    }
+
+    pub(crate) fn scrolls_at(&mut self, scene: &Scene<'_>, point: Point, in_field: bool) -> ScrollsAt {
+        let touch = self.hit(scene, point, |_, t| t.scrolls_content()).is_some();
+        let wheel = touch && self.hit(scene, point, |_, t| {
+            let policy = t.scroll_policy;
+            t.scrolls_content() && (t.scroll.is_some_and(|s| !s.horizontal) || !policy.pager && (!policy.horizontal_only || policy.passes_wheel))
+        }).is_some();
+        let settled = if self.swallower(scene, point).is_some() {
+            Some(false)
+        } else if in_field || self.tokens_under(scene, point, 0., 1.).is_some() {
+            Some(true)
+        } else {
+            self.hit(scene, point, |_, t| t.control.kind == Kind::Slider && t.control.vertical && t.takes_press()).map(|_| false)
+        };
+        ScrollsAt { touch, wheel, settled }
     }
 
     pub(crate) fn wheel_handler(&mut self, scene: &Scene<'_>, point: Point) -> Option<u32> {
@@ -4281,6 +4302,13 @@ pub struct PagerTurn {
     pub locked: bool,
     pub consumed: bool,
     pub steps: Vec<super::chain::Step>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollsAt {
+    pub touch: bool,
+    pub wheel: bool,
+    pub settled: Option<bool>,
 }
 
 pub struct WheelTargets {

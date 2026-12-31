@@ -349,6 +349,47 @@ fn a_moved_picture_reads_padded_rows_and_limits_color_to_alpha() {
 }
 
 #[test]
+fn every_pixel_is_mixed_by_its_blend() {
+    let (under, packed) = (noise(16, 9, 3), noise(16, 9, 5));
+    let over: Vec<u8> = packed.chunks(64).flat_map(|row| [row, &[77; 4]].concat()).collect();
+    let images = [Image::new(&under, 16, 9, 64).unwrap(), Image::new(&over, 16, 9, 68).unwrap()];
+    let (rect, transform) = ([0.0, 0.0, 16.0, 9.0], Place { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 9.0 });
+    let step = |blend: f64, opacity: f64, image: f64| {
+        let mut program = vec![0.0, blend, opacity, 3.0];
+        program.extend(places(&transform));
+        program.extend(rect);
+        program.extend(frame(rect, &transform));
+        program.extend([0.0, image]);
+        program
+    };
+    for (name, blend) in [("normal", 0.0), ("copy", 1.0), ("source in", 3.0), ("destination in", 4.0)] {
+        for (opacity, is_opaque) in [(1.0, false), (1.0, true), (0.5, false)] {
+            let page = Page { width: 16, height: 9, bytes_per_row: 64, is_opaque };
+            let mut pixels = [0, 0, 0, if is_opaque { 255 } else { 0 }].repeat(16 * 9);
+            let program = [step(1.0, 1.0, 0.0), step(blend, opacity, 1.0)].concat();
+            assert_eq!(draw(&mut pixels, &page, &program, &images, None), Ok(()));
+            for (x, y) in (0..9).flat_map(|y| (0..16).map(move |x| (x, y))) {
+                let mut bottom = pixel(&under, 16, x, y).map(|level| f32::from(level) / 255.0);
+                let top = pixel(&packed, 16, x, y).map(|level| f32::from(level) / 255.0 * opacity as f32);
+                if is_opaque {
+                    bottom[3] = 1.0;
+                }
+                let expected: [u8; 4] = std::array::from_fn(|channel| {
+                    let mixed = match name {
+                        "normal" => top[channel] + bottom[channel] * (1.0 - top[3]),
+                        "source in" => top[channel] * bottom[3],
+                        "destination in" => bottom[channel] * top[3],
+                        _ => top[channel],
+                    };
+                    if is_opaque && channel == 3 { 255 } else { (mixed * 255.0).round().clamp(0.0, 255.0) as u8 }
+                });
+                assert_eq!(pixel(&pixels, 16, x, y), expected, "{name} {opacity} {is_opaque} {x} {y}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_picture_of_the_same_size_still_filters_and_reflects() {
     let image = Image::new(&[20, 60, 80, 100, 100, 120, 140, 200], 2, 1, 8).unwrap();
     for (a, tx, expected) in [(1.0, -0.5, [60, 50]), (-1.0, 2.0, [100, 20])] {

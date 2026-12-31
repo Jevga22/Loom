@@ -67,8 +67,8 @@ impl Mapping {
         Ok(Some(Self {
             key: format!("TEXCOORD_{set}"),
             offset,
-            u: [c * sx, s * sx],
-            v: [-s * sy, c * sy],
+            u: [c * sx, -s * sx],
+            v: [s * sy, c * sy],
         }))
     }
     pub fn apply(&self, uv: &mut [f32; 2], what: &str) -> Result<()> {

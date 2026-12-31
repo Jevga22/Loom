@@ -5,8 +5,6 @@ struct PointerLook: Equatable {
     var bar: ObjectIdentifier?
     var colored: ObjectIdentifier?
     var content: ObjectIdentifier?
-    var chart: ObjectIdentifier?
-    var chartPoint: CGPoint?
     var tilt: CGPoint?
     var tooltip: CGPoint?
     var tooltipText: String?
@@ -15,7 +13,6 @@ struct PointerLook: Equatable {
         bar = painter.bar.shown.map(ObjectIdentifier.init)
         colored = painter.hoverColored.map(ObjectIdentifier.init)
         content = painter.hoverContent.map(ObjectIdentifier.init)
-        if let e = painter.hoveredChart { (chart, chartPoint) = (ObjectIdentifier(e), painter.chartPointer) }
         tilt = painter.document.uses(.pointerTransform) ? point : nil
         self.tooltip = tooltip?.at
         tooltipText = tooltip?.text

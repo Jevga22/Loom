@@ -11,6 +11,12 @@ pub(crate) struct Composition {
     before: (Vec<Block>, usize, usize),
 }
 
+impl Composition {
+    pub(crate) fn before(&self) -> &[Block] {
+        &self.before.0
+    }
+}
+
 impl Editor {
     /// The range of the composed text.
     pub fn marked(&self) -> Option<(usize, usize)> {

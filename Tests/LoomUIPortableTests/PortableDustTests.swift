@@ -73,5 +73,16 @@ final class PortableDustTests: HeldMotionTestCase {
         XCTAssertEqual(dust.time(), held + 1, accuracy: 1e-6)
     }
 
+    func testAWordThatLeavesEndsNowAndComesBackAsANewOne() {
+        cover([first, second])
+        let before = dust.words
+        clock += 5
+        cover([first])
+        XCTAssertEqual(dust.words.map(\.rect), [second, first])
+        XCTAssertEqual(dust.words[0].until, clock)
+        cover([first, second])
+        XCTAssertEqual(dust.words.map(\.rect), [second, first, second])
+        XCTAssertFalse(before.map(\.seed).contains(dust.words[2].seed))
+    }
 }
 #endif

@@ -594,7 +594,6 @@ final class HostTextTests: HostTextTestCase {
 
         let fallback = try drawnBox(view)
         XCTAssertEqual(view.themeStats.recolored, 1)
-        XCTAssertGreaterThan(view.themeStats.reshaped, 0)
         XCTAssertFalse(fallback === original)
         XCTAssertEqual(original.paletteIdentity, LoomTheme.light.identity)
         XCTAssertEqual(fallback.string as String, "Span fallback")

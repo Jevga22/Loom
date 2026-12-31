@@ -348,6 +348,54 @@ fn edits_as_ranges_give_the_same_text_as_the_whole_text() {
 }
 
 #[test]
+fn diagnostic_ranges_survive_edits_to_unicode_and_line_endings() {
+    let mut server = Server::default();
+    let source = concat!(
+        "VStack {\r\n",
+        "    Text(\"🌲e\u{301}\")\r\n",
+        "    Text(\"🌲e\u{301}\\q\")\r\n",
+        "    Text(\"\\q\")\n}",
+    );
+    exchange(
+        &mut server,
+        &[
+            r#"{"id":1,"method":"initialize","params":{}}"#.into(),
+            open("untitled:page", source),
+        ],
+    );
+    let check = |server: &mut Server| {
+        let report = server.work().unwrap();
+        let issues = report
+            .field("params")
+            .field("diagnostics")
+            .as_list()
+            .unwrap();
+        assert_eq!(issues.len(), 2);
+        assert_eq!(span(issues[0].field("range")), [2, 14, 2, 15]);
+        assert_eq!(span(issues[1].field("range")), [3, 10, 3, 11]);
+    };
+    check(&mut server);
+    for (version, start, line, end, text) in [
+        (2, 10, 1, 12, "Z"),
+        (3, 15, 2, 0, "\r"),
+        (4, 15, 2, 0, "\n"),
+    ] {
+        let change = format!(
+            r#"{{"method":"textDocument/didChange","params":{{
+                "textDocument":{{"uri":"untitled:page","version":{version}}},
+                "contentChanges":[{{"range":{{
+                    "start":{{"line":1,"character":{start}}},
+                    "end":{{"line":{line},"character":{end}}}
+                }},"text":{}}}]
+            }}}}"#,
+            quote(text)
+        );
+        exchange(&mut server, &[change]);
+        check(&mut server);
+    }
+}
+
+#[test]
 fn every_accepted_local_uri_spelling_decodes_to_the_same_path() {
     let folder = Folder::new("spellings", &[]);
     let name = "Пример File # %.loom";

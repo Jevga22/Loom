@@ -62,6 +62,45 @@ final class FrameClockStateTests: XCTestCase {
         XCTAssertEqual(events, ["1:0.10"])
     }
 
+    func testNestedDeliverySeesReplacementsWhileTheOuterSnapshotKeepsRemovedTicks() {
+        let registry = LoomFrameClockRegistry()
+        var events: [String] = []
+        var first = -1, second = -1
+        first = registry.add(maxFps: 0) { [unowned registry] _ in
+            events.append("first")
+            registry.remove(first)
+            registry.remove(second)
+            registry.remove(second)
+            XCTAssertFalse(registry.wantsFast)
+            _ = registry.add(maxFps: 0) { _ in events.append("new") }
+            registry.deliver(at: 1, ordered: false)
+        }
+        second = registry.add(maxFps: 0, fast: true) { _ in events.append("second") }
+        _ = registry.add(maxFps: 10) { _ in events.append("last") }
+        registry.deliver(at: 1, ordered: true, afterTicks: { events.append("after") })
+        XCTAssertEqual(events, ["first", "last", "new", "second", "after"])
+        XCTAssertEqual(registry.count, 2)
+        registry.deliver(at: 1.01, ordered: true)
+        XCTAssertEqual(events.last, "new")
+        XCTAssertEqual(events.count, 6)
+    }
+
+    func testBracketKeepsItsSnapshotAcrossRepeatedAndSkippedBodies() {
+        let registry = LoomFrameClockRegistry()
+        var steps: [Double] = []
+        let id = registry.add(maxFps: 0, initialTimestamp: 1) { steps.append($0) }
+        registry.deliver(at: 2, ordered: true, bracket: { _, _ in })
+        registry.deliver(at: 3, ordered: true, bracket: { shared, body in
+            XCTAssertFalse(shared)
+            registry.remove(id)
+            XCTAssertNil(registry.nextTick(after: 3))
+            body()
+            body()
+        })
+        XCTAssertEqual(steps, [2, 0])
+        XCTAssertTrue(registry.isEmpty)
+    }
+
     func testNextTickIsTheEarliestTimeASubscriberMayRun() {
         let registry = LoomFrameClockRegistry()
         var passed: [Double] = []

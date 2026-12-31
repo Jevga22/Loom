@@ -154,3 +154,136 @@ fn the_pattern_of_a_wallpaper_follows_its_options() {
     assert_ne!(flat, wall(two, stars, turn));
     assert_ne!(wall("", stars, ""), wall(two, "", ".hidden(true)"));
 }
+
+#[test]
+fn a_turned_symbol_keeps_its_shape() {
+    let ink = |turn: &str| {
+        let shot = page(&format!("Image(\"camera\").symbol(size: 25).color(\"#cc0000\").frame(width: 60, height: 50){turn}"), [160., 80.], 2.).shot();
+        let places: Vec<_> = shot.picture.enumerate_pixels().filter(|(.., pixel)| pixel.0[1] < 128).map(|(x, y, _)| [x, y]).collect();
+        [0, 1].map(|axis| places.iter().map(|place| place[axis]).max().unwrap() - places.iter().map(|place| place[axis]).min().unwrap() + 1)
+    };
+    let (upright, turned) = (ink(""), ink(".rotation(90)"));
+    assert!(upright[0] > upright[1] + 4, "{upright:?}");
+    assert!(upright[0].abs_diff(turned[1]) <= 2 && upright[1].abs_diff(turned[0]) <= 2, "{upright:?} {turned:?}");
+}
+
+#[test]
+fn a_moving_glass_wave_takes_a_new_level_and_a_still_one_keeps_its_shape() {
+    let open = |level: f64, parameters: &str| page_with(
+        &format!("state level = {level}\non raise() {{ level = 1.2 }}"),
+        &format!("GlassWave(level: level, colors: [\"#f03060\", \"#9050ff\"], {parameters}).frame(width: 120, height: 68).opacity(0.8)"));
+    for parameters in ["seed: 1, rest: 24", "seed: 1, disc: 52", "seed: 1, rest: 24, flat: true", "seed: 1, disc: 48, flat: true"] {
+        let still = format!("{parameters}, animated: false");
+        let mut wave = open(0.3, &still);
+        let before = wave.shot();
+        wave.send_at(1., "raise", &[]).shot();
+        assert_eq!(wave.shots(&[1.1, 1.5, 3.]), before, "{still}");
+        assert_eq!(open(1.2, &still).shot(), before, "{still}");
+    }
+    for parameters in ["seed: 1, rest: 24", "seed: 1, disc: 52"] {
+        let shown = |raised: bool| {
+            let mut wave = open(0.3, parameters);
+            wave.shots(&[0., 0.5]);
+            if raised { wave.send("raise", &[]).shot(); }
+            wave.shots(&[0.55, 0.6, 0.65, 0.7])
+        };
+        assert_ne!(shown(true), shown(false), "{parameters}");
+    }
+}
+
+fn page_with(state: &str, body: &str) -> Shown {
+    Shown::open(&format!("{state}\nZStack {{ {body} }}.frame(width: 160, height: 80).background(\"#242424\")"), 160., 80., 1.)
+}
+
+fn voice(transition: &str, ink: &str, next: &str) -> Shown {
+    page_with(&format!("state shown = true\nstate ink = {ink}\non dim() {{ ink = {next} }}\non hide() {{ shown = false }}"), &format!("
+        if shown {{
+            ZStack {{
+                VoiceBlob(level: 0.5, max: 1, animated: true).color(\"#cc6633\").frame(width: 60, height: 60)
+                Circle().fill(ink).frame(width: 40, height: 40).colorAnimation(duration: 0.4)
+                Path(\"M0 0 L20 0 L10 18 Z\").fill(\"#66ccff\").frame(width: 20, height: 18)
+            }}.transition(\"{transition}|{transition}\")
+        }}"))
+}
+
+#[test]
+fn a_voice_leaves_with_each_kind_of_exit() {
+    let empty = page_with("", "").shot();
+    for transition in ["fade/0.3/linear", "springGrow@0.1/0.4/spring", "slideRight/0.3/linear"] {
+        let mut page = voice(transition, "\"#66ccff\"", "nil");
+        page.at(1.).shot();
+        page.send_at(1., "hide", &[]).shot();
+        let shots = [1.05, 1.1, 1.2].map(|now| page.at(now).shot());
+        assert_eq!(distinct(&shots), 3, "{transition}");
+        assert!(shots.iter().all(|shot| *shot != empty), "{transition}");
+        assert_eq!(page.at(3.).shot(), empty, "{transition}");
+    }
+}
+
+#[test]
+fn a_color_goes_on_changing_while_its_view_leaves() {
+    for (ink, next) in [("\"#66ccff\"", "nil"), ("nil", "\"#66ccff\""), ("\"#66ccff\"", "\"#ffcc6680\"")] {
+        let leaving = |dims: bool| {
+            let mut page = voice("fade/0.3/linear", ink, next);
+            page.at(1.).shot();
+            if dims {
+                page.send_at(1., "dim", &[]).shot();
+            }
+            page.at(1.04).shot();
+            page.send("hide", &[]).shot();
+            [1.1, 1.2].map(|now| page.at(now).shot())
+        };
+        let (still, dimmed) = (leaving(false), leaving(true));
+        assert!(still[0] != dimmed[0] && still[1] != dimmed[1], "{ink} {next}");
+        let apart = [0, 1].map(|at| still[at].rgb(80., 24.)[2].abs_diff(dimmed[at].rgb(80., 24.)[2]));
+        assert!(apart[0] > 0 && apart[1] > 0, "{ink} {next}: {apart:?}");
+    }
+}
+
+#[test]
+fn a_disabled_time_picker_is_fainter() {
+    let picker = |modifier: &str| page(&format!("TimePicker(time: [\"hours\": 9, \"minutes\": 30]){modifier}.frame(width: 100, height: 26)"), [160., 80.], 2.).shot();
+    let ink = |shot: &Shot| shot.picture.pixels().map(|pixel| 255 - u64::from(pixel.0[1])).sum::<u64>();
+    let [enabled, disabled] = ["", ".disabled(true)"].map(picker);
+    assert!(0 < ink(&disabled) && ink(&disabled) < ink(&enabled), "{} {}", ink(&disabled), ink(&enabled));
+}
+
+#[test]
+fn a_color_follows_the_focused_field() {
+    let mut page = Shown::open("state name = \"\"\nVStack(spacing: 4) {\n    Rect().fill(focusedField == \"name\" ? \"#cc6633\" : \"#003399\").frame(width: 60, height: 20)\n    TextField(\"Name\", text: $name).id(\"name\").frame(width: 140, height: 24)\n}.frame(width: 160, height: 60)", 160., 60., 1.);
+    let color = |page: &mut Shown| page.shot().rgb(80., 14.);
+    assert_eq!(color(&mut page), [0, 0x33, 0x99]);
+    page.input(&[Touch::Traverse { forward: true }]);
+    assert_eq!(color(&mut page), [0xcc, 0x66, 0x33]);
+}
+
+#[test]
+fn a_leaning_card_keeps_its_anchor_its_depth_its_shadow_and_the_corners_of_its_parent() {
+    let card = "Rect().fill(\"#3366cc\").frame(width: 100, height: 70)";
+    let lean = |body: &str, options: &str, tail: &str, around: &str| {
+        let mut shown = page(&format!("VStack(spacing: 0) {{ ZStack {{ {body}.pointerTransform(reference: \"card\", {options}){tail} }}.frame(width: 100, height: 70).id(\"card\") }}{around}"), [160., 120.], 1.);
+        let rest = shown.shot();
+        (rest, shown.hover(128., 93.).play(180).shot())
+    };
+    let bounds = |shot: &Shot| {
+        let places: Vec<_> = shot.picture.enumerate_pixels().filter(|(.., pixel)| pixel.0[0] < 120 && pixel.0[2] > 150).map(|(x, y, _)| [x, y]).collect();
+        let edge = |axis: usize, last: bool| { let line = places.iter().map(|place| place[axis]); f64::from(if last { line.max().unwrap() + 1 } else { line.min().unwrap() }) };
+        [edge(0, false), edge(1, false), edge(0, true), edge(1, true)]
+    };
+    let (rest, plain) = lean(card, "yaw: 20, perspective: 300", "", "");
+    assert_eq!(bounds(&rest), [30., 25., 130., 95.]);
+    assert_ne!(plain, rest);
+    let deep = lean(card, "yaw: 20, perspective: 300, translateZ: 40", "", "").1;
+    let width = |shot: &Shot| { let [left, _, right, _] = bounds(shot); right - left };
+    assert!(width(&deep) > width(&plain) + 5., "{:?} {:?}", bounds(&deep), bounds(&plain));
+    let anchored = lean(card, "yaw: 20", ".anchor(.leading)", "").1;
+    let centered = lean(card, "yaw: 20", "", "").1;
+    assert!((bounds(&anchored)[0] - 30.).abs() <= 1. && bounds(&centered)[0] > 31., "{:?} {:?}", bounds(&anchored), bounds(&centered));
+    let shaded = lean(&format!("{card}.shadow(color: \"#000000\", radius: 4)"), "yaw: 20, perspective: 300", "", "");
+    assert_eq!(bounds(&shaded.1), bounds(&plain));
+    assert!(shaded.1 != plain && shaded.1 != shaded.0);
+    let (_, round) = lean(card, "yaw: 20, perspective: 300, translateZ: 40", "", ".cornerRadius(16).clip()");
+    let [left, top, right, bottom] = bounds(&round);
+    assert!(left >= 30. && top >= 25. && right <= 130. && bottom <= 95., "{:?}", bounds(&round));
+    assert!([[31., 26.], [128., 26.], [31., 93.], [128., 93.]].iter().all(|&[x, y]| round.rgb(x, y) == [255; 3]));
+}

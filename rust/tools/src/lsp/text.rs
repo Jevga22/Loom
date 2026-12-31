@@ -16,6 +16,7 @@ pub struct Text {
     text: String,
     lines: Vec<Line>,
     units: usize,
+    has_bare_cr: bool,
 }
 
 impl Text {
@@ -24,6 +25,7 @@ impl Text {
             text,
             lines: Vec::new(),
             units: 0,
+            has_bare_cr: false,
         };
         this.index();
         this
@@ -31,6 +33,7 @@ impl Text {
 
     fn index(&mut self) {
         self.lines.clear();
+        self.has_bare_cr = false;
         let mut current = Line::default();
         let mut offset = 0;
         let mut chars = self.text.char_indices().peekable();
@@ -39,6 +42,7 @@ impl Text {
                 current.end = offset;
                 self.lines.push(current);
                 let crlf = c == '\r' && chars.next_if(|(_, next)| *next == '\n').is_some();
+                self.has_bare_cr |= c == '\r' && !crlf;
                 offset += 1 + usize::from(crlf);
                 current = Line {
                     start: offset,
@@ -59,6 +63,22 @@ impl Text {
     }
     pub fn units(&self) -> usize {
         self.units
+    }
+
+    pub(super) fn diagnostic_line(&self, row: usize) -> (usize, &str) {
+        let line = if self.has_bare_cr {
+            self.lines
+                .iter()
+                .filter(|l| l.byte == 0 || self.text.as_bytes()[l.byte - 1] == b'\n')
+                .nth(row)
+        } else {
+            self.lines.get(row)
+        };
+        let Some(line) = line else {
+            return (self.units, "");
+        };
+        let raw = self.text[line.byte..].split('\n').next().unwrap();
+        (line.start, raw.strip_suffix('\r').unwrap_or(raw))
     }
 
     pub fn offset(&self, p: Position) -> usize {

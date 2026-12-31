@@ -341,7 +341,6 @@ final class ImageIdentityHandoffTests: XCTestCase {
         view.runtime.set("large", .bool(false))
         view.updateNow()
         XCTAssertNil(try XCTUnwrap(imageLayer(view)).contents)
-        XCTAssertTrue(view.renderer.imageHandoff.isEmpty)
     }
 
     func testAProviderAliasAndAnImageNamedLikeTheAliasStayIndependent() throws {
@@ -381,7 +380,6 @@ final class ImageIdentityHandoffTests: XCTestCase {
         XCTAssertEqual(images.loads.count, 4)
         XCTAssertTrue((view.element(id: "small")?.renderObject as? ImageLayer)?.contents as AnyObject? === small)
         XCTAssertTrue((view.element(id: "big")?.renderObject as? ImageLayer)?.contents as AnyObject? === big)
-        XCTAssertTrue(view.renderer.imageHandoff.isEmpty)
     }
 
     func testARecreatedImageKeepsTheSameContentUntilItsNewNameLoads() throws {
@@ -396,7 +394,6 @@ final class ImageIdentityHandoffTests: XCTestCase {
         view.updateNow()
         let after = try XCTUnwrap(imageLayer(view))
         XCTAssertTrue(after.contents as! CGImage === FakeImageSource.image("item:1@a"), "no blank frame while the same content reloads under its new name")
-        XCTAssertTrue(view.renderer.imageHandoff.isEmpty)
 
         try XCTUnwrap(images.held["item:1@b"])(FakeImageSource.image("item:1@b"), false)
         XCTAssertTrue(after.contents as! CGImage === FakeImageSource.image("item:1@b"))

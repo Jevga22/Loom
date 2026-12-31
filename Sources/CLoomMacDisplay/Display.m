@@ -2386,7 +2386,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
             CALayer *content = [prepared isKindOfClass:CALayer.class] ? prepared : nil;
             NSString *name = isShader ? @"shader" : nil;
             if (!prepared && !isShader) {
-                BOOL label = !display.resourceContent && resource == LoomMacResourceText && (s->flags & (64 | 128));
+                BOOL label = !display.resourceContent && resource == LoomMacResourceText && (s->flags & 128);
                 name = label ? @"" : [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
                 BOOL picture = !display.resourceContent && (resource == LoomMacResourcePicture || resource == LoomMacResourceMedia);
                 BOOL surface = !display.resourceContent && (resource == LoomMacResourceGlass || resource == LoomMacResourceGlassGroup || resource == LoomMacResourceControl);

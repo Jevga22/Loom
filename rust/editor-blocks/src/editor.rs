@@ -1,9 +1,14 @@
 //! The editor: one document, one selection and the steps that undo takes back. Undo keeps the blocks a step
 //! replaced, in a `History` of the runtime.
 
+use std::rc::Rc;
+
 use loom_runtime::controls::history::{History, Phase};
 
+use crate::answer::{Kept, Told, keep};
+use crate::clipboard::ClipMedia;
 use crate::compose::Composition;
+use crate::repair::Mend;
 use crate::{
     Alignment, Block, BlockId, ButtonAlignment, Color, Document, GroupKind, Marker, MediaKind, Movement, Numbers,
     Style, TableAction, TableSelection, Target, Vertical,
@@ -107,6 +112,12 @@ pub enum Command {
         backwards: bool,
     },
     Vertical(Vertical),
+    /// To the start or the end of the caret's line.
+    LineKey {
+        forward: bool,
+        extending: bool,
+        starts: Vec<usize>,
+    },
     SelectWord {
         at: usize,
     },
@@ -144,6 +155,15 @@ pub enum Command {
         last: usize,
     },
     TableMenu(TableAction),
+    /// Removes what a copy took.
+    Cut(ClipMedia),
+    /// Blocks of a copy, with the ids of their media that the app still has.
+    Paste {
+        blocks: Vec<Block>,
+        present_media: Vec<String>,
+    },
+    PasteText(String),
+    Open(Document),
     Undo,
     Redo,
 }
@@ -168,6 +188,7 @@ impl Before {
 }
 
 struct Change {
+    _numbers: Rc<Vec<u32>>,
     kept_before: usize,
     kept_after: usize,
     blocks: Vec<Block>,
@@ -191,9 +212,11 @@ pub struct Editor {
     pub(crate) typed_as: Option<u32>,
     pub(crate) tile: Option<(BlockId, usize)>,
     pub(crate) table_selection: Option<TableSelection>,
+    pub(crate) told: Told,
+    pub(crate) kept: Kept,
 }
 
-fn change(before: Before, after: &[Block]) -> Change {
+fn change(before: Before, after: &[Block], kept: &mut Kept) -> Change {
     let old = before.blocks;
     let kept_before = old.iter().zip(after).take_while(|(a, b)| a == b).count();
     let rest = old.len().min(after.len()) - kept_before;
@@ -201,13 +224,14 @@ fn change(before: Before, after: &[Block]) -> Change {
     let mut blocks = old;
     blocks.truncate(blocks.len() - kept_after);
     blocks.drain(..kept_before);
-    Change { kept_before, kept_after, blocks, anchor: before.anchor, head: before.head }
+    let _numbers = keep(kept, &blocks);
+    Change { _numbers, kept_before, kept_after, blocks, anchor: before.anchor, head: before.head }
 }
 
 impl Editor {
     pub fn new(numbers: Numbers, document: Document) -> Self {
-        let made = document.highest_made_id();
-        Self {
+        let made = 0;
+        let mut editor = Self {
             numbers,
             document,
             anchor: 0,
@@ -223,7 +247,11 @@ impl Editor {
             original: None,
             continues_composition: false,
             table_selection: None,
-        }
+            told: Told::default(),
+            kept: Kept::new(),
+        };
+        editor.mend();
+        editor
     }
 
     pub fn numbers_mut(&mut self) -> &mut Numbers {
@@ -257,7 +285,8 @@ impl Editor {
             Command::Return { leaving_block: false } if self.marked.is_some() => Command::InsertNewline,
             command => command,
         };
-        if !composes && !matches!(command, Command::TypeAs(_)) {
+        let only_copies = matches!(command, Command::Cut(_)) && !self.has_selection();
+        if !composes && !only_copies && !matches!(command, Command::TypeAs(_)) {
             self.marked = None;
         }
         match command {
@@ -305,6 +334,7 @@ impl Editor {
             Command::DeleteTo { movement, forward } => self.delete_to(movement, forward),
             Command::Tab { backwards } => self.move_to_cell(!backwards),
             Command::Vertical(key) => self.move_vertically(key),
+            Command::LineKey { forward, extending, starts } => self.move_along_line(forward, extending, &starts),
             Command::SelectWord { at } => self.select_word(at),
             Command::SelectParagraph { at } => self.select_paragraph(at),
             Command::SelectAll => self.select_all(),
@@ -322,6 +352,10 @@ impl Editor {
             Command::ToggleTableCompact => self.toggle_table_compact(),
             Command::SelectTable { table, columns, first, last } => self.select_table(table, columns, first, last),
             Command::TableMenu(action) => self.table_menu(action),
+            Command::Cut(media) => self.cut(media),
+            Command::Paste { blocks, present_media } => self.paste(blocks, &present_media),
+            Command::PasteText(text) => self.paste_text(&text),
+            Command::Open(document) => self.open(document),
             Command::Undo => self.step(Phase::Undoing),
             Command::Redo => self.step(Phase::Redoing),
         }
@@ -370,9 +404,32 @@ impl Editor {
         self.run = (joins != Joins::Nothing && self.anchor == self.head).then_some((joins, self.head));
     }
 
+    pub(crate) fn waiting_blocks(&self) -> impl Iterator<Item = &[Block]> {
+        let pending = self.pending.as_ref().map(|before| before.blocks.as_slice());
+        pending.into_iter().chain(self.marked.as_ref().map(|marked| marked.before()))
+    }
+
+    pub(crate) fn forget_steps(&mut self) {
+        self.history.clear();
+        (self.pending, self.run, self.marked, self.typed_as) = (None, None, None, None);
+        (self.tile, self.table_selection) = (None, None);
+    }
+
+    fn mend(&mut self) {
+        self.made = self.document.highest_made_id().max(self.made);
+        Mend::new(&mut self.made, self.numbers.empty.paragraph).document(&mut self.document.blocks);
+    }
+
+    /// Fits the editor to a document it was just given.
+    pub(crate) fn restart(&mut self) {
+        self.mend();
+        let size = self.document.size();
+        (self.anchor, self.head) = (self.anchor.min(size), self.head.min(size));
+    }
+
     fn close(&mut self) {
         if let Some(before) = self.pending.take() {
-            self.history.add(None, change(before, &self.document.blocks));
+            self.history.add(None, change(before, &self.document.blocks, &mut self.kept));
         }
     }
 
@@ -386,7 +443,7 @@ impl Editor {
         }
         self.close();
         self.run = None;
-        let Self { history, document, anchor, head, .. } = self;
+        let Self { history, document, anchor, head, kept, .. } = self;
         history.apply(
             phase,
             true,
@@ -395,8 +452,9 @@ impl Editor {
                 let mut change = step.value;
                 let end = document.blocks.len() - change.kept_after;
                 let blocks = std::mem::take(&mut change.blocks);
-                let replaced = document.blocks.splice(change.kept_before..end, blocks).collect();
-                let back = Change { blocks: replaced, anchor: *anchor, head: *head, ..change };
+                let replaced: Vec<Block> = document.blocks.splice(change.kept_before..end, blocks).collect();
+                let _numbers = keep(kept, &replaced);
+                let back = Change { _numbers, blocks: replaced, anchor: *anchor, head: *head, ..change };
                 let size = document.size();
                 (*anchor, *head) = (change.anchor.min(size), change.head.min(size));
                 history.add(None, back);

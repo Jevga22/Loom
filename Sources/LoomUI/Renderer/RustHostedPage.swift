@@ -807,13 +807,8 @@ extension Screen {
         requestHostFrame(184)
     }
 
-    public func preparePage(scale: CGFloat) -> Bool {
-        guard let view = hostingView else { return false }
-        return updateHostedPage(view.bounds.size, scale: scale, time: clock.now) == nil
-    }
-
     public func revealRow(_ id: String, scale: CGFloat, animated: Bool, flash: Bool) -> Bool {
-        if hostedPage == nil, !preparePage(scale: scale) { return false }
+        if hostedPage == nil, let view = hostingView, updateHostedPage(view.bounds.size, scale: scale, time: clock.now) != nil { return false }
         guard let page = hostedPage, page.settle(), var reply = page.observe([.string("revealRow"), .string(id), .double(scale), .bool(animated), .bool(flash)]),
               reply.byte() == 1, page.tick() else { return false }
         return runtime.adoptFrames(runtime)

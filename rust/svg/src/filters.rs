@@ -197,19 +197,21 @@ impl Reader<'_, '_> {
             .unwrap_or(true)
     }
 
-    fn current_color(&self, step: &Attributes) -> Option<u32> {
-        for attrs in [step, &self.filter] {
-            let Some(raw) = attribute(attrs, "color") else {
-                continue;
-            };
-            if !raw.eq_ignore_ascii_case("currentcolor") && !raw.eq_ignore_ascii_case("inherit") {
-                return color(raw, None);
+    fn current_color(&mut self, node: usize, step: &Attributes) -> Option<u32> {
+        let declared = |attrs: &Attributes| color(attribute(attrs, "color")?, None);
+        if let Some(value) = declared(step).or_else(|| declared(&self.filter)) {
+            return Some(value);
+        }
+        let mut ancestor = self.builder.tree[node].parent?;
+        loop {
+            ancestor = self.builder.tree[ancestor].parent?;
+            if let Some(value) = declared(&self.builder.filter_props(ancestor)) {
+                return Some(value);
             }
         }
-        None
     }
 
-    fn flood(&self, step: &Attributes) -> Option<u32> {
+    fn flood(&mut self, node: usize, step: &Attributes) -> Option<u32> {
         let property = |name| {
             let raw = attribute(step, name)?;
             let value = if raw.eq_ignore_ascii_case("inherit") {
@@ -220,11 +222,13 @@ impl Reader<'_, '_> {
             (!value.eq_ignore_ascii_case("initial") && !value.eq_ignore_ascii_case("unset"))
                 .then_some(value)
         };
-        let found = color(
-            property("flood-color").unwrap_or("black"),
-            self.current_color(step),
-        )?;
+        let ink = property("flood-color").unwrap_or("black");
         let opacity = fraction(property("flood-opacity").unwrap_or("1")).unwrap_or(1.0);
+        let found = if ink.eq_ignore_ascii_case("currentcolor") {
+            self.current_color(node, step)?
+        } else {
+            color(ink, None)?
+        };
         Some(found & 0xffff_ff00 | ((found & 0xff) as f32 * opacity).round() as u32)
     }
 
@@ -261,7 +265,7 @@ impl Reader<'_, '_> {
 
     fn image(&mut self, node: usize, step: &Attributes) -> Option<Image> {
         match self.builder.tree[node].name.as_ref() {
-            "feFlood" => self.flood(step).map(Image::Flood),
+            "feFlood" => self.flood(node, step).map(Image::Flood),
             "feOffset" => {
                 let (dx, dy) = (Self::number(step, "dx", 0.0), Self::number(step, "dy", 0.0));
                 if dx == 0.0 && dy == 0.0 {
@@ -318,7 +322,7 @@ impl Reader<'_, '_> {
                 Some(out)
             }
             "feDropShadow" => {
-                let found = self.flood(step)?;
+                let found = self.flood(node, step)?;
                 let deviation = Self::deviation(step)?;
                 let mut shade = self.input(step, "in").shape().filter(Shade::is_base)?;
                 (shade.dx, shade.dy) =

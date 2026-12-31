@@ -450,7 +450,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     private var mediaHosts: [ObjectIdentifier: Hosted] = [:]
     private var media = LoomPageSlots(), mediaScrolls: [ObjectIdentifier: ArraySlice<Int>] = [:], mediaPins: [ObjectIdentifier: UInt64] = [:]
     private(set) var liftHost: LoomRaisedView?, lifted: Set<ObjectIdentifier> = []
-    private var mediaRaised: Set<ObjectIdentifier> = [], mediaShift: CGFloat = 0, mediaStale = true
+    private var mediaRaised: Set<ObjectIdentifier> = [], mediaShift: CGFloat = 0, mediaStale = true, stillMedia = Set<UInt64>()
     private(set) var mediaOrder: [ObjectIdentifier: Int]?
     private(set) var slotFollowers = Set<ObjectIdentifier>()
     private var borrowedSlots: [(element: Element, restore: () -> Void)] = []
@@ -595,16 +595,19 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         if host.document.frame != document { host.document.frame = document }
         return host
     }
-    private func placeMediaSlots() -> Bool {
+    private func isStill(_ slot: LoomPageSlots.Mount) -> Bool? { view.nativeControl(for: slot.element).map { !$0.followsAncestorMotion && !$0.followsAncestorTransforms } }
+    private var asksAgain: Bool { media.mounts.contains { id, slot in isStill(slot).map { $0 ? !stillMedia.contains(id) && !slot.isAtRest : stillMedia.contains(id) } == true } }
+    private func placeMediaSlots(again: Bool = false) -> Bool {
         guard view.rustMediaSlots || !media.mounts.isEmpty else { return true }
         defer { view.followCubes(media) }
         let moved = mediaShift != shown
         if !mediaStale { if moved { mediaShift = shown; view.syncFields(resizeOnly: true) }; return true }
         mediaShift = shown
-        guard let page, let changed = media.update(page, view.rustSlotKinds, view.runtime.document, view.childDocuments, follows: { [view] in view.nativeControl(for: $0)?.followsAncestorOpacity == true }, remove: retireSlot) else { return false }
+        stillMedia = Set(media.mounts.filter { isStill($0.value) == true }.keys)
+        guard let page, let changed = media.update(page, view.rustSlotKinds, view.runtime.document, view.childDocuments, still: stillMedia, follows: { [view] in view.nativeControl(for: $0)?.followsAncestorOpacity == true }, remove: retireSlot) else { return false }
         view.pendingChildViews.bind(media)
         mediaStale = false
-        if !changed { if moved { view.syncFields(resizeOnly: true) }; return true }
+        if !changed, !again { if moved { view.syncFields(resizeOnly: true) }; return true }
         mediaScrolls.removeAll(keepingCapacity: true); mediaRaised.removeAll(keepingCapacity: true); lifted.removeAll(keepingCapacity: true); mediaPins.removeAll(keepingCapacity: true)
         slotFollowers.removeAll(keepingCapacity: true)
         for slot in media.mounts.values {
@@ -625,7 +628,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         }
         if !mediaRaised.isEmpty, view.raisedView == nil { raisePlane() }
         view.leaveCubes(media)
-        view.syncFields(reordered: previousOrder != mediaOrder)
+        view.syncFields(reordered: previousOrder != mediaOrder, isRepeated: again)
+        if !again, asksAgain { mediaStale = true; return placeMediaSlots(again: true) }
         playSlotTracks()
         return !media.mounts.values.contains { $0.flags & 1 != 0 && view.nativeControl(for: $0.element).map { $0.followsAncestorMotion || $0.followsAncestorOpacity || $0.followsAncestorTransforms } == true }
     }
@@ -633,7 +637,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     func playTracksAgain() {
         guard !isWorking else { return }
         stepped = frameTime
-        playSlotTracks()
+        if asksAgain { mediaStale = true; _ = placeMediaSlots(again: true) } else { playSlotTracks() }
         if view.rustDeferredLayout { playRowTracks() }
     }
 
@@ -647,11 +651,9 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
                 if !slot.tracks.contains(where: { $0.kind == 9 }) { followNativeFade(control, id) }
             } else if let opacity = slot.pathOpacity { view.followedOpacity.apply(Float(opacity), to: control.view) }
             else { view.followedOpacity.reset(control.view) }
-            let moves = control.followsAncestorMotion || control.followsAncestorTransforms
-            let tracks = slot.tracks.filter { $0.kind == 9 ? control.followsAncestorOpacity : moves }
-            let pose = moves ? slot.pose : nil
+            let tracks = slot.tracks.filter { $0.kind != 9 || control.followsAncestorOpacity }
             let anchor = view.nativeAnchor(of: control)
-            if pose != nil || !tracks.isEmpty { playing[ObjectIdentifier(control.view)] = (control, nil, pose, tracks, CGPoint(x: anchor.x, y: anchor.y + slideShift(slot.element))) }
+            if slot.pose != nil || !tracks.isEmpty { playing[ObjectIdentifier(control.view)] = (control, nil, slot.pose, tracks, CGPoint(x: anchor.x, y: anchor.y + slideShift(slot.element))) }
         }
         playTracks(playing, in: &mediaTracks)
     }
@@ -966,11 +968,11 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
             return keep(layer, [])
         }
         var leaf = reader
-        if kind == .control, raw.first == NodeKind.particles.rawValue, let element = leaf.hostedLeaf(size: frame.size) {
-            let layer = old?.layer as? LoomLayer ?? LoomLayer(), sprite = view.effectBudget == nil && LoomParticles.usesSpriteKit(element)
+        if kind == .control, raw.first == NodeKind.particles.rawValue, let tail = leaf.splitTail(), let element = leaf.hostedLeaf(size: frame.size), let made = LoomHostedEmitter.read(tail) {
+            let layer = old?.layer as? LoomLayer ?? LoomLayer(), sprite = view.effectBudget == nil && made.isSprite
             layer.bounds.size = frame.size; layer.owner = element; element.renderObject = layer
             sprites[ObjectIdentifier(layer)] = sprite ? element : nil
-            view.renderer.applyEmitter(layer, element, hosted: !sprite)
+            view.renderer.applyEmitter(layer, element, sprite ? nil : made.emitter)
             return keep(layer, [element])
         }
         if kind == .media {
@@ -1108,7 +1110,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         guard let session = runtime.pageSession else { return false }
         session.owner = self
         page = session.handle
-        _ = page?.observe([.string("hostsEmitters"), .bool(view.effectBudget != nil)])
+        let budget = view.effectBudget.map { [$0.emitterSeconds, $0.emitterLifetime, Double($0.emitterParticles)] } ?? []
+        _ = page?.observe([.string("hostsEmitters")] + budget.map(Value.double))
         if view.structuralAnimation > 0 { session.setStructuralAnimation(view.structuralAnimation) }
         if view.listMoveBackdrop != nil || view.rigidListRows { view.configureRowMoves() }
         return session.render(surfaceValues(current), [], theme: (colors, wallpaper), pins: view.plugin(LoomRowPins.self)?.prepare())
@@ -3011,11 +3014,13 @@ final class LoomRustLayerPage {
         if kind == .shader, raw.first == 255, let layer = pipeline.pageShader(&reader, shader, size: frame.size, reusing: old) {
             parts[key] = (layer, nil); return layer
         }
-        if kind == .media || (kind == .control && raw.first == NodeKind.particles.rawValue), let element = reader.hostedLeaf(size: frame.size) {
+        let isParticles = kind == .control && raw.first == NodeKind.particles.rawValue
+        let tail = isParticles ? reader.splitTail() : nil
+        if kind == .media || isParticles, let element = reader.hostedLeaf(size: frame.size) {
             let layer = old ?? LoomLayer()
             layer.owner = element; layer.bounds.size = frame.size
             if kind == .media { pipeline.renderer.hostMedia(element, layer); (layer.hosted as? LoomFramesLayer)?.tell({ [weak host] in host?.runtime }, as: instance) }
-            else { pipeline.renderer.applyEmitter(layer, element, hosted: true) }
+            else { pipeline.renderer.applyEmitter(layer, element, LoomHostedEmitter.read(tail)?.emitter) }
             parts[key] = (layer, element); return layer
         }
         if kind == .text || kind == .picture, let leaf = reader.readLeaf(into: &style),

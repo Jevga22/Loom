@@ -11,15 +11,21 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// The steps of `tests/recorded` that replay today. It only grows: with more cases or more commands.
-const REPLAYED: usize = 1526;
+const REPLAYED: usize = 3891;
 
 /// The key presses that answer as recorded from the recorded state before them.
-const ALONE: usize = 2108;
+const ALONE: usize = 3334;
 
 /// Plays the app: it keeps what each number means, and registers it before Rust can meet it.
 #[derive(Default)]
 struct App {
     format: Format,
+    /// What is on the clipboard, in the recorded form, and what the last copy put there.
+    clipboard: Option<(String, Vec<Value>)>,
+    copied: Option<Clip>,
+    /// The captions of the media at the last copy or cut.
+    captions: Vec<String>,
+    emoji: usize,
 }
 
 const PLAIN: &str = r#"{"bold":false,"inlineCode":false,"italic":false,"spoiler":false,"strikethrough":false,
@@ -37,6 +43,28 @@ impl App {
             "caption" => Style::Caption,
             "pullQuote" => Style::PullQuote,
             _ => Style::Body,
+        }
+    }
+
+    /// The app's part of a paste: read the blocks, with a new instance for each emoji.
+    fn pasted(&mut self, blocks: &[Value]) -> Vec<Block> {
+        let blocks: Vec<Value> = blocks.iter().map(|block| self.again(block)).collect();
+        self.read_blocks(&blocks)
+    }
+
+    fn again(&mut self, value: &Value) -> Value {
+        match value {
+            Value::List(items) => Value::list(items.iter().map(|item| self.again(item)).collect()),
+            Value::Record(record) => Value::Record(Record::from_pairs(record.iter().map(|(key, item)| {
+                let item = if &**key == "instanceID" {
+                    self.emoji += 1;
+                    Value::string(&format!("made-emoji{}", self.emoji))
+                } else {
+                    self.again(item)
+                };
+                (key.clone(), item)
+            }))),
+            other => other.clone(),
         }
     }
 
@@ -206,18 +234,22 @@ fn unsized_block(value: &Value, slanted: bool) -> Value {
 
 /// The recorder names the ids the editor made `new1`, `new2`, … in the order they appear in the file. An
 /// editor counts for its own document, so the ids that weren't in the given document are renamed.
-fn renamed(value: &Value, given: &HashSet<String>, names: &mut HashMap<String, String>) -> Value {
+/// Each document has its own editor, which counts its ids by itself.
+fn renamed(value: &Value, doc: &str, given: &HashSet<String>, names: &mut HashMap<String, String>) -> Value {
     match value {
-        Value::List(items) => Value::list(items.iter().map(|item| renamed(item, given, names)).collect()),
+        Value::List(items) => Value::list(items.iter().map(|item| renamed(item, doc, given, names)).collect()),
         Value::Record(record) => Value::Record(Record::from_pairs(record.iter().map(|(key, value)| {
             let value = match value.as_str() {
                 // Swift drops the spaces around a code language when it reads the block; the crate keeps them.
                 Some(language) if &**key == "language" => Value::string(language.trim()),
-                Some(id) if &**key == "id" && id.starts_with("new") && !given.contains(id) => {
+                Some(id)
+                    if (&**key == "id" && id.starts_with("new") && !given.contains(id))
+                        || (&**key == "instanceID" && id.starts_with("made")) =>
+                {
                     let next = format!("new{}", names.len() + 1);
-                    Value::string(names.entry(id.into()).or_insert(next))
+                    Value::string(names.entry(format!("{doc}:{id}")).or_insert(next))
                 }
-                _ => renamed(value, given, names),
+                _ => renamed(value, doc, given, names),
             };
             (key.clone(), value)
         }))),
@@ -305,7 +337,7 @@ fn alignment(name: &str) -> Alignment {
 fn select_table(editor: &mut Editor, block: &str, range: &Value, names: &HashMap<String, String>) {
     let columns = optional(range, "columns");
     let ends = list(columns.unwrap_or_else(|| field(range, "rows")));
-    let made = names.iter().find(|(_, name)| *name == block).map(|(made, _)| made.as_str());
+    let made = names.iter().find(|(_, name)| *name == block).and_then(|(key, _)| Some(key.split_once(':')?.1));
     editor.execute(Command::SelectTable {
         table: BlockId(made.unwrap_or(block).into()),
         columns: columns.is_some(),
@@ -315,10 +347,10 @@ fn select_table(editor: &mut Editor, block: &str, range: &Value, names: &HashMap
 }
 
 /// The selected rows or columns as a recorded state writes them.
-fn selected(editor: &Editor, names: &HashMap<String, String>) -> Option<(String, bool, usize, usize)> {
+fn selected(editor: &Editor, doc: &str, names: &HashMap<String, String>) -> Option<(String, bool, usize, usize)> {
     let selection = editor.table_selection()?;
     let id = selection.table.0.to_string();
-    let id = names.get(&id).cloned().unwrap_or(id);
+    let id = names.get(&format!("{doc}:{id}")).cloned().unwrap_or(id);
     Some((id, selection.columns, selection.first, selection.last))
 }
 
@@ -329,6 +361,64 @@ fn recorded_selection(step: &Value) -> Option<(String, bool, usize, usize)> {
     Some((string(field(table, "block")).into(), columns.is_some(), integer(&ends[0]), integer(&ends[1])))
 }
 
+fn captions(document: &Document) -> Vec<String> {
+    let caption = |block: &Block| match &block.kind {
+        Kind::Media(Media { caption, .. }) | Kind::Group(Group { caption, .. }) => {
+            Some(caption.iter().map(|run| run.text.as_str()).collect())
+        }
+        _ => None,
+    };
+    document.blocks.iter().filter_map(caption).collect()
+}
+
+/// The clipboard a copy or a cut left, as recorded.
+fn pasteboard(step: &Value) -> Option<(String, Vec<Value>)> {
+    let pasteboard = optional(step, "pasteboard")?;
+    let blocks = optional(pasteboard, "rich").filter(|rich| !rich.is_null()).map_or_else(Vec::new, |rich| {
+        list(field(rich, "blocks")).iter().map(|block| unsized_block(block, false)).collect()
+    });
+    Some((string(field(pasteboard, "text")).into(), blocks))
+}
+
+/// Compares what a copy or a cut left on the clipboard with the recording, after the document's own ids.
+fn check_clipboard(
+    app: &mut App,
+    step: &Value,
+    doc: &str,
+    given: &HashSet<String>,
+    names: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    let Some(recorded) = pasteboard(step) else { return Ok(()) };
+    let wrote = app.copied.is_some();
+    let found = match app.copied.take() {
+        Some(clip) => {
+            // Exception: what Swift leaves off its clipboard, the media blocks and the selected part of a caption
+            // that does not go with its media. Bringing them back has tests of its own.
+            let caption_alone = |block: &Block| {
+                let Kind::Paragraph(paragraph) = &block.kind else { return false };
+                let text: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
+                let held = |blocks: &[Value]| blocks.iter().any(|one| one.text().contains(&format!("text: {text}}}")));
+                !text.is_empty() && app.captions.iter().any(|caption| caption.contains(&text)) && !held(&recorded.1)
+            };
+            let core = clip
+                .blocks
+                .iter()
+                .filter(|block| !matches!(block.kind, Kind::Media(_) | Kind::Group(_)) && !caption_alone(block));
+            let blocks = core.map(|block| renamed(&app.format.write(block), doc, given, names));
+            (clip.text, blocks.collect())
+        }
+        None => app.clipboard.clone().unwrap_or_default(),
+    };
+    if wrote {
+        app.clipboard = Some(recorded.clone());
+    }
+    if found == recorded {
+        return Ok(());
+    }
+    let shown = |(text, blocks): (String, Vec<Value>)| format!("{text:?} {}", Value::list(blocks).text());
+    Err(format!("recorded {}\n  found    {}", shown(recorded), shown(found)))
+}
+
 /// Does what a case names; `false` for a command the crate doesn't have yet.
 fn play(editor: &mut Editor, app: &mut App, given: &Value, names: &mut HashMap<String, String>) -> bool {
     let kind = string(field(given, "do"));
@@ -336,8 +426,9 @@ fn play(editor: &mut Editor, app: &mut App, given: &Value, names: &mut HashMap<S
         let recorded = optional(given, "block").map_or("", string);
         let made = names
             .iter()
+            .filter_map(|(key, name)| Some((key.split_once(':')?.1, name)))
             .find(|(made, name)| *name == recorded && made.starts_with("new"))
-            .map(|(made, _)| made.as_str());
+            .map(|(made, _)| made);
         BlockId(made.unwrap_or(recorded).into())
     };
     let strings = |key| list(field(given, key)).iter().map(|id| string(id).to_string()).collect();
@@ -433,6 +524,34 @@ fn play(editor: &mut Editor, app: &mut App, given: &Value, names: &mut HashMap<S
         "insertTab" => Command::Tab { backwards: false },
         "insertBacktab" => Command::Tab { backwards: true },
         "selectAll" => Command::SelectAll,
+        "moveUp" | "moveDown" | "moveUpAndModifySelection" | "moveDownAndModifySelection" => {
+            // Only the cases of the line keys say what the layout answered.
+            let Some(layout) = optional(given, "vertical") else { return false };
+            let flag = |key| matches!(optional(layout, key), Some(Value::Bool(true)));
+            Command::Vertical(Vertical {
+                down: kind.starts_with("moveDown"),
+                place: integer(field(layout, "place")),
+                first_line: flag("firstLine"),
+                last_line: flag("lastLine"),
+                at_edge: flag("atEdge"),
+                extending: kind.ends_with("AndModifySelection"),
+            })
+        }
+        "moveToBeginningOfLine"
+        | "moveToEndOfLine"
+        | "moveToBeginningOfLineAndModifySelection"
+        | "moveToEndOfLineAndModifySelection" => {
+            let Some(texts) = optional(given, "lines") else { return false };
+            let head = editor.selection().1;
+            let before = list(texts).iter().filter(|text| integer(field(text, "at")) <= head);
+            let text = before.max_by_key(|text| integer(field(text, "at")));
+            let starts = text.map_or_else(Vec::new, |text| list(field(text, "starts")).iter().map(integer).collect());
+            Command::LineKey {
+                forward: kind.starts_with("moveToEnd"),
+                extending: kind.ends_with("AndModifySelection"),
+                starts,
+            }
+        }
         "selectWord" => Command::SelectWord { at: integer(field(given, "at")) },
         "selectParagraph" => Command::SelectParagraph { at: integer(field(given, "at")) },
         "mark" => {
@@ -475,6 +594,25 @@ fn play(editor: &mut Editor, app: &mut App, given: &Value, names: &mut HashMap<S
         }),
         "undo" => Command::Undo,
         "redo" => Command::Redo,
+        // Swift's clipboard never holds media. Both are played with media allowed, and the media blocks are
+        // taken out before comparing.
+        "copy" => {
+            app.captions = captions(editor.document());
+            app.copied = editor.copy(ClipMedia::Allowed);
+            return true;
+        }
+        "cut" => {
+            app.captions = captions(editor.document());
+            app.copied = editor.copy(ClipMedia::Allowed);
+            Command::Cut(ClipMedia::Allowed)
+        }
+        "paste" => match app.clipboard.clone() {
+            None => return true,
+            Some((_, blocks)) if !blocks.is_empty() => {
+                Command::Paste { blocks: app.pasted(&blocks), present_media: Vec::new() }
+            }
+            Some((text, _)) => Command::PasteText(text),
+        },
         "toggle" | "setLink" | "removeLink" => {
             app.format_letters(editor, given);
             return true;
@@ -550,12 +688,15 @@ fn replay(name: &str, case: &str) -> Result<usize, String> {
         let blocks = &editor.document().blocks;
         let given_ids = &given_ids[&doc];
         let written: Vec<Value> =
-            blocks.iter().map(|block| renamed(&app.format.write(block), given_ids, &mut names)).collect();
+            blocks.iter().map(|block| renamed(&app.format.write(block), &doc, given_ids, &mut names)).collect();
         if written != expected {
             let found = Value::list(written).text();
             return Err(format!("{at}\n  recorded {}\n  found    {found}", Value::list(expected).text()));
         }
-        let (wanted, found) = (recorded_selection(&step), selected(editor, &names));
+        if let Err(difference) = check_clipboard(&mut app, &step, &doc, given_ids, &mut names) {
+            return Err(format!("{at}\n  {difference}"));
+        }
+        let (wanted, found) = (recorded_selection(&step), selected(editor, &doc, &names));
         if wanted != found {
             return Err(format!("{at}\n  recorded table {wanted:?}\n  found    {found:?}"));
         }
@@ -628,6 +769,7 @@ fn every_recorded_key_press_answers_from_the_state_before_it() {
         let mut recorded: HashMap<(String, String), Value> = HashMap::new();
         let mut states: HashMap<String, State> = HashMap::new();
         let mut seen: HashSet<String> = HashSet::new();
+        let mut clipboard = None;
         let mut first_languages: HashMap<String, Vec<String>> = HashMap::new();
         for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
             let step = parse(line);
@@ -701,8 +843,12 @@ fn every_recorded_key_press_answers_from_the_state_before_it() {
                 "toggleTableBordered",
                 "toggleTableCompact",
                 "tableMenu",
+                "copy",
+                "cut",
+                "paste",
             ]
-            .contains(&kind);
+            .contains(&kind)
+                || optional(given, "lines").is_some();
             let first = first_languages.entry(doc.clone()).or_insert_with(|| languages(&expected));
             let hidden_spaces = kind == "moveToEndOfDocument" && *first != languages(&expected);
             if let Some((blocks, anchor_before, head_before, special_before, table_before)) = states.get(&doc)
@@ -725,19 +871,25 @@ fn every_recorded_key_press_answers_from_the_state_before_it() {
                 }
                 let mut names: HashMap<String, String> =
                     (1..=highest).map(|n| (format!("earlier{n}"), format!("new{n}"))).collect();
+                app.clipboard = clipboard.clone();
+                app.copied = None;
                 assert!(play(&mut editor, &mut app, given, &mut names));
                 let written: Vec<Value> = editor
                     .document()
                     .blocks
                     .iter()
-                    .map(|block| renamed(&app.format.write(block), &before, &mut names))
+                    .map(|block| renamed(&app.format.write(block), &doc, &before, &mut names))
                     .collect();
                 // Text that left a pull quote keeps its slant in Swift, which a number here never had.
                 let slant = |blocks: &[Value]| match kind {
                     "pullQuote" => blocks.iter().map(all_upright).collect(),
                     _ => blocks.to_vec(),
                 };
-                if slant(&written) == slant(&expected) && editor.selection() == (anchor, head) {
+                let clipped = check_clipboard(&mut app, &step, &doc, &before, &mut names);
+                if let Err(difference) = &clipped {
+                    differences.push(format!("{name}, line {}: {}\n  {difference}", number + 1, given.text()));
+                }
+                if clipped.is_ok() && slant(&written) == slant(&expected) && editor.selection() == (anchor, head) {
                     pressed += 1;
                 } else {
                     differences.push(format!(
@@ -751,6 +903,8 @@ fn every_recorded_key_press_answers_from_the_state_before_it() {
                     ));
                 }
             }
+            // An empty pasteboard is one that nothing was written to.
+            clipboard = pasteboard(&step).filter(|(text, blocks)| !text.is_empty() || !blocks.is_empty()).or(clipboard);
             states.insert(doc, (expected, anchor, head, special, optional(&step, "table").cloned()));
         }
     }

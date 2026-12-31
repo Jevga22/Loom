@@ -333,6 +333,34 @@ fn nearest_keeps_the_edges_of_an_enlarged_picture() {
 }
 
 #[test]
+fn nearest_follows_the_picture_and_not_the_wider_frame_around_it() {
+    for scale in [1., 2.] {
+        let pictures = Pictures::new().bitmap("square", [16, 16], 1., |x, y| [x as u8 * 16, y as u8 * 16, ((x * 7 + y * 5) % 16) as u8 * 16, 255]);
+        let shot = |frame: &str| drawn(&pictures, &format!("ZStack {{ Image(\"square\").sampling(\"nearest\").frame({frame}) }}.frame(width: 120, height: 90)"), [120., 90.], scale);
+        let square = shot("width: 90, height: 90");
+        assert_eq!(shot("width: 120, height: 90"), square, "{scale}");
+        assert_ne!(shot("width: 80, height: 80"), square, "{scale}");
+    }
+}
+
+#[test]
+fn a_lone_picture_that_ends_inside_a_pixel_has_a_soft_edge() {
+    for view in ["Image(\"white\")", "Media(\"white\")"] {
+        let edge = |look: &str| {
+            let pictures = Pictures::new().bitmap("white", [40, 20], 1., |_, _| [255; 4]);
+            pictures.show();
+            let mut shown = Shown::open(&format!("ZStack(alignment: .topLeading) {{ {view}.contentMode(\"stretch\").frame(width: 30.5, height: 20){look} }}.frame(width: 60, height: 20, alignment: .topLeading)"), 60., 20., 1.);
+            let shot = shown.shots(&[0., 0.1]);
+            [shot.picture.get_pixel(10, 10).0, shot.picture.get_pixel(30, 10).0, shot.picture.get_pixel(50, 10).0]
+        };
+        let [inside, border, page] = edge(".pixelSnap(false)");
+        assert!(border != inside && border != page, "{view}: {inside:?} {border:?} {page:?}");
+        let [inside, border, page] = edge("");
+        assert!(border == inside || border == page, "{view}: {inside:?} {border:?} {page:?}");
+    }
+}
+
+#[test]
 fn trilinear_averages_a_small_picture() {
     let source = "Image(\"stripes\").contentMode(\"stretch\").frame(width: 16, height: 16)";
     let [linear, trilinear] = ["", ".sampling(\"trilinear\")"].map(|sampling| sampled(&format!("{source}{sampling}"), [64., 32.]));
@@ -348,4 +376,27 @@ fn nearest_has_only_the_colors_of_the_picture_at_odd_sizes() {
         let colors: std::collections::HashSet<_> = shot.picture.pixels().map(|pixel| pixel.0).collect();
         assert_eq!(colors, [[0, 0, 0, 255], [255; 4]].into(), "{view}");
     }
+}
+
+#[test]
+fn a_picture_is_sampled_at_its_last_size_and_side() {
+    let step = |on: bool| if on { [255, 200, 40, 255] } else { [20, 60, 160, 255] };
+    let pictures = Pictures::new()
+        .bitmap("one", [8, 4], 1., |x, y| step(x < 3 && y < 2)).bitmap("mirrored", [8, 4], 1., |x, y| step(x >= 5 && y < 2)).bitmap("turned", [4, 8], 1., |x, y| step(x >= 2 && y < 3))
+        .bitmap("stripes", [64, 64], 1., |x, _| if x % 4 == 0 { [255; 4] } else { [0, 0, 0, 255] });
+    for scale in [1., 1.25, 1.5, 2.] {
+        let shot = |view: &str| drawn(&pictures, view, [112.; 2], scale);
+        for sampling in ["linear", "trilinear"] {
+            let image = |name: &str, width: f64, height: f64| format!("Image(\"{name}\").contentMode(\"stretch\").sampling(\"{sampling}\").frame(width: {width}, height: {height})");
+            for group in [false, true] {
+                let changed = |modifier: &str| if group { shot(&format!("VStack {{ {} }}{modifier}", image("one", 48., 32.))) } else { shot(&(image("one", 48., 32.) + modifier)) };
+                for (modifier, expected) in [(".scale(x: -1, y: 1)", image("mirrored", 48., 32.)), (".rotation(90)", image("turned", 32., 48.)), (".scale(2)", image("one", 96., 64.)), (".scale(x: 2, y: 1)", image("one", 96., 32.))] {
+                    let apart = changed(modifier).differs(&shot(&expected));
+                    assert!(apart <= 3, "{sampling} {group} {scale} {modifier}: {apart}");
+                }
+            }
+        }
+    }
+    let small = drawn(&pictures, "Image(\"stripes\").sampling(\"trilinear\").frame(width: 64, height: 64).scale(0.25)", [112.; 2], 1.).rgb(56., 56.);
+    assert!(small.iter().all(|part| part.abs_diff(0x40) <= 24), "{small:?}");
 }

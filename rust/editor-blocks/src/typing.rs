@@ -175,7 +175,7 @@ impl Editor {
         }
     }
 
-    fn covered_blocks(&self, from: usize, to: usize) -> Vec<BlockId> {
+    pub(crate) fn covered_blocks(&self, from: usize, to: usize) -> Vec<BlockId> {
         if from == to {
             return Vec::new();
         }

@@ -44,18 +44,13 @@ pub(super) fn call(request: &Value) -> Result<String, String> {
     if let Some(base) = request.field("base").as_record() {
         let mut s = Scenario::default();
         s.apply(base)?;
-        if let Some(add) = request.field("apply").as_record() {
-            s.apply(add)?;
-            json::write_value(&export(&s), &mut text);
-        } else {
-            let has = |key: &str, name: &str| {
-                request.field(key).as_list().is_some_and(|list| {
-                    list.iter()
-                        .any(|v| v.as_str().is_some_and(|s| loom_strings::equal(s, name)))
-                })
-            };
-            s.validate_names(|name| has("slots", name), |name| has("functions", name))?;
-        }
+        let has = |key: &str, name: &str| {
+            request.field(key).as_list().is_some_and(|list| {
+                list.iter()
+                    .any(|v| v.as_str().is_some_and(|s| loom_strings::equal(s, name)))
+            })
+        };
+        s.validate_names(|name| has("slots", name), |name| has("functions", name))?;
         return Ok(text);
     }
     let all = if let Some(screen) = request.string("screen") {

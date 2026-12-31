@@ -15,4 +15,9 @@ RECORD_DIR=out swift test --filter 'RecordStepsTests/testRecord$'
 for s in $(seq 1 60); do RECORD_SEED=$s RECORD_DIR=out swift test --skip-build --filter 'RecordStepsTests/testRandom$'; done
 ```
 
+`lines-*.jsonl` come from the recorder's commit bb86c5e72, with `testLines$` and `testLinesRandom$` for seeds 1
+to 20. Their keys up, down, line start and line end also say what the layout knew before them: `lines`, for every
+text `at` (where it starts) and `starts` (where each line starts, in UTF-16 units from `at`), and for up and down
+`x`, the x the editor aims for, and `vertical`, the layout's answer. The line widths come from stand-in fonts.
+
 `cargo test -p loom-editor-blocks` reads every `.jsonl` file of this folder.

@@ -50,8 +50,11 @@ extension SpriteHost {
     }
 
     func configure(_ options: Value, image: String, limit: Float, load: (String) -> Emitter?) {
-        func field(_ key: String) -> Value? { LoomParticles.field(options, key) }
-        let look = [LoomParticles.unplaced(options), .string(image)]
+        func field(_ key: String) -> Value? { LoomSurfaceValues.field(options, key) }
+        var fields = LoomRecord()
+        if case let .record(given) = options { fields = given }
+        for placement in ["playing", "x", "y", "width", "height"] { fields[placement] = nil }
+        let look: [Value] = [.record(fields), .string(image)]
         let archive = image.hasSuffix(".sks")
         if sprite.look != look {
             sprite = SpriteScene(look: look)
@@ -72,7 +75,7 @@ extension SpriteHost {
         sprite.origin = CGPoint(x: field("x")?.asCoordinate ?? 0.5, y: field("y")?.asCoordinate ?? 0.5)
         place()
         guard let emitter = emitterNode else { return }
-        let next = LoomParticles.isPlaying(options)
+        let next = field("playing")?.isTruthy ?? true
         let change = loom_sprite_change(sprite.playing, next, emitter.numParticlesToEmit, field("count")?.asDouble ?? 0, archive, Double(sprite.rate))
         guard change.changed else { return }
         sprite.playing = next

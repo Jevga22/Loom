@@ -100,43 +100,6 @@ public enum LoomKeyNames {
         }
     }
 
-    public static func label(_ text: String) -> String {
-        #if os(macOS) || os(iOS)
-        return text
-        #elseif os(Android)
-        return touchLabel(text)
-        #else
-        return controlLabel(text)
-        #endif
-    }
-
-    private static func isKey(_ symbol: Unicode.Scalar) -> Bool { (0x2190...0x23FF).contains(symbol.value) }
-
-    static func touchLabel(_ text: String) -> String {
-        guard text.hasSuffix(")") || text.hasSuffix("）"), let hint = text.lastIndex(where: { "(（".contains($0) }), text[hint...].unicodeScalars.contains(where: isKey) else { return controlLabel(text) }
-        return String(text[..<hint].reversed().drop(while: \.isWhitespace).reversed())
-    }
-
-    static func controlLabel(_ text: String) -> String {
-        guard text.unicodeScalars.contains(where: isKey) else { return text }
-        let modifiers: [(symbols: String, name: String)] = [("⌘⌃", "Ctrl"), ("⌥", "Alt"), ("⇧", "Shift")]
-        let keys: [Character: String] = ["↩": "Enter", "⌤": "Enter", "⌫": "Backspace", "⌦": "Delete", "⎋": "Esc", "⇥": "Tab", "⎵": "Space", "⇪": "Caps Lock", "⇞": "Page Up", "⇟": "Page Down", "↖": "Home", "↘": "End"]
-        var label = "", rest = Substring(text)
-        while let character = rest.first {
-            let held = rest.prefix { symbol in modifiers.contains { $0.symbols.contains(symbol) } }
-            guard !held.isEmpty else {
-                label += keys[character] ?? String(character)
-                rest = rest.dropFirst()
-                continue
-            }
-            rest = rest.dropFirst(held.count)
-            label += modifiers.filter { held.contains(where: $0.symbols.contains) }.map(\.name).joined(separator: "+")
-            guard let key = rest.first, !key.isWhitespace, key != "+" || rest.count == 1, key != "," || rest.dropFirst().first?.isWhitespace != true else { continue }
-            label += "+"
-        }
-        return label
-    }
-
     public static func shortcut(_ keyCode: UInt16, characters: String?, modifiers: LoomModifierFlags) -> String? {
         if keyCode == 48 { return "tab" }
         guard !modifiers.isDisjoint(with: [.control, .command]) else { return nil }

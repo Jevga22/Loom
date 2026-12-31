@@ -414,6 +414,17 @@ fn crowded_steps_keep_their_titles() {
 }
 
 #[test]
+fn eighty_steps_share_the_track() {
+    let setup = Setup { steps: "range(80)", value: "79", surface: surface(200., 70.), ..Setup::default() };
+    let place = |step: usize| 30. + 140. * step as f64 / 79.;
+    let steps = [0, 1, 40, 78];
+    let named: Vec<_> = steps.iter().map(|step| Some(step.to_string())).collect();
+    assert_eq!(setup.open().picks(&steps.map(place)), named);
+    assert_eq!(setup.mirrored().open().picks(&steps.map(|step| 200. - place(step))), named);
+    all_differ(&["0", "1", "40", "79"].map(|value| Setup { value, ..setup }.open().picture()));
+}
+
+#[test]
 fn right_to_left_steps_start_on_the_right() {
     let modifier = ".padding(leading: 60, top: 12, bottom: 12, trailing: 20)";
     let mut screen = Setup { steps: r#"["1h", "1d", "1w"]"#, modifier, ..Setup::default() }.mirrored().open();

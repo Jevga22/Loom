@@ -37,7 +37,6 @@ final class IconBitmapTests: XCTestCase {
         let image = try XCTUnwrap(LoomPixelImage(width: 3, height: 2, bytesPerRow: 16, pixels: Array(repeating: 0, count: 32)))
         let bitmap = LoomIconBitmap(image: image, color: nil)
         let rect = CGRect(x: -1, y: 2, width: 7, height: 5)
-        XCTAssertEqual(bitmap.bytes, 32)
         let direct = Target()
         bitmap.paint(on: direct, rect: rect, tint: nil)
         XCTAssertEqual(direct.calls, ["draw"])

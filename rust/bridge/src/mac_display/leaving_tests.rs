@@ -274,6 +274,37 @@ fn a_child_that_leaves_longer_than_its_parent_has_one_layer() {
 }
 
 #[test]
+fn children_that_leave_with_their_parents_give_every_new_view_a_layer_of_its_own() {
+    for (exit, outlasting) in [("0.1", 0), ("60", 8)] {
+        let dot = |value: &str| format!(r##"Rect().fill("#{value}0000").frame(width: 9, height: 9)"##);
+        let shown = page(&format!(r##"state inner = true
+            state more = false
+            VStack(spacing: 0) {{
+                if shown {{ for box in range(8) key box {{ ZStack {{ if inner {{ {}.transition("|fade/{exit}/linear") }} }}.fill("#00ff00").frame(width: 10, height: 10).transition("|fade/0.1/linear") }} }}
+                for row in range(more ? 16 : 0) key row {{ {} }}
+            }}"##, dot("ff"), dot("33")));
+        assert_eq!(shown.colored(1.).len(), 8, "{exit}");
+        let has_one_layer_each = |time: f64| shown.tree(|node, ids| {
+            let mut children: Vec<_> = ids.iter().flat_map(|&id| node(id).children).collect();
+            let count = children.len();
+            children.sort_unstable();
+            children.dedup();
+            assert_eq!((children.len(), ids.iter().collect::<std::collections::HashSet<_>>().len()), (count, ids.len()), "{exit} at {time}");
+        });
+        shown.switch(1, 1., false);
+        shown.set(1.02, false);
+        for (time, dots) in [(1.02, 8), (1.06, 8), (1.4, outlasting)] {
+            shown.at(time);
+            has_one_layer_each(time);
+            assert_eq!(shown.colored(1.).len(), dots, "{exit} at {time}");
+        }
+        shown.switch(2, 1.5, true);
+        has_one_layer_each(1.5);
+        assert_eq!(shown.colored(0.2).len(), 16, "{exit}");
+    }
+}
+
+#[test]
 fn a_view_that_leaves_while_it_enters_starts_from_the_opacity_it_shows() {
     let shown = page(&format!(r#"VStack {{ if shown {{ {}.transition("fade/1/linear|fade/1/linear") }} }}"#, red("ff")));
     let seen = |shown: &Shown| {

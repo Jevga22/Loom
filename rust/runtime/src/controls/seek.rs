@@ -339,7 +339,7 @@ mod tests {
         ] {
             assert!((track.clicked(y, Slider { step, ..s }).unwrap() - value).abs() < 1e-9);
         }
-        assert_eq!(track.fraction(35., 100.), 0.75);
+        assert_eq!([35., 0., 100.].map(|y| Track::Vertical(track).fraction(Point { x: 0., y }, Point { x: 30., y: 100. })), [0.75, 1., 0.]);
         let collapsed = VerticalTrack::new(Frame {
             x: 0.,
             y: 0.,
@@ -453,6 +453,9 @@ mod tests {
             vertical.fraction(Point { x: 12., y: 20. }, Point { x: 20., y: 80. }),
             50. / 60.
         );
+        for (x, width, fraction) in [(8., 216., 0.), (208., 216., 1.), (58., 116., 0.5)] {
+            assert_eq!(knob.fraction(Point { x, y: 0. }, Point { x: width, y: 80. }), fraction);
+        }
     }
     #[test]
     fn scrub_hover_uses_control_width() {

@@ -271,6 +271,91 @@ fn a_centred_strip_slides_once_from_where_it_was() {
     }
 }
 
+const OFFSETS: &str = r#"import scroll
+state tab = 0
+state x = 0
+state writes = 0
+on show(t) { tab = t }
+on travel() { scroll.toOffset("strip", 200) }
+VStack { ScrollView(.horizontal, offset: $x, reveal: "tab-\(tab)", justify: .center) {
+    ROW { for i in range(20) key i { Media("\(i)").frame(width: 50, height: 40).id("tab-\(i)") } }
+}.fillWidth().onChange { writes += 1 }.id("strip") }"#;
+
+impl Screen<'_> {
+    fn offset(&mut self, seconds: f64) -> f64 {
+        let mirrored = self.surface.right_to_left;
+        let offsets: Vec<_> = self.painted(seconds).into_iter().map(|(name, x)| name as f64 * 50. - if mirrored { SIDE - 50. - x } else { x }).collect();
+        assert!(offsets.iter().all(|offset| (offset - offsets[0]).abs() < 1e-6), "{offsets:?}");
+        (offsets[0] * 1e6).round() / 1e6
+    }
+}
+
+#[test]
+fn a_strip_sent_elsewhere_on_its_way_goes_on_from_where_it_is() {
+    for row in ROWS {
+        let document = compiled(&OFFSETS.replace("ROW", row));
+        for right_to_left in [false, true] {
+            for (action, tab, end) in [("show", 0, 0.), ("show", 15, 675.), ("travel", 0, 200.)] {
+                let mut screen = Screen::open(&document, Surface { right_to_left, ..square() }, &[]);
+                screen.send("show", &[Input::Int(6)]);
+                assert_eq!(screen.offset(0.), 0.);
+                let way = screen.offset(0.05);
+                assert!(0. < way && way < 225., "{way}");
+                screen.send(action, &[Input::Int(tab)]);
+                assert_eq!(screen.offset(0.), way, "{row} {right_to_left} {action} {tab}");
+                let next = screen.offset(0.05);
+                assert!(way.min(end) < next && next < way.max(end), "{row} {right_to_left} {action} {tab}: {way} {next}");
+                assert_eq!([screen.offset(1.), screen.offset(1.)], [end; 2], "{row} {right_to_left} {action} {tab}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_strip_reports_each_move_of_its_slide_once() {
+    let document = compiled(&OFFSETS.replace("ROW", ROWS[1]));
+    for right_to_left in [false, true] {
+        let mut screen = Screen::open(&document, Surface { right_to_left, ..square() }, &[]);
+        screen.send("show", &[Input::Int(6)]);
+        let mut seen = screen.state(&[1, 2]);
+        let mut moves = 0;
+        for _ in 0..60 {
+            screen.painted(1. / 60.);
+            let next = screen.state(&[1, 2]);
+            let count = |state: &[Value]| if let Value::Int(count) = state[1] { count } else { panic!("{state:?}") };
+            assert_eq!(count(&next) - count(&seen), i64::from(next[0] != seen[0]), "{seen:?} {next:?}");
+            moves += i64::from(next[0] != seen[0]);
+            seen = next;
+        }
+        assert!(moves > 5, "{moves}");
+        assert_eq!(seen[0], Value::Int(225));
+    }
+}
+
+#[test]
+fn a_pager_turned_on_its_way_ends_at_the_last_page_it_was_given() {
+    let document = compiled(PAGES);
+    for right_to_left in [false, true] {
+        let mut screen = Screen::open(&document, Surface { right_to_left, ..square() }, &[]);
+        screen.send("show", &[Input::Int(3)]);
+        screen.painted(0.);
+        let way = screen.painted(0.05)[&3];
+        screen.send("show", &[Input::Int(1)]);
+        let side = if right_to_left { -SIDE } else { SIDE };
+        for seconds in [0., 0.05] {
+            let places = screen.painted(seconds);
+            assert_eq!(places.keys().copied().collect::<Vec<_>>(), [1, 3], "{places:?}");
+            assert!((places[&3] - places[&1] - side).abs() < 1e-6, "{places:?}");
+            let on = places[&3].abs() - way.abs();
+            assert!(if seconds == 0. { on.abs() < 1e-6 } else { on > 1. }, "{way} {places:?}");
+        }
+        assert_eq!(screen.painted(1.), shown([(1, 0.)]));
+        screen.send("show", &[Input::Int(0)]);
+        screen.painted(0.);
+        assert_eq!(screen.painted(1.), shown([(0, 0.)]));
+    }
+}
+
 #[test]
 fn a_slide_that_is_hidden_ends_at_its_place() {
     for (selection, modifier) in [("outer", ""), ("still", ".hidden(outer == 1)")] {

@@ -149,8 +149,6 @@ class LoomInlineEmoji {
         return needsPlaybackCheck
     }
 
-    func rehost(in host: LoomHost?) { slots.forEach { $0.media?.enter(host) } }
-
     private func remove(_ slot: Slot) {
         slot.stop()
         LoomFrameCommit.retire(slot.layer)

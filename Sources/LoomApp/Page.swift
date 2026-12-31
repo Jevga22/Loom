@@ -99,7 +99,6 @@ public final class Page {
     private var mounted = false, presented = false, ready = false
 
     package init(_ document: DocumentID, _ destination: Destination, _ fields: [String: Value], _ environment: Environment, _ events: PageEvents) throws {
-        guard Thread.isMainThread else { throw PageFailure(.busy, .open) }
         self.events = events
         do {
             try destination.mount(self, document, fields, environment)

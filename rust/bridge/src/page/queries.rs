@@ -2,7 +2,7 @@
 use super::{PageHandle, find};
 use super::projection::{Projection, shared_key};
 use super::{LivePage, Reason, frame::Writer, host, input::integer, number, row_ways};
-use loom_runtime::{controls::Point, display::FoundMark, layout::{drafts::{Draft, DraftField}, tree::Kind}, model::Frame, session::Input};
+use loom_runtime::{controls::Point, display::{EmitterBudget, FoundMark}, layout::{drafts::{Draft, DraftField}, tree::Kind}, model::Frame, session::Input};
 
 use loom_motion::element_transition::Pose;
 use loom_runtime::display::Affine;
@@ -438,7 +438,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         live.page.follow_session(live.surface, &mut live.metrics).ok()?;
     }
     let page = &mut live.page;
-    if !matches!(request.first(), Some(Input::Text("popoverAnchor" | "pageMenu" | "motionRow" | "renderedRows" | "keyboardRow" | "rect" | "frame" | "revision" | "rowHandles" | "namedLayer" | "pinRows" | "heldRow" | "scrollView" | "measure" | "measureHost" | "offscreen")))
+    if !matches!(request.first(), Some(Input::Text("popoverAnchor" | "pageMenu" | "menuRows" | "motionRow" | "renderedRows" | "keyboardRow" | "rect" | "frame" | "revision" | "rowHandles" | "namedLayer" | "pinRows" | "heldRow" | "scrollView" | "measure" | "measureHost" | "offscreen")))
         && let Some(end) = page.motion_end()
         && let Ok(time) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         && (live.surface.now..=end).contains(&time.as_secs_f64())
@@ -457,6 +457,32 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             page.ensure_display().ok()?;
             let rows = page.told(&Protected, area, &mut live.metrics).ok()??;
             return super::frame::told(&rows, &[], page.snapshot().ok()?, true, &mut Vec::new());
+        }
+        [Input::Text("hostedAccess"), Input::List(parts)] => {
+            use loom_runtime::access::{Allowed, HostedPart, HostedValue, ToldRole};
+            for part in parts {
+                let &Input::List(&[role, view_role, Input::Bool(is_secret), Input::Bool(is_enabled), Input::Int(offers), Input::Text(label), value]) = part else { return None };
+                let told = HostedPart {
+                    role: match role { Input::Null => None, Input::Text(name) => Some(name), _ => return None },
+                    view_role: match view_role { Input::Null => None, Input::Int(code) => ToldRole::coded(u32::try_from(code).ok()?), _ => return None },
+                    is_secret,
+                    is_enabled,
+                    offers: Allowed(u32::try_from(offers).ok()?),
+                    label,
+                    value: match value {
+                        Input::Null => HostedValue::Nothing,
+                        Input::Bool(on) => HostedValue::State(on),
+                        Input::Int(n) => HostedValue::Number(n),
+                        Input::Text(text) => HostedValue::Text(text),
+                        _ => return None,
+                    },
+                }.told();
+                w.u32(told.role as u32)?;
+                w.u32(told.allowed.0)?;
+                w.byte(told.on.map_or(0, |on| 1 + u8::from(on)))?;
+                w.string(&told.label)?;
+                w.string(&told.value)?;
+            }
         }
         [Input::Text("keepViewSize"), width, height] => {
             use super::interaction::scalar;
@@ -919,14 +945,15 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         }
         [Input::Text("mediaSlots")] => super::media_slots::write(page, live.surface.now, &[Input::Int(loom_runtime::layout::tree::Kind::Media as i64)], &mut w)?,
         [Input::Text(mode @ ("mediaSlots" | "mediaUpdates" | "movingMedia")), Input::List(kinds), Input::Int(since), Input::Bool(controls), ref rest @ ..] => {
-            let (presented, shields) = match rest {
-                [] => (&[][..], false),
-                [Input::List(presented)] => (*presented, false),
-                [Input::List(presented), Input::Bool(shields)] => (*presented, *shields),
+            let (presented, shields, still) = match rest {
+                [] => (&[][..], false, &[][..]),
+                [Input::List(presented)] => (*presented, false, &[][..]),
+                [Input::List(presented), Input::Bool(shields)] => (*presented, *shields, &[][..]),
+                [Input::List(presented), Input::Bool(shields), Input::List(still)] => (*presented, *shields, *still),
                 _ => return None,
             };
             let (changes, hosted_views) = if mode == "movingMedia" { (&mut live.moving_media, None) } else { (&mut live.media, Some((&mut live.hosted_views, id))) };
-            changes.write(page, live.surface.now, kinds, since as u64, controls, presented, shields, mode, hosted_views, &mut w)?
+            changes.write(page, live.surface.now, kinds, since as u64, controls, presented, shields, still, mode, hosted_views, &mut w)?
         }
         [Input::Text("hostedExit"), Input::Int(key), Input::Bool(entered)] => {
             let tracks = live.hosted_views.leave(key as u64, entered, live.surface.now, &page.snapshot().ok()?);
@@ -1334,7 +1361,10 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             }
         }
         [Input::Text("takesDrops")] => w.byte(page.takes_drops().ok()?.into())?,
-        [Input::Text("hostsEmitters"), Input::Bool(hosts)] => page.set_hosts_emitters(hosts),
+        [Input::Text("hostsEmitters")] => page.set_hosts_emitters(None),
+        [Input::Text("hostsEmitters"), seconds, lifetime, particles] => {
+            page.set_hosts_emitters(Some(EmitterBudget { seconds: number(seconds)?, lifetime: number(lifetime)?, particles: number(particles)? }));
+        }
         [Input::Text("dropShield"), x, y, width, height] => {
             let area = loom_runtime::model::Frame { x: number(x)?, y: number(y)?, width: number(width)?, height: number(height)? };
             if let Some(shield) = page.drop_shield(area).ok()? {
@@ -1609,7 +1639,11 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         [Input::Text("flightRoute"), Input::Int(id)] |
         [Input::Text("flightRoute"), Input::Int(id), Input::Text("mount")] => super::flights::route(&page.snapshot().ok()?, id as u64, request.len() == 3, &mut w)?,
         [Input::Text("adjustStep"), Input::Int(id), Input::Int(direction @ (-1 | 1))] => {
-            w.count(page.adjust_step(id as u64, direction as i32)?)?;
+            match page.adjust_step(id as u64, direction as i32)? {
+                Input::Int(index) => w.count(usize::try_from(index).ok()?)?,
+                Input::Double(value) => w.floats(&[value])?,
+                _ => return None,
+            }
         }
         [Input::Text("stepThumb"), Input::Int(id), now] => {
             let now = number(now).filter(|time| time.is_finite())?;
@@ -2157,6 +2191,11 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 }
             }
         }
+        [Input::Text("scrollsAt"), x, y] => {
+            let room = super::interaction::field_room(page);
+            let at = page.scrolls_at(Point { x: number(x)?, y: number(y)? }, room).ok()?;
+            w.byte(u8::from(at.wheel) | u8::from(at.touch) << 1 | u8::from(at.settled == Some(false)) << 2 | u8::from(at.settled == Some(true)) << 3)?;
+        }
         [Input::Text("hostTargets"), x, y, handler, Input::List(missed), ref capture @ ..] => {
             let handler = match handler {
                 Input::Null => None,
@@ -2532,6 +2571,12 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 return None;
             }
             write_target(session, at, &mut w)?;
+        }
+        [Input::Text("menuRows"), Input::Text(flags), x, y, Input::Bool(highlight)] => {
+            let entries: Vec<_> = flags.bytes().map(|b| crate::menu::entry(b.wrapping_sub(64))).collect();
+            let hit = page.menu_rows(&entries, Point { x: number(x)?, y: number(y)? }, highlight).ok()?;
+            w.u32(hit.hovered.map_or(u32::MAX, |i| i as u32))?;
+            w.u32(hit.highlighted.map_or(u32::MAX, |i| i as u32))?;
         }
         [Input::Text("popoverAnchor"), Input::Text(name), scroll, distance, ref args @ ..] => {
             if name.is_empty() { *reason = Reason::Invalid; return None }
@@ -3815,6 +3860,26 @@ VStack {
     assert_eq!(step(Input::List(&address), -1).unwrap(), 0u32.to_le_bytes());
     assert!(step(Input::List(&address), 1).unwrap().is_empty());
     assert!(step(identity, 2).is_none());
+    assert!(crate::free(id));
+}
+
+#[test]
+fn a_step_of_a_slider_answers_its_next_value_and_nothing_at_the_end() {
+    let id = super::motion_tests::test_page(r#"VStack {
+    Slider(90, min: 0, max: 100, step: 30).onChange { emit("a", newValue) }.id("slider")
+    Slider(90, min: 0, max: 100, step: 30).onChange { emit("a", newValue) }.disabled(true).id("off")
+    StepSlider(value: 0, steps: ["One", "Two"]).onChange { emit("a", newValue) }.id("steps")
+}"#);
+    let step = |name, d| {
+        let layer = query(id, &[Input::Text("namedLayer"), Input::Text(name)]).unwrap();
+        let identity = Input::Int(i64::from_le_bytes(layer[..8].try_into().unwrap()));
+        query(id, &[Input::Text("adjustStep"), identity, Input::Int(d)])
+    };
+    assert_eq!(step("slider", 1).unwrap(), 100f64.to_le_bytes());
+    assert_eq!(step("slider", -1).unwrap(), 60f64.to_le_bytes());
+    assert_eq!(step("steps", 1).unwrap(), 1u32.to_le_bytes());
+    assert!(step("steps", -1).is_none());
+    assert!(step("off", 1).is_none());
     assert!(crate::free(id));
 }
 
@@ -6148,6 +6213,66 @@ fn pager_wheel_keeps_the_horizontal_axis_outside_the_container() {
     let next = wheel(-20, -20, Input::Int(owner), true);
     assert_eq!(&next[25..], &first[25..]);
     assert_eq!(wheel(-20, -20, Input::Null, false).len(), 25);
+    assert!(crate::free(id));
+}
+
+#[test]
+fn a_page_tells_what_a_wheel_and_a_finger_scroll_at_a_point() {
+    const WHEEL: u8 = 1;
+    const TOUCH: u8 = 2;
+    const NO: u8 = 4;
+    let tall = |around: &str| format!("ScrollView {{ {around} Rect().frame(width: 90, height: 400) }}");
+    let strip = |policy: &str| format!("ScrollView(.horizontal) {{ Rect().frame(width: 400, height: 60) }}{policy}");
+    let slider = |policy: &str| tall(&format!("Slider(value: $v){policy}.frame(width: 90, height: 60)"));
+    for (source, expected) in [
+        ("Rect()".into(), 0),
+        ("ScrollView { Rect().frame(width: 90, height: 20) }".into(), 0),
+        (tall(""), WHEEL | TOUCH),
+        (strip(""), WHEEL | TOUCH),
+        (strip(".stripWheel()"), TOUCH),
+        (strip(r#".stripWheel("pass")"#), WHEEL | TOUCH),
+        ("Pager(selection: $p) { Rect() Rect() }".into(), TOUCH),
+        ("Pager(selection: $p) { Rect() Rect() }.disabled(true)".into(), 0),
+        (tall("") + ".busy(true)", 0),
+        (tall("") + ".swallowsScroll()", WHEEL | TOUCH | NO),
+        (tall("Rect().frame(width: 90, height: 60).swallowsScroll()"), WHEEL | TOUCH | NO),
+        (slider(".vertical()"), WHEEL | TOUCH | NO),
+        (slider(".vertical().disabled(true)"), WHEEL | TOUCH),
+        (slider(""), WHEEL | TOUCH),
+    ] as [(String, u8); 14] {
+        let source = format!("state p = 0\nstate v = 0.5\nZStack {{ {source}.frame(width: 100, height: 60).id(\"box\") }}");
+        let id = host::tests::hosted_document(&super::motion_tests::test_document(&source), 1);
+        let frame = query(id, &[Input::Text("rect"), Input::Text("box"), Input::Bool(true)]).unwrap();
+        let number = |at: usize| f64::from_le_bytes(frame[at..at + 8].try_into().unwrap());
+        assert_eq!([number(16), number(24)], [100., 60.], "{source}");
+        let found = query(id, &[Input::Text("scrollsAt"), Input::Double(number(0) + 50.), Input::Double(number(8) + 30.)]);
+        assert_eq!(found.as_deref(), Some(&[expected][..]), "{source}");
+        assert!(crate::free(id));
+    }
+}
+
+#[test]
+fn a_page_words_what_a_hosted_view_says_about_its_parts() {
+    let id = host::tests::hosted_document(&super::motion_tests::test_document("Rect()"), 1);
+    let part = |role, label, value| [role, Input::Int(15), Input::Bool(false), Input::Bool(true), Input::Int(1 << 5 | 1 << 9), Input::Text(label), value];
+    let (mute, name, row) = (
+        part(Input::Text("checkBox"), "Mute", Input::Int(1)),
+        part(Input::Text("staticText"), "Name", Input::Text("Ann")),
+        part(Input::Null, "", Input::Null),
+    );
+    let told = query(id, &[Input::Text("hostedAccess"), Input::List(&[Input::List(&mute), Input::List(&name), Input::List(&row)])]).unwrap();
+    let mut expected = Vec::new();
+    for (role, on, label) in [(2u32, 2u8, "Mute"), (4, 0, "Name, Ann"), (15, 0, "")] {
+        expected.extend(role.to_le_bytes());
+        expected.extend((1u32 << 5).to_le_bytes());
+        expected.push(on);
+        expected.extend((label.len() as u32).to_le_bytes());
+        expected.extend(label.as_bytes());
+        expected.extend(0u32.to_le_bytes());
+    }
+    assert_eq!(told, expected);
+    let short = &mute[..6];
+    assert!(query(id, &[Input::Text("hostedAccess"), Input::List(&[Input::List(short)])]).is_none());
     assert!(crate::free(id));
 }
 

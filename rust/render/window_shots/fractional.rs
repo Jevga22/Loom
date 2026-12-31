@@ -96,15 +96,16 @@ fn content_moves_by_parts_of_a_pixel() {
     let letters = "ZStack(alignment: .topLeading) { Text(\"Hi\").font(size: 12).color(\"#000000\") }";
     for view in [
         "Text(\"Hamburg\").font(size: 13).color(\"#000000\")".to_owned(),
+        "Text(\"Hi! Привет שלום\").font(size: 7).color(\"#000000\")".to_owned(),
         "Path(\"M0 0 L20 0 L10 10 Z\").fill(\"#208040\").frame(width: 20, height: 12)".to_owned(),
         "Svg(\"\"\"<svg viewBox=\"0 0 10 10\"><circle cx='5' cy='5' r='4' fill='#0000ff'/></svg>\"\"\").frame(width: 20, height: 20)".to_owned(),
         format!("{letters}.frame(width: 30, height: 20).cornerRadius(6).clip().background(\"#a0e0c0\")"),
         format!("ZStack(alignment: .topLeading) {{ {letters}.margin(leading: 3) }}.frame(width: 30, height: 20).background(\"#a0e0c0\")"),
     ] {
-        for scale in [1., 1.5, 2.] {
+        for scale in [1., 1.25, 1.5, 2., 2.5].into_iter().filter(|scale| ![1.25, 2.5].contains(scale) || view.starts_with("Text")) {
             let place = |x: f64, y: f64, modifier: &str| center(&sheet(&format!("{view}{modifier}.margin(leading: {x}, top: {y})"), "topLeading", scale));
-            let (whole, moved) = (place(4., 6., ".pixelSnap(false)"), place(4. + 0.3 / scale, 6. + 0.4 / scale, ".pixelSnap(false)"));
-            let plain = place(4., 6., "");
+            let (whole, moved) = (place(4., 8., ".pixelSnap(false)"), place(4. + 0.3 / scale, 8. + 0.4 / scale, ".pixelSnap(false)"));
+            let plain = place(4., 8., "");
             for (axis, way) in [0.3, 0.4].into_iter().enumerate() {
                 assert!((moved[axis] - whole[axis] - way).abs() <= 0.06, "{view} at {scale}: {whole:?} {moved:?}");
                 assert!((whole[axis] - plain[axis]).abs() <= 0.001, "{view} at {scale}: {whole:?} {plain:?}");

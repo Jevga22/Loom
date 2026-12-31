@@ -231,6 +231,48 @@ fn validation_checks_slots_actions_and_mocked_libraries() {
 }
 
 #[test]
+fn mock_expectations_take_one_argument_and_require_event_and_call_names() {
+    let libraries = Libraries::standard();
+    let doc = scenario_document("Text(\"OK\")", &libraries);
+    for (command, example) in [
+        ("expect", "true"),
+        ("expectEvent", r#""name""#),
+        ("expectCall", r#""lib.fn""#),
+    ] {
+        let wrong = format!(
+            r#"scenario action {command} has the wrong form; write {{"{command}": {example}}}"#
+        );
+        for (argument, valid) in [
+            ("[]", false),
+            (r#"["a", "b"]"#, false),
+            ("[true, false]", false),
+            ("42", command == "expect"),
+            ("[false]", command == "expect"),
+            (r#""true""#, true),
+            (r#"["name"]"#, true),
+        ] {
+            let json = format!(r#"{{"actions":[{{"{command}":{argument}}}]}}"#);
+            let loom = format!(r#"scenario "default" {{ actions([["{command}": {argument}]]) }}"#);
+            for (source, parsed) in [
+                (json.as_str(), Scenarios::json(json.as_bytes())),
+                (loom.as_str(), Scenarios::loom(&loom)),
+            ] {
+                let scenarios = parsed.unwrap();
+                let result = scenarios
+                    .resolve("default")
+                    .unwrap()
+                    .validate(&doc, &libraries);
+                assert_eq!(
+                    result,
+                    if valid { Ok(()) } else { Err(wrong.clone()) },
+                    "{source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn mock_set_requires_a_nonempty_record_of_known_state_slots() {
     let libraries = Libraries::standard();
     let doc = scenario_document(

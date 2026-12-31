@@ -34,7 +34,13 @@ impl DraftField {
     }
 
     pub(super) fn key<'a>(values: Values<'a>, identity: InstanceId, props: &[EvaluatedProperty]) -> DraftField<Cow<'a, str>> {
-        if let Some(name) = Self::secret_name(values, props) { return DraftField::Private(identity, name); }
+        match Self::secret_name(values, props) {
+            Some(name) => DraftField::Private(identity, name),
+            None => Self::open_key(values, identity, props),
+        }
+    }
+
+    pub(super) fn open_key<'a>(values: Values<'a>, identity: InstanceId, props: &[EvaluatedProperty]) -> DraftField<Cow<'a, str>> {
         let mut id = None;
         let mut kept = false;
         for prop in props.iter().rev() {

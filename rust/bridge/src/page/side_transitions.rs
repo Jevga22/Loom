@@ -177,6 +177,17 @@ fn a_slide_blurs_only_on_its_way_in() {
 }
 
 #[test]
+fn only_an_exit_that_does_not_slide_blurs() {
+    for (exit, radius) in [("fade/0.4+blur6", 3.), ("slideRight/0.4+blur6", 0.), ("slideRightFade/0.4+blur6", 0.)] {
+        let mut stage = held(true, &coming(&format!("|{exit}"), ""));
+        let owner = leave(&mut stage, 1.);
+        assert_eq!(stage.shot(1.2, &[]).len(), 1, "{exit}");
+        near(blur(&stage, owner, 0.), radius);
+        assert_eq!(soft(&stage).is_empty(), radius == 0., "{exit}");
+    }
+}
+
+#[test]
 fn a_blur_never_passes_the_limit_of_its_document_and_still_ends() {
     for (access, trust, limit) in [(0, loom_compiler::Trust::Untrusted, 30.), (2, loom_compiler::Trust::App, 200.)] {
         for (radius, shown) in [("1e300", limit), ("inf", limit), ("29", 29.), ("nan", 0.), ("-5", 0.), ("", 0.)] {

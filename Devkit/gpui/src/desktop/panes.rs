@@ -200,7 +200,13 @@ pub fn closed(id: u32) {
         FRONT.set(next);
     }
     #[cfg(target_os = "windows")]
-    super::window_handle::tell();
+    {
+        if CURRENT.get() == id {
+            window::ACTIVE.set(false);
+        }
+        foreground_changed();
+        window::tell_presence();
+    }
     match next {
         Some(next) if CURRENT.get() == id => select(next),
         Some(_) => {}
@@ -276,16 +282,59 @@ pub fn front_display(cx: &mut App) -> Option<DisplayId> {
     front.update(cx, |_, window, cx| window.display(cx).map(|display| display.id())).ok().flatten()
 }
 
-pub fn report(window: &Window) {
-    let (handle, active, visible) = (window.window_handle(), window.is_window_active(), window.is_visible());
+pub fn report(window: &Window) -> bool {
+    let (handle, visible) = (window.window_handle(), window.is_visible());
+    #[cfg(target_os = "windows")]
+    let native = super::window_handle::handle(window).is_some();
+    #[cfg(not(target_os = "windows"))]
+    let native = false;
+    #[cfg(target_os = "windows")]
+    if native {
+        foreground_changed();
+    }
     OPEN.with_borrow_mut(|open| {
-        if let Some(pane) = open.iter_mut().find(|pane| pane.window == handle) {
-            (pane.active, pane.visible) = (active, visible && !pane.undrawn);
-            if active {
+        let Some(pane) = open.iter_mut().find(|pane| pane.window == handle) else {
+            return window.is_window_active() && visible;
+        };
+        pane.visible = visible && !pane.undrawn;
+        if !native {
+            pane.active = window.is_window_active();
+            if pane.active {
                 FRONT.set(pane.id);
             }
         }
+        pane.active && visible
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn foreground_changed() -> bool {
+    use super::window_handle::{foreground, loom_window_handle};
+
+    let front = foreground();
+    if let Some(id) = front {
+        FRONT.set(id);
+    }
+    let mut changed = false;
+    OPEN.with_borrow_mut(|open| {
+        for pane in open.iter_mut().filter(|pane| loom_window_handle(pane.id) != 0) {
+            let active = front == Some(pane.id);
+            if std::mem::replace(&mut pane.active, active) == active {
+                continue;
+            }
+            changed = true;
+            if pane.id == current() {
+                window::ACTIVE.set(active);
+            } else {
+                KEPT.with_borrow_mut(|kept| {
+                    if let Some(kept) = kept.get_mut(&pane.id) {
+                        kept.window.active = active;
+                    }
+                });
+            }
+        }
     });
+    changed
 }
 
 pub fn presence() -> (bool, bool) {

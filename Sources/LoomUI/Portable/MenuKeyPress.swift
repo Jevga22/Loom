@@ -1,10 +1,9 @@
-import CLoomBridge
 import Foundation
 import LoomCore
 
 private extension LoomMenuNavigation.ReturnKey {
     init?(_ event: LoomInputEvent) {
-        guard loom_menu_return(event.eventKind == .keyDown, event.keyCode) else { return nil }
+        guard event.eventKind == .keyDown, event.keyCode == 36 || event.keyCode == 76 else { return nil }
         self.init(event.eventModifiers)
     }
 }

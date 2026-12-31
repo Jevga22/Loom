@@ -36,13 +36,33 @@ fn write_output(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 type Validate = fn(&[u8]) -> Result<(), String>;
 
+pub fn print(text: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(std::io::Error::new(error.kind(), format!("cannot write the output: {error}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub fn finish(text: &str, status: std::process::ExitCode) -> std::process::ExitCode {
+    match print(text) {
+        Ok(()) => status,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 fn compile(args: &[String], validate: Validate) -> Result<u8, Box<dyn std::error::Error>> {
     let Some((input, args)) = args.split_first() else {
         eprint!("{USAGE}");
         return Ok(2);
     };
     if matches!(input.as_str(), "--help" | "-h") {
-        print!("{HELP}");
+        print(HELP)?;
         return Ok(0);
     }
     let option = |flag: &str| args.windows(2).find(|w| w[0] == flag).map(|w| Path::new(&w[1]));
@@ -51,7 +71,7 @@ fn compile(args: &[String], validate: Validate) -> Result<u8, Box<dyn std::error
     let sources = option("--prelude").into_iter().chain(libraries);
     let out = compile_document(&profile, Path::new(""), input, args, sources, validate)?;
     eprint!("{}", out.stderr);
-    print!("{}", out.stdout);
+    print(&out.stdout)?;
     Ok(out.status)
 }
 

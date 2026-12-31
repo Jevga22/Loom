@@ -1,4 +1,3 @@
-import CLoomBridge
 import LoomCore
 import Foundation
 
@@ -16,8 +15,7 @@ enum LoomMenuVisibilityPolicy {
     }
 
     static func title(_ title: String, removeTail: Bool) -> String {
-        let n = loom_menu_title(title.count, removeTail)
-        return n == 0 ? title : String(title.prefix(n)) + "…"
+        removeTail && title.count > 30 ? String(title.prefix(30)) + "…" : title
     }
 
     static func equal<State: Equatable>(_ title: String, _ state: State, to otherTitle: String, _ otherState: State) -> Bool {

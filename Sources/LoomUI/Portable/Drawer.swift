@@ -86,7 +86,11 @@ public final class LoomDrawer {
     private func send(_ event: String, _ arguments: Value...) {
         view.runtime.set("still", .bool(LoomDrawer.reducesMotion()))
         _ = view.runtime.handle(event, arguments)
-        if view.superview != nil { view.updateNow() }
+        guard view.superview != nil else { return }
+        view.updateNow()
+        #if LOOM_PORTABLE
+        _ = view.surface.preparePage(scale: view.window?.backingScaleFactor ?? 1)
+        #endif
     }
 
     public func present(in parent: LoomPlatformView) {
@@ -97,7 +101,6 @@ public final class LoomDrawer {
         send("place")
         #if LOOM_PORTABLE
         content.stopSliding()
-        _ = view.surface.preparePage(scale: view.window?.backingScaleFactor ?? 1)
         #else
         content.layer?.removeAnimation(forKey: "position")
         #endif

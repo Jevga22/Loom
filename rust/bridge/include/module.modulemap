@@ -33,7 +33,6 @@ module CLoomBridge {
     header "loom_scroll.h"
     header "loom_token_renderer.h"
     header "loom_menu.h"
-    header "loom_surface_menu.h"
     header "loom_navigation.h"
     header "loom_split.h"
     header "loom_access.h"

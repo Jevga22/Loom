@@ -24,8 +24,6 @@ Record open after immediate deliveries, then every step. Indices are zero-based.
 A logical replay plan may contain `{"op":"resize","width":160,"height":360}`.
 Both dimensions are finite points in 1…2048. The operation resizes the existing view without advancing the clock, reopening the document, or changing script. The project host header retains the initial size. The binary command argument is a list of two binary64 values; later projections use the new viewport until the next resize or open. An actual size change uses the Rust host presentation path, so document-bound width and height receive the new size in whole points. Repeating the same size does not publish again. Use `project` for checks involving layout-bound state: the standalone `core` command does not present a page. This is a logical proof, not a device pixel capture.
 
-To check a live adaptive layout, build the Swift recorder and Rust proof-session and run `python3 -B rust/runtime-proof/check_resize.py path/to/loom-runtime-record path/to/proof-session`. The test checks all four channels on every frame: adaptive choice and retained state, nested clipping, and viewport-bound slots. Negative controls change one dimension, supply an invalid value, or change its wire type without changing the observations.
-
 ## Transcript
 
 Each UTF-8 row has four fields separated by ASCII TAB and ends with LF. The fields are decimal step (starting at 0 across the whole bundle), element path or section, property, and payload. Compare bytes in order. The last row of each script repeats the last step with fields `- complete t` separated by tabs. Exit status, completion and step count must all agree.

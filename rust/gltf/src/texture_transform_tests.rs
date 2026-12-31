@@ -67,12 +67,37 @@ fn a_required_override_scales_turns_and_moves_before_v_is_flipped() {
     let bytes = encoded_payload(&data, untrusted(15), None).unwrap();
     let model = decode(&bytes, Limits::UNTRUSTED).unwrap();
     let found = floats(model.meshes()[0].texcoords);
-    let expected = [0.25, -1.5, 3.25, 0.5, 3.25, -1.5];
+    let expected = [0.25, 2.5, -2.75, 0.5, -2.75, 2.5];
     assert_eq!(found.len(), expected.len());
     for (a, b) in found.iter().zip(expected) {
         assert!((a - b).abs() <= 1e-6, "{found:?}");
     }
     assert_limited(&data, untrusted(14), OVER_BUDGET);
+}
+
+#[test]
+fn a_positive_rotation_turns_the_picture_clockwise() {
+    let mut w = triangle();
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let corners = [[0., 1.], [1., 1.], [0., 0.]];
+    for (rotation, offset, shown) in [
+        (0., [0., 0.], corners),
+        (quarter, [0., 1.], [[0., 0.], [0., 1.], [1., 0.]]),
+        (2. * quarter, [1., 1.], [[1., 0.], [0., 0.], [1., 1.]]),
+        (-quarter, [1., 0.], [[1., 1.], [1., 0.], [0., 1.]]),
+    ] {
+        w.materials = vec![material(
+            "",
+            &format!(r#"{{"rotation":{rotation},"offset":{offset:?}}}"#),
+        )];
+        let bytes = encoded_payload(&w.glb(), untrusted(15), None).unwrap();
+        let model = decode(&bytes, Limits::UNTRUSTED).unwrap();
+        let found = floats(model.meshes()[0].texcoords);
+        assert_eq!(found.len(), 6);
+        for (a, b) in found.iter().zip(shown.as_flattened()) {
+            assert!((a - b).abs() <= 1e-6, "{rotation}: {found:?}");
+        }
+    }
 }
 
 #[test]

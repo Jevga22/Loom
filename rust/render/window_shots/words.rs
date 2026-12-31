@@ -24,6 +24,18 @@ fn drawn(body: &str) -> [f64; 4] {
 }
 
 #[test]
+fn spans_of_several_styles_are_drawn_like_lines_of_their_own() {
+    let first = "Span(\"Loom \").bold().color(\"#cc0000\"); Span(\"Привет\").font(size: 18)";
+    let last = "Span(\"mixed words\").italic().color(\"#808080\")";
+    let together = shot(&format!("Text {{ {first}; Span(\"\\n\"); {last} }}.lineLimit(3)"));
+    assert_eq!(together, shot(&format!("VStack(alignment: .leading, spacing: 0) {{ Text {{ {first} }} Text {{ {last} }} }}")));
+    for plain in [first.replace(".bold()", ""), first.replace(".font(size: 18)", ""), first.replace(".color(\"#cc0000\")", "")] {
+        assert_ne!(together, shot(&format!("Text {{ {plain}; Span(\"\\n\"); {last} }}.lineLimit(3)")), "{plain}");
+    }
+    assert_ne!(together, shot(&format!("Text {{ {first}; Span(\"\\n\"); {} }}.lineLimit(3)", last.replace(".italic()", ""))));
+}
+
+#[test]
 fn a_text_without_width_or_height_is_not_drawn() {
     for text in [
         "Text(\"Zero\")", "Text(\"Zero\").lineLimit(1)", "Text(\"Zero\").underline().strikethrough()",
@@ -125,4 +137,33 @@ fn a_placeholder_takes_the_lines_it_is_given_and_keeps_its_height() {
     let several = height(".lineLimit(2).placeholderLines(0)", "");
     assert!(several >= all);
     assert_eq!(height(".lineLimit(2).placeholderLines(0)", "Walks"), several);
+}
+
+#[test]
+fn parts_without_words_leave_no_trace_and_other_values_are_written_out() {
+    let mixed = "Text(spans: [nil, \"A\", [\"text\": nil], [\"text\": 42], true, [\"text\": \"Z\", \"design\": \"app\"]])";
+    assert_eq!(shot(mixed), shot("Text(spans: [\"A\", \"42\", \"true\", [\"text\": \"Z\", \"design\": \"app\"]])"));
+    let line = |status: &str| format!("Text {{ Span(\"Loom\").fontWeight(.medium); Span(\"  \"); Span({status}).color(\"#808080\") }}.font(size: 13).lineLimit(1).lineBreak(.middle)");
+    let mut page = Shown::open(&format!("state status = nil\non finish() {{ status = \"Ready\" }}\n{}", line("status")), 200., 60., 2.);
+    let still = |status: &str| Shown::open(&line(status), 200., 60., 2.).shot();
+    assert_eq!(page.shot(), still("\"\""));
+    assert_eq!(page.send("finish", &[]).shot(), still("\"Ready\""));
+    assert_ne!(still("\"\""), still("\"Ready\""));
+}
+
+#[test]
+fn a_pill_holds_its_word_at_each_size() {
+    let bounds = |shot: &Shot, found: fn([u8; 4]) -> bool| {
+        let rows: Vec<_> = shot.picture.enumerate_pixels().filter(|(.., pixel)| found(pixel.0)).map(|(_, y, _)| y).collect();
+        [*rows.iter().min().unwrap(), *rows.iter().max().unwrap()]
+    };
+    let heights = [("", 13), (" here", 13), (" large", 21)].map(|(after, size)| {
+        let shown = shot(&format!("Text {{ Span(\"pill\").pill(\"#ffcc00\"); Span(\"{after}\").color(\"#ffffff\") }}.font(size: {size})"));
+        let pill = bounds(&shown, |[r, g, b, _]| r > 240 && (180..220).contains(&g) && b < 40);
+        let word = bounds(&shown, |[r, g, b, _]| r < 60 && g < 60 && b < 60);
+        assert!(pill[0] <= word[0] && word[1] <= pill[1], "{after} {size}: {pill:?} {word:?}");
+        f64::from(pill[1] - pill[0])
+    });
+    assert_eq!(heights[0], heights[1]);
+    assert!((heights[2] / heights[1] - 21. / 13.).abs() < 0.2, "{heights:?}");
 }

@@ -217,6 +217,7 @@ struct LoomPageSlots {
         let rank: Int, element: Element, ancestors: [Element], scrolls: [(Element, ArraySlice<Int>)], clips: [Clip], opacity: Double
         let pin: UInt64, flags: UInt8, level: Float, pathOpacity: Double?, pose: LoomTransform3D?, slide: CGPoint?, cube: CubeFace?, tracks: [LoomSlotTrack]
         var isRaised: Bool { flags & 2 != 0 }
+        var isAtRest: Bool { flags & 1 == 0 && pose == nil && tracks.allSatisfy { $0.kind == 9 } }
     }
     private weak var source: LoomBridgeObject?
     private var cursor = 0, fields: [UInt64: Int] = [:], keys: [ObjectIdentifier: UInt64] = [:]
@@ -231,9 +232,9 @@ struct LoomPageSlots {
     }
 
     mutating func invalidate() { cursor = 0 }
-    mutating func update(_ page: LoomBridgeObject, _ kinds: [Value], _ document: Document, _ children: [String: LoomChildDocument], controls: Bool = false, tracking: Bool = false, moving: Bool = false, presented: [(key: Int, element: Element)] = [], follows: (Element) -> Bool, remove: (Element) -> Void) -> Bool? {
+    mutating func update(_ page: LoomBridgeObject, _ kinds: [Value], _ document: Document, _ children: [String: LoomChildDocument], controls: Bool = false, tracking: Bool = false, moving: Bool = false, presented: [(key: Int, element: Element)] = [], still: Set<UInt64> = [], follows: (Element) -> Bool, remove: (Element) -> Void) -> Bool? {
         let same = page === source
-        guard var data = page.observe([.string(controls ? "mediaUpdates" : moving ? "movingMedia" : "mediaSlots"), .list(kinds), .int(same ? cursor : 0), .bool(controls), .list(presented.map { .int($0.key) })]),
+        guard var data = page.observe([.string(controls ? "mediaUpdates" : moving ? "movingMedia" : "mediaSlots"), .list(kinds), .int(same ? cursor : 0), .bool(controls), .list(presented.map { .int($0.key) }), .bool(false), .list(still.map { .int(Int(truncatingIfNeeded: $0)) })]),
               let next = data.integer(8), let count = data.count(), let released = data.count() else { return nil }
         (edits, movesOnly) = (tracking && same && released != Int(UInt32.max) ? [] : nil, released == 0)
         if same, next == cursor, count == 0, released == 0, data.isAtEnd { return false }

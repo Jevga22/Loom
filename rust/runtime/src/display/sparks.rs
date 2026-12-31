@@ -34,6 +34,7 @@ const SLOW_SPEED: f64 = 15.;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Cell {
+    asked: CellRates,
     rates: CellRates,
     size: f64,
     color: Option<Rgba>,
@@ -71,6 +72,34 @@ pub(super) struct Spark {
     pub turn: f64,
     pub side: f64,
     pub color: Rgba,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EmitterBudget {
+    pub seconds: f64,
+    pub lifetime: f64,
+    pub particles: f64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct HostedCell<'a> {
+    pub image: &'a str,
+    pub rates: CellRates,
+    pub motion: [f64; 11],
+    pub size: f64,
+    pub color: Rgba,
+    pub ranges: [f64; 2],
+    pub speeds: Rgba,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct HostedEmitter<'a> {
+    pub area: Area,
+    pub playing: bool,
+    pub hidden: bool,
+    pub burst: Option<f64>,
+    pub keys: &'a [ColorKeyframe],
+    pub cells: Vec<HostedCell<'a>>,
 }
 
 #[derive(Clone)]
@@ -141,7 +170,49 @@ impl crate::layout::page::PageLayout {
     }
 }
 
+impl crate::layout::page::PageLayout {
+    pub fn hosted_emitter(&self, element: u32) -> Option<HostedEmitter<'_>> {
+        let emitter = self.effects.get(&element)?.emitter()?;
+        let base = self.theme.color(self.paints.get(element as usize)?.foreground, "white");
+        Some(emitter.hosted(base, &self.limits, self.hosts_emitters))
+    }
+}
+
 impl Emitter {
+    fn hosted(&self, base: Rgba, limits: &MotionLimits, budget: Option<EmitterBudget>) -> HostedEmitter<'_> {
+        let burst = budget.map_or(self.burst, |budget| Some(self.burst.map_or(budget.seconds, |burst| burst.min(budget.seconds))));
+        let cap = budget.map_or(limits.particles as f64, |budget| budget.particles.min(limits.particles as f64));
+        let mut rates: Vec<_> = self.cells.iter().map(|cell| cell.asked).collect();
+        rules::configure_cells(&mut rates, limits.duration, cap, None, budget.map(|budget| budget.lifetime), burst, |cell| cell.lifetime);
+        let cells = self.cells.iter().zip(rates).map(|(cell, rates)| {
+            let [direction, emission] = cell.angle;
+            let [alpha, fade] = cell.alpha;
+            let (color, ranges, speeds) = match rules::fade(&self.keys, rates.lifetime) {
+                Some((start, speed)) => (start.rgba, [0.; 2], speed.map_or([0.; 4], |speed| speed.rgba)),
+                None => (cell.color.unwrap_or(base), [cell.spread, alpha], [0., 0., 0., fade]),
+            };
+            HostedCell {
+                image: cell.art.as_deref().unwrap_or(""),
+                rates,
+                motion: [
+                    cell.velocity[0], cell.velocity[1], direction, emission, cell.spin[0], cell.spin[1],
+                    cell.scale[0], cell.scale[1], cell.scale[2], cell.acceleration[0], cell.acceleration[1],
+                ],
+                size: cell.size,
+                color,
+                ranges,
+                speeds,
+            }
+        });
+        let cells: Vec<_> = cells.collect();
+        let hidden = if self.keys.is_empty() {
+            cells.iter().all(|cell| cell.color[3] == 0. && cell.ranges[1] == 0. && cell.speeds[3] <= 0.)
+        } else {
+            self.keys.iter().all(|key| key.rgba[3] == 0.)
+        };
+        HostedEmitter { area: Area::new([1.; 2], self.placement), playing: self.playing, hidden, burst, keys: &self.keys, cells }
+    }
+
     pub(super) fn read(
         fields: &Fields<'_>,
         image: Option<&str>,
@@ -210,12 +281,14 @@ impl Emitter {
             if art.ends_with(".sks") {
                 return Ok(None);
             }
+            let rates = CellRates {
+                birth_rate: n("birthRate", 10.)?,
+                lifetime: n("lifetime", 2.)?,
+                lifetime_range: n("lifetimeRange", 0.)?,
+            };
             cells.push(Cell {
-                rates: CellRates {
-                    birth_rate: n("birthRate", 10.)?,
-                    lifetime: n("lifetime", 2.)?,
-                    lifetime_range: n("lifetimeRange", 0.)?,
-                },
+                asked: rates,
+                rates,
                 size: n("size", 8.)?,
                 color,
                 velocity: [n("velocity", 40.)?, n("velocityRange", 0.)?],
@@ -702,6 +775,7 @@ mod tests {
             mode: Mode::Surface,
             placement: [None; 4],
             cells: vec![Cell {
+                asked: CellRates { birth_rate: 2000., lifetime: 6., lifetime_range: 4. },
                 rates: CellRates {
                     birth_rate: 4.,
                     lifetime: 1.,
@@ -809,6 +883,51 @@ mod tests {
         assert_eq!(dots[1].1, 0.75);
         assert!(spark.emit([1.; 4], 1.25, |_| panic!()).is_none());
         assert!(spark.emit([1.; 4], f64::NAN, |_| panic!()).is_none());
+    }
+
+    #[test]
+    fn a_host_gets_cells_within_the_page_limits_or_its_own_budget() {
+        let plain = CellRates { birth_rate: 250., lifetime: 6., lifetime_range: 4. };
+        let mut spark = emitter();
+        spark.burst = None;
+        spark.placement = [Some(0.9), None, Some(0.), Some(0.25)];
+        let made = spark.hosted([1.; 4], &MotionLimits::TRUSTED, None);
+        assert_eq!((made.area, made.burst), (Area { center: [0.9, 0.5], size: [0., 0.25] }, None));
+        assert_eq!((made.playing, made.hidden, made.cells[0].rates, made.cells[0].color), (true, false, plain, [1.; 4]));
+        let budget = EmitterBudget { seconds: 0.5, lifetime: 2., particles: 300. };
+        for (burst, seconds) in [(None, 0.5_f64), (Some(5.), 0.5), (Some(0.25), 0.25)] {
+            spark.burst = burst;
+            let made = spark.hosted([1.; 4], &MotionLimits::TRUSTED, Some(budget));
+            let rates = CellRates { birth_rate: 300. / seconds, lifetime: 2., lifetime_range: 0. };
+            assert_eq!((made.burst, made.cells[0].rates), (Some(seconds), rates));
+        }
+        spark.cells[0].spread = 0.5;
+        spark.cells[0].alpha = [0.25, -1.];
+        let made = spark.hosted([1., 0., 0., 0.], &MotionLimits::TRUSTED, None);
+        assert_eq!((made.hidden, made.cells[0].ranges, made.cells[0].speeds), (false, [0.5, 0.25], [0., 0., 0., -1.]));
+        spark.cells[0].alpha = [0., -1.];
+        assert!(spark.hosted([1., 0., 0., 0.], &MotionLimits::TRUSTED, None).hidden);
+    }
+
+    #[test]
+    fn a_host_gets_each_life_fade_as_a_start_and_a_speed() {
+        let mut spark = emitter();
+        spark.cells[0].asked = CellRates { birth_rate: 1., lifetime: 2., lifetime_range: 0. };
+        (spark.cells[0].spread, spark.cells[0].alpha) = (0.5, [0.5, 1.]);
+        let key = |time, rgba| ColorKeyframe { time, rgba };
+        for (keys, start, speed) in [
+            (vec![key(0., [1., 1., 1., 0.]), key(0.5, [1., 1., 1., 0.58]), key(1., [1., 1., 1., 0.])], [1., 1., 1., 0.58], [0., 0., 0., -0.58]),
+            (vec![key(0., [1.; 4]), key(1., [0., 1., 1., 0.])], [1.; 4], [-0.5, 0., 0., -0.5]),
+            (vec![key(0.5, [1.; 4])], [1.; 4], [0.; 4]),
+        ] {
+            spark.keys = keys;
+            let made = spark.hosted([1.; 4], &MotionLimits::TRUSTED, None);
+            let cell = &made.cells[0];
+            assert_eq!((made.hidden, made.keys, cell.color, cell.ranges), (false, &*spark.keys, start, [0.; 2]));
+            for (found, wanted) in cell.speeds.into_iter().zip(speed) { assert!((found - wanted).abs() < 1e-6); }
+        }
+        spark.keys = vec![key(0., [1., 1., 1., 0.]); 2];
+        assert!(spark.hosted([1.; 4], &MotionLimits::TRUSTED, None).hidden);
     }
 
     #[test]

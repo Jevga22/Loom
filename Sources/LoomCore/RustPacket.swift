@@ -290,6 +290,15 @@ package struct LoomRustReader {
     package var isAtEnd: Bool { at >= end }
     package mutating func slice(_ n: Int) -> LoomRustReader? { guard n >= 0, n <= end - at else { return nil }; defer { at += n }; return LoomRustReader(bytes, start: at, count: at + n) }
 
+    package mutating func splitTail() -> LoomRustReader? {
+        guard end - at >= 4 else { return nil }
+        var last = LoomRustReader(bytes, start: end - 4, count: end)
+        guard let length = last.count(), length <= end - 4 - at else { return nil }
+        let start = end - 4 - length
+        defer { self = LoomRustReader(bytes, start: at, count: start) }
+        return LoomRustReader(bytes, start: start, count: end - 4)
+    }
+
     package mutating func byte() -> UInt8? { guard at < end else { return nil }; defer { at += 1 }; return bytes[at] }
 
     @inline(__always) package mutating func integer(_ size: Int) -> UInt64? {

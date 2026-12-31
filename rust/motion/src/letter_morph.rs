@@ -102,7 +102,7 @@ impl Timing {
         let duration = curve.map_or(0.32, |c| c.duration).max(0.15).min(0.6);
         let settle = match curve {
             None => duration,
-            Some(Curve { kind: CurveKind::Spring { .. }, duration: spring, .. }) => duration.max(spring),
+            Some(Curve { kind: CurveKind::Spring { .. }, duration: spring, delay }) => duration.max(spring) + delay,
             Some(c) => c.duration + c.delay,
         };
         Self { duration, settle, fades: duration.max(0.32) }
@@ -563,6 +563,22 @@ mod tests {
         assert_eq!(at(&plan, 0.1)[0].pose.x, 10.);
         assert!(close(at(&plan, 0.3)[0].pose.x, 5.));
         assert!(0.49 < plan.duration() && plan.duration() < 0.51);
+    }
+
+    #[test]
+    fn a_delayed_spring_brings_the_letters_and_lines_home_before_the_morph_ends() {
+        for (response, bounce, delay) in [(0.3, 0.15, 0.3), (0.5, 0., 0.2), (0.5, 0.3, 0.1), (0.15, 0., 0.4)] {
+            let curve = Curve::spring(response, bounce, delay);
+            let change = Change { shift: [40., 0.], curve: Some(curve), ..Change::default() };
+            let letters = morph(&text("ab", 0., 0), &text("ab c", 0., 0), &first(2, 2), change);
+            let lines = Morph::lines(0, 0, &[Part { bytes: 0..1, from: [40., 0.] }], change);
+            for plan in [letters, lines] {
+                assert_eq!(at(&plan, delay)[0].pose.x, 40.);
+                let left = at(&plan, plan.duration() - 0.001)[0].pose.x;
+                assert!(left.abs() < 0.4, "a spring of {response} s after {delay} s stops {left} pt from its place");
+                assert!(close(plan.duration(), curve.duration.max(0.15) + delay));
+            }
+        }
     }
 
     #[test]

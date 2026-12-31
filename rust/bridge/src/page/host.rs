@@ -5,7 +5,7 @@ use loom_runtime::{
     display::{SceneShader, curve},
     number::parse_double,
     hashing::WordHasher,
-    layout::tree::Kind,
+    layout::{page::PageLayout, tree::Kind},
     model::Value,
     page::Snapshot,
     session::{EvaluatedProperty, Session},
@@ -779,7 +779,45 @@ pub(crate) fn element_into(page: &Snapshot<'_, '_>, instance: u32, handed_motion
     bytes.clear();
     let is_media = page.session.instances().get(instance as usize)?.kind == Kind::Media as u8;
     let motion = is_media.then(|| (f64::INFINITY, handed_motion.unwrap_or_default()));
-    append_rows(page.session, instance, None, moved, turned(page, instance), Rows::Target(motion), bytes)
+    append_rows(page.session, instance, None, moved, turned(page, instance), Rows::Target(motion), bytes)?;
+    if page.session.instances().get(instance as usize)?.kind == Kind::Particles as u8 {
+        let mut w = Writer(std::mem::take(bytes));
+        let start = w.0.len();
+        let written = page.layout.element(instance as usize).and_then(|element| w.emitter(page.layout, element)).and_then(|()| w.count(w.0.len() - start));
+        *bytes = w.0;
+        return written;
+    }
+    Some(())
+}
+
+impl Writer {
+    fn emitter(&mut self, layout: &PageLayout, element: u32) -> Option<()> {
+        let emitter = layout.hosted_emitter(element);
+        self.byte((emitter.is_none() || layout.sprite_particles(element)).into())?;
+        let Some(emitter) = emitter else { return Some(()) };
+        self.floats(&emitter.area.center)?;
+        self.floats(&emitter.area.size)?;
+        self.byte(emitter.playing.into())?;
+        self.byte(emitter.hidden.into())?;
+        self.floats(&[emitter.burst.unwrap_or(0.)])?;
+        self.count(emitter.keys.len())?;
+        for key in emitter.keys {
+            self.floats(&[key.time])?;
+            self.floats(&key.rgba)?;
+        }
+        self.count(emitter.cells.len())?;
+        for cell in &emitter.cells {
+            self.string(cell.image)?;
+            self.count(25)?;
+            self.floats(&[cell.rates.birth_rate, cell.rates.lifetime, cell.rates.lifetime_range])?;
+            self.floats(&cell.motion)?;
+            self.floats(&[cell.size])?;
+            self.floats(&cell.color)?;
+            self.floats(&cell.ranges)?;
+            self.floats(&cell.speeds)?;
+        }
+        Some(())
+    }
 }
 
 pub(crate) fn metal_shader(page: &Session<'_>, spec: Value, shader: &SceneShader) -> Option<Vec<u8>> {

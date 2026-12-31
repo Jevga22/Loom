@@ -364,40 +364,84 @@ control_calls! {
             modal::is_mostly_blank(data, width as usize, height as usize, stride as usize, threshold)));
 }
 
-impl Number for clock::Subscriber {}
+#[repr(C)]
+#[derive(Default)]
+struct Subscription {
+    handle: u64,
+    id: usize,
+    index: usize,
+    count: usize,
+    interval: f64,
+    fast: bool,
+    changed: bool,
+}
 
 #[repr(C)]
 #[derive(Default)]
 struct ClockStep {
+    index: usize,
+    id: usize,
     dt: f64,
+    fast: bool,
     due: bool,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Deadline {
+    time: f64,
+    valid: bool,
+}
+
+fn registry<T: Default>(handle: u64, work: impl FnOnce(&mut clock::FrameClockRegistry) -> T) -> T {
+    crate::with(handle, |state: &Mutex<clock::FrameClockRegistry>| {
+        work(&mut state.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }).unwrap_or_default()
+}
+
 control_calls! {
-    fn loom_clock_subscriber(id:usize, fps:f64, fast:bool, started:bool, time:f64, untrusted:bool) -> clock::Subscriber = clock::Subscriber::default(),
-        clock::Subscriber::new(id, clock::clamped_requested_fps(fps, untrusted), fast, started.then_some(time));
-    fn loom_clock_reset(mut_state:clock::Subscriber,started:bool,time:f64) -> clock::Subscriber = mut_state, {
-        let mut state = mut_state;
-        state.set_last(started.then_some(time));
-        state
-    };
-    fn loom_clock_pause(mut_state:clock::Subscriber,seconds:f64) -> clock::Subscriber = mut_state, {
-        let mut state = mut_state;
-        state.pause(seconds);
-        state
-    };
-    fn loom_clock_next(state:clock::Subscriber, now:f64) -> f64 = now, state.next_tick(now);
-    fn loom_clock_notify(state:*mut clock::Subscriber, now:f64) -> ClockStep = ClockStep::default(), {
-        let mut result = ClockStep::default();
-        lend_written(state, 1, |states| {
-            if let Some([subscriber]) = states
-                && let Some(due) = subscriber.notify(now)
-            {
-                result = ClockStep { dt: due.dt, due: true };
+    fn loom_clock_subscription(handle:u64, adding:bool, id:usize, fps:f64, fast:bool, started:bool, time:f64, untrusted:bool)
+        -> Subscription = Subscription::default(), {
+        let fps = clock::clamped_requested_fps(fps, untrusted);
+        if !adding && handle == 0 {
+            return Subscription { interval: clock::Subscriber::interval(fps), ..Subscription::default() };
+        }
+        let handle = if handle == 0 {
+            crate::keep(|_| 0, || Some(Mutex::new(clock::FrameClockRegistry::new()))).id
+        } else { handle };
+        registry(handle, |clock| {
+            let (id, removed) = if adding {
+                (clock.add(fps, fast, started.then_some(time)), None)
+            } else {
+                (id, clock.remove_index(id))
+            };
+            let count = clock.count();
+            Subscription {
+                handle, id, count, index: if adding { count - 1 } else { removed.unwrap_or_default() },
+                changed: adding || removed.is_some(), fast: clock.wants_fast(), interval: clock.shortest_interval(),
             }
-        });
-        result
+        })
     };
+    fn loom_clock_time(handle:u64, time:f64, reset:bool, started:bool, pause:bool) -> Deadline = Deadline::default(),
+        registry(handle, |clock| {
+            if reset {
+                clock.reset_last_timestamps(started.then_some(time));
+            } else if pause {
+                clock.pause(time);
+            } else if let Some(time) = clock.next_tick(time) {
+                return Deadline { time, valid: true };
+            }
+            Deadline::default()
+        });
+    fn loom_clock_bracket(handle:u64, begin:bool) -> () = (), registry(handle, |clock| {
+        if begin { clock.open_snapshot() } else { clock.close_snapshot() }
+    });
+    fn loom_clock_due(handle:u64, now:f64, start:usize, bracketed:bool) -> ClockStep = ClockStep::default(),
+        registry(handle, |clock| {
+            clock.next_due(start, now, bracketed).map_or_else(ClockStep::default, |(index, id, due)| {
+                ClockStep { index, id, dt: due.dt, fast: due.fast, due: true }
+            })
+        });
 }
 
 mod painting;
@@ -449,9 +493,13 @@ fn display_schedule_agrees_with_the_rate_policy() {
 fn subscriber_intervals_respect_trust_and_fast_frames_use_the_native_choice() {
     for fps in [0., -1., 24., 60., f64::NAN, f64::INFINITY] {
         for untrusted in [false, true] {
-            let subscriber = loom_clock_subscriber(1, fps, false, true, 0., untrusted);
+            let subscriber = loom_clock_subscription(0, true, 0, fps, false, true, 0., untrusted);
             let rate = clock::clamped_requested_fps(fps, untrusted);
-            assert_eq!(subscriber.next_tick(0.), if rate == 0. { 0. } else { 1. / rate * 0.9 });
+            let next = loom_clock_time(subscriber.handle, 0., false, false, false);
+            assert!(next.valid);
+            assert_eq!(next.time, if rate == 0. { 0. } else { 1. / rate * 0.9 });
+            assert_eq!(subscriber.interval, loom_clock_subscription(0, false, 0, fps, false, false, 0., untrusted).interval);
+            assert!(super::loom_bridge_free(subscriber.handle));
         }
     }
     for rate in [48., 60., 80., 120., 144.] {
@@ -464,6 +512,76 @@ fn subscriber_intervals_respect_trust_and_fast_frames_use_the_native_choice() {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_nested_clock_skips_removed_ticks_but_preserves_the_outer_order() {
+    let first = loom_clock_subscription(0, true, 0, 0., false, true, 1., false);
+    let h = first.handle;
+    let second = loom_clock_subscription(h, true, 0, 0., true, true, 1., false);
+    let last = loom_clock_subscription(h, true, 0, 10., false, false, 0., false);
+    assert_eq!((first.id, second.id, last.id, last.count, last.fast), (0, 1, 2, 3, true));
+    let step = loom_clock_due(h, 2., 0, false);
+    assert_eq!((step.due, step.id, step.dt), (true, first.id, 1.));
+    let remove = |id| loom_clock_subscription(h, false, id, 0., false, false, 0., false);
+    assert_eq!(remove(first.id).index, 0);
+    let remaining = remove(second.id);
+    assert_eq!((remaining.index, remaining.count, remaining.fast, remaining.interval), (0, 1, false, 0.1));
+    assert!(!remove(second.id).changed);
+    let new = loom_clock_subscription(h, true, 0, 0., false, false, 0., false);
+    loom_clock_time(h, 1., true, true, false);
+    loom_clock_time(h, 0.25, false, false, true);
+    let inner = loom_clock_due(h, 2., 0, false);
+    assert_eq!((inner.index, inner.id, inner.dt), (0, last.id, 0.75));
+    let added = loom_clock_due(h, 2., 1, false);
+    assert_eq!((added.index, added.id, added.dt), (1, new.id, 0.75));
+    let outer = loom_clock_due(h, 2., 1, false);
+    assert_eq!((outer.index, outer.id, outer.dt, outer.fast), (1, second.id, 1., true));
+    assert!(!loom_clock_due(h, 2., 2, false).due);
+    assert_eq!(remove(new.id).index, 1);
+    assert_eq!(loom_clock_time(h, 2., false, false, false).time, 2.09);
+    assert_eq!(remove(last.id).count, 0);
+    assert!(!loom_clock_time(h, 2., false, false, false).valid);
+    assert!(super::loom_bridge_free(h));
+}
+
+#[cfg(test)]
+#[test]
+fn a_clock_skips_throttled_subscribers_and_rechecks_after_every_callback() {
+    let slow = loom_clock_subscription(0, true, 0, 10., false, true, 1., false);
+    let h = slow.handle;
+    let fast = loom_clock_subscription(h, true, 0, 0., true, true, 1., false);
+    let last = loom_clock_subscription(h, true, 0, 30., false, true, 0., false);
+    assert_eq!((last.count, last.fast, last.interval), (3, true, 0.));
+    let step = loom_clock_due(h, 1.01, 0, false);
+    assert_eq!((step.index, step.id, step.fast), (1, fast.id, true));
+    loom_clock_time(h, 1.01, true, true, false);
+    assert!(!loom_clock_due(h, 1.01, step.index + 1, false).due);
+    let remaining = loom_clock_subscription(h, false, fast.id, 0., false, false, 0., false);
+    assert_eq!((remaining.index, remaining.count, remaining.fast, remaining.interval), (1, 2, false, 1. / 30.));
+    let next = loom_clock_due(h, 1.05, 0, false);
+    assert_eq!((next.index, next.id), (1, last.id));
+    assert!(super::loom_bridge_free(h));
+}
+
+#[cfg(test)]
+#[test]
+fn a_clock_bracket_holds_its_snapshot_until_the_host_finishes() {
+    let first = loom_clock_subscription(0, true, 0, 0., false, true, 1., false);
+    let h = first.handle;
+    loom_clock_bracket(h, true);
+    loom_clock_subscription(h, false, first.id, 0., false, false, 0., false);
+    assert!(!loom_clock_time(h, 3., false, false, false).valid);
+    for dt in [2., 0.] {
+        let step = loom_clock_due(h, 3., 0, true);
+        assert_eq!((step.due, step.id, step.dt), (true, first.id, dt));
+    }
+    loom_clock_bracket(h, false);
+    let new = loom_clock_subscription(h, true, 0, 10., false, true, 3., false);
+    assert!(!loom_clock_due(h, 3.01, 0, false).due);
+    assert_eq!(loom_clock_due(h, 3.1, 0, false).id, new.id);
+    assert!(super::loom_bridge_free(h));
 }
 
 #[cfg(test)]

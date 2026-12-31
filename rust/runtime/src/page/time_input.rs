@@ -91,6 +91,11 @@ impl Page<'_> {
         self.focus().is_some_and(|instance| self.layout.time_field(instance).is_some())
     }
 
+    pub fn time_frame(&mut self) -> Option<Frame> {
+        let instance = self.focus().filter(|&instance| self.layout.time_field(instance).is_some())?;
+        Some(self.control_frame(instance).unwrap_or_default())
+    }
+
     pub(super) fn is_time(&self, instance: u32) -> bool {
         self.session.instances().get(instance as usize).is_some_and(|node| node.kind == Kind::TimePicker as u8)
     }

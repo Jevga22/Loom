@@ -146,14 +146,12 @@ extension CALayer: LoomPausableLayer {
 
 extension LoomLayer: LoomPauseMarkedLayer {}
 
-class LoomLayer: LoomMotionLayer, LoomThemeBoundLayer {
+class LoomLayer: LoomMotionLayer {
     private final var ownerLink: ElementLink?
     final var owner: Element? {
         get { ownerLink?.element }
         set { ownerLink = newValue?.link }
     }
-    final var themeSlot: Int32 = -1
-    final var themeBits: ThemeBits = []
     final var surface: LoomSurface?
     final var isDisplacementMap = false {
         didSet {
@@ -178,7 +176,6 @@ class LoomLayer: LoomMotionLayer, LoomThemeBoundLayer {
     static var geometryGeneration = 0
 
     var mayMove = false
-    var hasFilters = false
     var pressTransform: CATransform3D?
     private(set) var modelCornerRadius: CGFloat = 0
     private(set) var modelCornerContinuous = false
@@ -268,14 +265,12 @@ extension LoomSurfaceHost {
         l.masksToBounds = true
     }
 
-    func applyEmitter(_ l: LoomLayer, _ e: Element, hosted enabled: Bool) {
-        guard enabled || l.surface?.emitter != nil else { return }
-        let v = e.style.particles
-        if let old = l.surface?.emitter, !enabled {
-            old.retireFromSuperlayer()
+    func applyEmitter(_ l: LoomLayer, _ e: Element, _ made: LoomHostedEmitter?) {
+        guard let made else {
+            l.surface?.emitter?.retireFromSuperlayer()
             l.surface?.emitter = nil
+            return
         }
-        guard enabled else { return }
         let surface = l.surfaceIfNeeded()
         let emitter = surface.emitter ?? LoomEmitterLayer()
         if surface.emitter == nil {
@@ -285,63 +280,89 @@ extension LoomSurfaceHost {
             particleEmitters?.add(emitter)
             if dustFrozen { SpoilerDust.freeze(emitter, true) }
         }
+        let size = l.bounds.size, v = e.style.particles
         emitter.frame = l.bounds
-        let area = LoomParticles.area(v, in: l.bounds.size)
-        (emitter.emitterPosition, emitter.emitterSize) = (area.center, area.size)
+        emitter.emitterPosition = CGPoint(x: size.width * made.area.minX, y: size.height * made.area.minY)
+        emitter.emitterSize = CGSize(width: size.width * made.area.width, height: size.height * made.area.height)
         emitter.emitterShape = CAEmitterLayerEmitterShape(rawValue: LoomSurfaceValues.field(v, "shape")?.text ?? "point")
         emitter.emitterMode = CAEmitterLayerEmitterMode(rawValue: LoomSurfaceValues.field(v, "mode")?.text ?? "volume")
         emitter.renderMode = CAEmitterLayerRenderMode(rawValue: LoomSurfaceValues.field(v, "renderMode")?.text ?? "unordered")
-        let playing = LoomParticles.isPlaying(v), specs = LoomParticles.cells(v)
-        let colors = specs.map { theme.color(LoomParticleCell.color($0, defaults: v) ?? e.style.foreground, default: "white") }
-        let keyframes = LoomParticleColors.keyframes(v, theme: theme)
-        let resolved = String(describing: (colors.map { $0.components ?? [] }, keyframes))
-        let signature: Value = .list([LoomParticles.unplaced(v), .string(e.style.image), .string(resolved)])
-        guard emitter.signature != signature else {
-            guard emitter.playing != playing else { return }
-            emitter.playing = playing
-            return burst(emitter, seconds: emitter.burstSeconds)
+        guard emitter.emission != made.emission else {
+            guard emitter.playing != made.playing else { return }
+            emitter.playing = made.playing
+            return burst(emitter)
         }
-        (emitter.signature, emitter.spill) = (signature, 0)
-        let asked = LoomParticles.duration(v)
-        let seconds = effectBudget.map { min(asked ?? $0.emitterSeconds, $0.emitterSeconds) } ?? asked.map { min($0, limits.duration) }
-        let cap = Double(effectBudget.map { min(limits.particles, $0.emitterParticles) } ?? limits.particles)
-        let described = LoomParticles.configuredCells(v, image: e.kind == .particles ? e.style.image : "", maxDuration: limits.duration, maxParticles: cap, maxLife: effectBudget?.emitterLifetime, burst: seconds) { $0.lifetime }
-        let cells = zip(described, colors).map { $0.emitterCell(emitter, color: $1, theme: theme, contentsScale: scale) }
-        emitter.isHidden = keyframes.isEmpty ? cells.allSatisfy { $0.color?.alpha == 0 && $0.alphaRange == 0 && $0.alphaSpeed <= 0 } : keyframes.allSatisfy { $0.alpha == 0 }
-        if LoomParticleColors.apply(keyframes, to: emitter) { LoomParticleColors.start(keyframes, on: cells) }
-        else { LoomParticleColors.approximate(keyframes, on: cells) }
-        (emitter.emitterCells, emitter.beginTime) = (cells, CACurrentMediaTime())
-        (emitter.playing, emitter.burstSeconds) = (playing, seconds)
-        burst(emitter, seconds: seconds)
+        (emitter.emission, emitter.spill, emitter.playing, emitter.isHidden) = (made.emission, 0, made.playing, made.hidden)
+        let isKeyed = LoomParticleColors.apply(made.emission.keys, to: emitter)
+        emitter.emitterCells = made.emission.cells.map { $0.emitterCell(emitter, isKeyed: isKeyed, theme: theme, contentsScale: scale) }
+        emitter.beginTime = CACurrentMediaTime()
+        burst(emitter)
     }
 
     static var burstKey: String { "loom.burst" }
 
-    private func burst(_ emitter: LoomEmitterLayer, seconds: Double?) {
+    private func burst(_ emitter: LoomEmitterLayer) {
+        let seconds = emitter.emission?.burst
         emitter.removeAnimation(forKey: Self.burstKey)
         emitter.birthRate = emitter.playing && seconds == nil ? 1 : 0
         guard emitter.playing, let seconds else { return }
         if effectBudget != nil, !emitterGate.take((hostView as? LoomView)?.userActions ?? 0) { return }
-        let a = CABasicAnimation("birthRate", from: 1, to: 1, seconds: max(LoomParticles.minimumBurstDuration, seconds))
+        let a = CABasicAnimation("birthRate", from: 1, to: 1, seconds: seconds)
         emitter.add(a, forKey: Self.burstKey)
     }
 
 }
 
-extension LoomParticleCell {
-    func emitterCell(_ emitter: LoomEmitterLayer, color: CGColor, theme: LoomTheme, contentsScale: CGFloat) -> CAEmitterCell {
-        let c = CAEmitterCell(), range = Float(colorRange)
-        c.birthRate = Float(birthRate)
-        (c.lifetime, c.lifetimeRange) = (Float(lifetime), Float(lifetimeRange))
-        (c.velocity, c.velocityRange) = (CGFloat(velocity), CGFloat(velocityRange))
-        (c.emissionLongitude, c.emissionRange) = (CGFloat(direction), CGFloat(emissionRange))
-        (c.spin, c.spinRange) = (CGFloat(spin), CGFloat(spinRange))
-        (c.scale, c.scaleRange, c.scaleSpeed) = (CGFloat(scale), CGFloat(scaleRange), CGFloat(scaleSpeed))
-        (c.alphaSpeed, c.alphaRange) = (Float(alphaSpeed), Float(alphaRange))
-        (c.xAcceleration, c.yAcceleration) = (CGFloat(xAcceleration), CGFloat(yAcceleration))
-        c.color = color
-        (c.redRange, c.greenRange, c.blueRange) = (range, range, range)
-        let size = CGFloat(self.size), name = image
+final class LoomEmitterLayer: CAEmitterLayer {
+    var emission: LoomHostedEmitter.Emission?
+    var playing = true, spill: CGFloat = 0
+    override func action(forKey event: String) -> CAAction? { NSNull() }
+}
+
+struct LoomHostedEmitter {
+    struct Emission: Equatable {
+        let burst: Double?
+        let keys: [[Double]]
+        let cells: [Cell]
+    }
+
+    struct Cell: Equatable {
+        let image: String
+        let numbers: [Double]
+    }
+
+    let area: CGRect
+    let playing, hidden: Bool
+    let emission: Emission
+
+    static func read(_ bytes: LoomRustReader?) -> (isSprite: Bool, emitter: LoomHostedEmitter?)? {
+        guard var reader = bytes, let sprite = reader.byte() else { return nil }
+        return (sprite != 0, LoomHostedEmitter(&reader))
+    }
+
+    private init?(_ reader: inout LoomRustReader) {
+        guard let area = reader.rect(), let playing = reader.byte(), let hidden = reader.byte(), let burst = reader.double(),
+              let keys = reader.items(minimum: 40, { r in (0..<5).compactMap { _ in r.double() } }),
+              let cells = reader.items(minimum: 208, { r -> Cell? in
+                  guard let image = r.text(), let numbers = r.items(minimum: 8, { $0.double() }), numbers.count == 25 else { return nil }
+                  return Cell(image: image, numbers: numbers)
+              }) else { return nil }
+        (self.area, self.playing, self.hidden) = (area, playing != 0, hidden != 0)
+        emission = Emission(burst: burst > 0 ? burst : nil, keys: keys, cells: cells)
+    }
+}
+
+extension LoomHostedEmitter.Cell {
+    func emitterCell(_ emitter: LoomEmitterLayer, isKeyed: Bool, theme: LoomTheme, contentsScale: CGFloat) -> CAEmitterCell {
+        let c = CAEmitterCell(), n = numbers, color = isKeyed ? [1, 1, 1, 1] : Array(n[15..<19])
+        (c.birthRate, c.lifetime, c.lifetimeRange) = (Float(n[0]), Float(n[1]), Float(n[2]))
+        (c.velocity, c.velocityRange, c.emissionLongitude, c.emissionRange) = (n[3], n[4], n[5], n[6])
+        (c.spin, c.spinRange, c.scale, c.scaleRange, c.scaleSpeed) = (n[7], n[8], n[9], n[10], n[11])
+        (c.xAcceleration, c.yAcceleration) = (n[12], n[13])
+        c.color = CGColor(colorSpace: LoomRasterSpace.sRGB, components: color.map { CGFloat($0) })
+        (c.redRange, c.greenRange, c.blueRange, c.alphaRange) = (Float(n[19]), Float(n[19]), Float(n[19]), Float(n[20]))
+        if !isKeyed { (c.redSpeed, c.greenSpeed, c.blueSpeed, c.alphaSpeed) = (Float(n[21]), Float(n[22]), Float(n[23]), Float(n[24])) }
+        let size = CGFloat(n[14]), name = image
         let bitmap = name.isEmpty ? Self.dot(size: size, scale: contentsScale) : (theme.images?(name) ?? ImageLayer.render(name, size: CGSize(width: size, height: size), color: LoomTheme.rgb(0xFFFFFF), scale: contentsScale, weight: nil))
         (c.contents, c.contentsScale) = (bitmap, contentsScale)
         let life = CGFloat(c.lifetime + c.lifetimeRange), travel = life * (abs(c.velocity) + abs(c.velocityRange) + life * hypot(c.xAcceleration, c.yAcceleration) / 2)
@@ -361,56 +382,26 @@ extension LoomParticleCell {
 
 enum LoomParticleColors {
     static let behaviorsKey = "emitterBehaviors"
-    static let channels: [(keyPath: String, value: (LoomParticleColorKeyframe) -> Double)] = [
-        ("color.red", { $0.red }), ("color.green", { $0.green }), ("color.blue", { $0.blue }), ("color.alpha", { $0.alpha })
-    ]
-
-    static func keyframes(_ v: Value, theme: LoomTheme) -> [LoomParticleColorKeyframe] {
-        LoomParticles.keyframes(v) { ref in
-            let color = theme.color(ref, default: "white")
-            guard let c = color.converted(to: LoomRasterSpace.sRGB, intent: .defaultIntent, options: nil)?.components, c.count >= 4 else { return (1, 1, 1, Double(color.alpha)) }
-            return (Double(c[0]), Double(c[1]), Double(c[2]), Double(c[3]))
-        }
-    }
+    static let channels = ["color.red", "color.green", "color.blue", "color.alpha"]
 
     static func behavior() -> NSObject? { SpoilerDust.behavior("valueOverLife") }
 
-    static func apply(_ frames: [LoomParticleColorKeyframe], to emitter: CAEmitterLayer) -> Bool {
-        guard !frames.isEmpty else {
+    static func apply(_ keys: [[Double]], to emitter: CAEmitterLayer) -> Bool {
+        guard !keys.isEmpty else {
             if emitter.value(forKey: behaviorsKey) != nil { emitter.setValue(nil, forKey: behaviorsKey) }
-            return true
+            return false
         }
-        let locations = frames.map(\.time)
+        let locations = keys.map { $0[0] }
         var behaviors: [NSObject] = []
-        for channel in channels {
+        for (index, channel) in channels.enumerated() {
             guard let b = behavior() else { emitter.setValue(nil, forKey: behaviorsKey); return false }
-            b.setValue(channel.keyPath, forKey: "keyPath")
-            b.setValue(frames.map { channel.value($0) }, forKey: "values")
+            b.setValue(channel, forKey: "keyPath")
+            b.setValue(keys.map { $0[index + 1] }, forKey: "values")
             b.setValue(locations, forKey: "locations")
             behaviors.append(b)
         }
         emitter.setValue(behaviors, forKey: behaviorsKey)
         return true
-    }
-
-    static func start(_ frames: [LoomParticleColorKeyframe], on cells: [CAEmitterCell]) {
-        guard !frames.isEmpty else { return }
-        for c in cells { reset(c, to: [1, 1, 1, 1]) }
-    }
-
-    private static func reset(_ c: CAEmitterCell, to color: [Double]) {
-        c.color = CGColor(colorSpace: LoomRasterSpace.sRGB, components: color.map { CGFloat($0) })
-        (c.redRange, c.greenRange, c.blueRange, c.alphaRange) = (0, 0, 0, 0)
-        (c.redSpeed, c.greenSpeed, c.blueSpeed, c.alphaSpeed) = (0, 0, 0, 0)
-    }
-
-    static func approximate(_ frames: [LoomParticleColorKeyframe], on cells: [CAEmitterCell]) {
-        for c in cells {
-            guard let fade = LoomParticles.fade(frames, lifetime: Double(c.lifetime)) else { return }
-            reset(c, to: [fade.start.red, fade.start.green, fade.start.blue, fade.start.alpha])
-            guard let speed = fade.speed else { continue }
-            (c.redSpeed, c.greenSpeed, c.blueSpeed, c.alphaSpeed) = (Float(speed.red), Float(speed.green), Float(speed.blue), Float(speed.alpha))
-        }
     }
 }
 
@@ -2025,8 +2016,6 @@ protocol LoomImageLayerHost: LoomEffectHost {
     var distantImagesResize: Bool { get }
     func trackImagePriority(_ image: ImageLayer)
     func untrackImagePriority(_ image: ImageLayer)
-    func handedOffImage(for key: LoomSourceImageKey, source: LoomImageSource) -> Any?
-    func handedOffResize(for key: LoomSourceImageKey, source: LoomImageSource) -> (key: LoomSourceImageKey, contents: Any)?
     func fliesPastImages(named name: String) -> Bool
     func noteShown(imageNamed name: String)
     func postpone(_ image: ImageLayer)
@@ -2116,8 +2105,6 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
 
     var isSourceBacked: Bool { picture.key != nil }
 
-    var stateImage: String?
-    var stateTint: CGColor?
     private var shownTint: UInt64?
 
     override func commonInit() {
@@ -2132,8 +2119,6 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
         fixed = nil
         plainKey = nil
         if !keepContents, contents != nil { contents = nil }
-        stateImage = nil
-        stateTint = nil
         shownTint = nil
     }
 
@@ -2166,7 +2151,7 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
     }
 
     func reloadThemed(_ e: Element, theme: LoomTheme) {
-        if let source, source.handles(stateImage ?? e.style.image) { return }
+        if let source, source.handles(e.style.image) { return }
         fixed = nil
         plainKey = nil
         picture.key = nil
@@ -2224,13 +2209,12 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
         let options = transforms ? ImageLayer.options(e) : LoomImageOptions()
         if transforms {
             if modelCornerRadius != 0 { cornerRadius = 0 }
-            if hasFilters || filters != nil { filters = nil }
-            hasFilters = false
+            if filters != nil { filters = nil }
         }
         let space = sourceRasterSpace(e, source)
         let k = LoomSourceImageKey(name: name, width: size.width, height: size.height, scale: scale, options: transforms ? options : nil, space: space, tint: tint.map(ImageLayer.colorKey), gray: e.style.linearGray, greyTint: e.style.greyTint)
         guard k != sourceKey else { picture.postponed = nil; return }
-        guard !postpones(k, from: source, tint: tint) else { return }
+        guard !postpones(k, from: source) else { return }
         let sameContent = contents != nil && sourceKey.map { source.contentIdentity($0.name) == source.contentIdentity(name) } == true
         let change = picture.change(to: k, hasPicture: contents != nil, sameContent: sameContent, crossfade: e.style.crossfadesHosted ? e.style.crossfade : nil)
         offersShown = change.offersPicture
@@ -2243,11 +2227,6 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
         picture.start(change)
         sourceTint = tint
         guard size.width > 0, size.height > 0 else { contents = nil; return }
-        let handedOff = imageRenderer?.handedOffImage(for: k, source: source)
-        if let previous = handedOff {
-            if let fade = picture.takeOver() { crossfade(fade) }
-            contents = previous
-        }
         let g = generation
         deliveredNow = false
         let deliver: (CGImage?, Bool) -> Void = { [weak self] image, animated in
@@ -2277,22 +2256,16 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
             transforms ? source.loadImage(name, size: size, scale: scale, options: options, update: deliver) : source.loadImage(name, size: size, scale: scale, update: deliver)
         }
         if request?.tracksViewportPriority == true { imageRenderer?.trackImagePriority(self) }
-        if !deliveredNow, handedOff == nil, change.clearsWhilePending, generation == g, contents != nil { contents = nil }
+        if !deliveredNow, change.clearsWhilePending, generation == g, contents != nil { contents = nil }
     }
 
-    private func postpones(_ k: LoomSourceImageKey, from source: LoomImageSource, tint: CGColor?) -> Bool {
+    private func postpones(_ k: LoomSourceImageKey, from source: LoomImageSource) -> Bool {
         guard let renderer = imageRenderer, renderer.postponesImages else { return false }
         switch picture.turn(of: k, hasPicture: contents != nil) {
         case .loads: return false
         case .waits: break
         case .dependsOnHandoff:
-            if let previous = renderer.handedOffResize(for: k, source: source) {
-                contents = previous.contents
-                picture.borrow(previous.key, for: k)
-                sourceTint = tint
-            } else {
-                guard renderer.distantImagesResize || renderer.fliesPastImages(named: k.name) && !ImageLayer.isReady(k, in: source), renderer.handedOffImage(for: k, source: source) == nil else { return false }
-            }
+            guard renderer.distantImagesResize || renderer.fliesPastImages(named: k.name) && !ImageLayer.isReady(k, in: source) else { return false }
         }
         if picture.wait(for: k) { renderer.postpone(self) }
         return true
@@ -2402,7 +2375,7 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
             return
         }
         if let source = source, source.handles(e.style.image) {
-            load(e, from: source, tint: stateTint ?? ImageLayer.ownTint(e, theme: theme))
+            load(e, from: source, tint: ImageLayer.ownTint(e, theme: theme))
             if !e.style.holdsFirst, let held = picture.letGo() { applyLoaded(held.image, animated: false) }
             return
         }
@@ -2413,7 +2386,7 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
         let mode = e.style.contentMode, gravity = ImageLayer.gravity(mode)
         if appliedGravity != gravity { contentsGravity = gravity }
         if ImageLayer.clips(mode), !masksToBounds { masksToBounds = true }
-        let requested = stateImage ?? e.style.image, symbolFallback = LoomSymbolStyle.fallback(e, name: requested), name = symbolFallback ?? requested
+        let requested = e.style.image, symbolFallback = LoomSymbolStyle.fallback(e, name: requested), name = symbolFallback ?? requested
         if !theme.symbolsOnly, !LoomImageNames.watched.isEmpty, LoomImageNames.watched[name] != nil { LoomImageNames.note(self, name: name, theme: theme) }
         guard !name.isEmpty else {
             if plainKey != nil, contents != nil, e.style.crossfade > 0 { crossfade(e.style.crossfade) }
@@ -2423,7 +2396,7 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
             return
         }
         let scale = contentsScale, space: CGColorSpace? = rasterSpace !== LoomRasterSpace.sRGB && LoomRasterSpace.inRowGroup(e) ? rasterSpace : nil
-        let tint = stateTint ?? ImageLayer.ownTint(e, theme: theme), tintKey = tint.map(ImageLayer.colorKey)
+        let tint = ImageLayer.ownTint(e, theme: theme), tintKey = tint.map(ImageLayer.colorKey)
         let colorKey = ImageLayer.colorKey(theme.color(e.effectiveForeground, default: "accent")), imageScale = theme.resolvedImageScale(fallback: scale), icons = theme.icons?.identity ?? 0
         if symbolFallback == nil, let f = fixed, contents != nil, plainKey?.name == name, f.mode == mode, f.color == colorKey, f.scale == scale, f.imageScale == imageScale, f.space === space, f.tint == tintKey, f.gray == e.style.linearGray, f.greyTint == e.style.greyTint, f.icons == icons { return }
         fixed = nil

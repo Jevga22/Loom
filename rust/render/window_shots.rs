@@ -11,6 +11,8 @@ mod bend;
 mod charts;
 #[path = "window_shots/effects.rs"]
 mod effects;
+#[path = "window_shots/exits.rs"]
+mod exits;
 #[path = "window_shots/fills.rs"]
 mod fills;
 #[path = "window_shots/fractional.rs"]

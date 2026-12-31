@@ -113,6 +113,95 @@ fn collection_comparisons_charge_one_operand_and_one_return_per_item() {
     assert_eq!(start - budget.left(), 8);
 }
 
+fn over_rows(
+    arena: &mut Arena,
+    slots: &[Value],
+    op: u8,
+    body: Vec<Instruction>,
+) -> (Value, usize, usize) {
+    let doc = page(vec![vec![READ, Each(op, ExprId(1), 0)], body]);
+    let (mut reads, mut budget) = (vec![], Budget::frame());
+    let start = budget.left();
+    let value = Machine {
+        document: &doc,
+        arena,
+        trust: Trust::App,
+        hosts: &Hosts::resolve(&doc, &[]).unwrap(),
+        slots,
+        budget: &mut budget,
+        reads: &mut reads,
+        stack: &mut vec![],
+    }
+    .eval(ExprId(0), &[])
+    .unwrap();
+    (value, reads.len(), start - budget.left())
+}
+
+fn row_of(arena: &mut Arena, field: Value) -> Value {
+    arena.record(&page(vec![]).constants, &[StringId(0)], &[field]).unwrap()
+}
+
+#[test]
+fn a_value_compared_with_a_field_is_read_once_for_all_items() {
+    let mut arena = Arena::default();
+    let texts = ["Anna", "Bea", &"x".repeat(64)].map(|text| arena.push_text(text).unwrap());
+    let rows = texts.map(|text| row_of(&mut arena, text));
+    let slots = [arena.list(&rows).unwrap(), texts[2], rows[2]];
+    for (wanted, steps) in [
+        (vec![Slot(SlotId(1))], 2),
+        (vec![Slot(SlotId(2)), Field(StringId(0))], 6),
+    ] {
+        let mut body = vec![Local(0), Field(StringId(0))];
+        body.extend(wanted);
+        body.push(Binary(5));
+        let (found, reads, spent) = over_rows(&mut arena, &slots, 8, body);
+        assert_eq!((found, spent), (Value::Int(2), 2 + 3 * steps + 2 + 2 + 4));
+        assert_eq!(reads, 2);
+    }
+}
+
+#[test]
+fn a_field_is_compared_like_in_a_body_with_a_call_frame() {
+    let mut arena = Arena::default();
+    let texts = ["", "Anna", "Bea", "B\u{e9}a", "Be\u{301}a", "K", "\u{212a}"]
+        .map(|text| arena.push_text(text).unwrap());
+    let mut fields = vec![
+        Value::Null,
+        Value::Bool(true),
+        Value::Int(1),
+        Value::Double(1.),
+        Value::Double(f64::NAN),
+        arena.list(&texts[..2]).unwrap(),
+        arena.list(&texts[..2]).unwrap(),
+    ];
+    fields.extend(texts);
+    let mut rows: Vec<_> = fields.iter().map(|&field| row_of(&mut arena, field)).collect();
+    rows.extend([Value::Null, texts[1]]);
+    let list = arena.list(&rows).unwrap();
+    let bodies = [0, 1, 4, 5, 6, 7, 8].map(|op| [5, 6, 7, 8, 9, 10].map(|test| (op, test))).concat();
+    for (&wanted, &row) in fields.iter().zip(&rows) {
+        for (slot, is_field) in [(wanted, false), (row, true)] {
+            for &(op, test) in &bodies {
+                let [quick, whole] = [false, true].map(|framed| {
+                    let mut body = if framed { vec![Frame(2)] } else { vec![] };
+                    body.extend([Local(0), Field(StringId(0)), Slot(SlotId(1))]);
+                    body.extend(is_field.then_some(Field(StringId(0))));
+                    body.push(Binary(test));
+                    over_rows(&mut arena, &[list, slot], op, body).0
+                });
+                let doc = page(vec![]);
+                let values = Values { constants: &doc.constants, arena: &arena };
+                match (quick, whole) {
+                    (Value::List(a), Value::List(b)) => {
+                        assert_eq!(values.list(a).unwrap(), values.list(b).unwrap());
+                    }
+                    _ => assert_eq!(quick, whole),
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn reduce_charges_the_growing_list_with_or_without_a_call_frame() {
     for framed in [false, true] {

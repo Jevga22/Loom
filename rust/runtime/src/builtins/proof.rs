@@ -1351,6 +1351,28 @@ fn words_are_capitalized_without_the_host() {
 }
 
 #[test]
+fn a_value_is_found_in_a_list_like_by_comparing_every_item() {
+    let c = Constants::default();
+    let mut a = Arena::default();
+    let texts = ["", "Anna", "B\u{e9}a", "Be\u{301}a", "K", "\u{212a}", "Anna Smith"]
+        .map(|text| a.push_text(text).unwrap());
+    let mut items = vec![Null, Bool(true), Int(1), Double(1.), Double(2.5), Double(f64::NAN)];
+    items.extend(texts);
+    items.extend([0, 0].map(|_| a.list(&texts[..2]).unwrap()));
+    let list = a.list(&items).unwrap();
+    for &wanted in &items {
+        let v = Values { constants: &c, arena: &a };
+        let same: Vec<_> = items.iter().map(|&item| v.equivalent(item, wanted).unwrap()).collect();
+        for start in 0..=items.len() + 1 {
+            let found = (start..items.len()).find(|&at| same[at]).map_or(-1, |at| at as i64);
+            let args = [list, wanted, Int(start as i64)];
+            assert_eq!(call(&c, &mut a, 74, &args), Ok(Int(found)), "{wanted:?} from {start}");
+        }
+        assert_eq!(call(&c, &mut a, 11, &[list, wanted]), Ok(Bool(same.contains(&true))));
+    }
+}
+
+#[test]
 fn unchanged_results_keep_their_indices() {
     let c = Constants::default();
     let mut a = Arena::default();

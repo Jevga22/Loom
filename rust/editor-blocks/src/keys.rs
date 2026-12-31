@@ -28,7 +28,7 @@ impl Editor {
         position.saturating_sub(1)
     }
 
-    fn letter(&self, region: &Text, local: usize) -> (usize, usize) {
+    pub(crate) fn letter(&self, region: &Text, local: usize) -> (usize, usize) {
         let letters: Vec<u16> = self.text_of(region).encode_utf16().collect();
         let range = composed_sequence(&letters, local);
         (range.start, range.end)

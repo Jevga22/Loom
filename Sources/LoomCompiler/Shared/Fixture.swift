@@ -1,22 +1,5 @@
 import LoomCore
 
-public struct LoomFixtureStep {
-    public let name: String
-    public let line: Int
-    public let arguments: [Argument]
-
-    public struct Argument {
-        public let label: String?
-        public let expression: LoomFixtureExpression
-    }
-}
-
-public struct LoomFixtureBlock {
-    public let name: String
-    public let line: Int
-    public let steps: [LoomFixtureStep]
-}
-
 public struct LoomFixtureError: Error, CustomStringConvertible {
     public let message: String
 

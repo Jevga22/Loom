@@ -145,7 +145,7 @@ pub use spinner::Fin;
 mod outline;
 pub use outline::{Outline, PathSource};
 mod sparks;
-pub use sparks::ParticleLoop;
+pub use sparks::{EmitterBudget, HostedCell, HostedEmitter, ParticleLoop};
 mod media_dust;
 pub use media_dust::{DustLoop, Speck};
 mod shader;

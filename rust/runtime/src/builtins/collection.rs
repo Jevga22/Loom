@@ -10,6 +10,28 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher};
 
+fn place(
+    forms: &super::canonical::Forms,
+    v: Values<'_>,
+    items: &[Value],
+    wanted: Value,
+) -> Result<Option<usize>> {
+    let text = match wanted {
+        String(id) => Some(v.string(id)?),
+        _ => None,
+    };
+    for (at, &item) in items.iter().enumerate() {
+        let is_same = match (item, text) {
+            (String(id), Some(text)) => forms.same(v.string(id)?, text),
+            _ => forms.equal(v, item, wanted)?,
+        };
+        if is_same {
+            return Ok(Some(at));
+        }
+    }
+    Ok(None)
+}
+
 fn consume(v: Values<'_>, value: Value, left: &mut usize, depth: usize) -> Result<bool> {
     let Some(remaining) = left.checked_sub(1) else {
         return Ok(false);
@@ -534,14 +556,7 @@ pub(crate) fn with_forms(
                 arena.list(&output)?
             }
         }
-        11 => {
-            for &item in items {
-                if forms.equal(v, item, b)? {
-                    return Ok(Bool(true));
-                }
-            }
-            Bool(false)
-        }
+        11 => Bool(place(forms, v, items, b)?.is_some()),
         22 => {
             let Some(&target) = args.get(2) else {
                 return Ok(a);
@@ -586,12 +601,8 @@ pub(crate) fn with_forms(
                 .and_then(|&v0| v.integer(v0))
                 .unwrap_or(0)
                 .max(0) as usize;
-            for (i, &item) in items.iter().enumerate().skip(start) {
-                if forms.equal(v, item, b)? {
-                    return Ok(Int(i as i64));
-                }
-            }
-            Int(-1)
+            let found = place(forms, v, items.get(start..).unwrap_or_default(), b)?;
+            Int(found.map_or(-1, |at| (start + at) as i64))
         }
         _ => return Err(Error::Builtin(op)),
     })

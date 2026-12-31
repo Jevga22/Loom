@@ -452,3 +452,52 @@ fn a_counter_stays_on_one_whole_line() {
     }
     assert!(size("", 40)[1] > line[1]);
 }
+
+#[test]
+fn a_picture_and_its_tint_change_in_one_fade() {
+    let half = |x: u32| format!("<svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\"><path d=\"M{x} 0H{}V20H{x}Z\" fill=\"#000000\"/></svg>", x + 10);
+    let look = PictureLook { is_template: true, ..PictureLook::default() };
+    let pictures = Pictures::new().icon("left", &half(0), look).icon("right", &half(10), look);
+    pictures.show();
+    let image = "Image(on ? \"right\" : \"left\").tint(on ? \"#ff0000\" : \"#0000ff\").crossfade(0.4).frame(width: 20, height: 20)";
+    let mut shown = stage(&format!("state on = false\non turn() {{ on = true }}\nVStack {{ {image} }}.fillWidth().fillHeight().background(\"#ffffff\")"));
+    let sides = |shot: Shot| [95., 105.].map(|x| shot.rgb(x, 50.));
+    assert_eq!(sides(shown.shot()), [[0, 0, 255], [255; 3]]);
+    shown.send_at(1., "turn", &[]).shot();
+    let [old, new] = sides(shown.at(1.2).shot());
+    assert!(old[0] == old[1] && (60..200).contains(&old[0]) && old[2] == 255, "{old:?}");
+    assert!(new[1] == new[2] && (60..200).contains(&new[1]) && new[0] == 255, "{new:?}");
+    assert_eq!(sides(shown.at(2.).shot()), [[255; 3], [255, 0, 0]]);
+}
+
+#[test]
+fn a_larger_faded_text_swaps_as_a_whole() {
+    let view = |name: &str| format!("Text(on ? \"World\" : \"Hello\").color(\"#000000\").fontSize(17).frame(width: 60, height: 24).opacity(0.5).scale(1.4).contentTransition(\"{name}\")");
+    for progress in [0.25, 0.75] {
+        moves(&view("push"), text("push"), [60., 24.], progress);
+    }
+    mixes(&view("opacity"), text("opacity"));
+}
+
+#[test]
+fn a_page_that_turns_back_halfway_starts_a_new_swap() {
+    let faces = r##"ZStack { if on { Rect().fill("#cc6633").frame(width: 60, height: 40) } else { Rect().fill("#003399").frame(width: 40, height: 24) } }.frame(width: 90, height: 50)"##;
+    for look in [
+        ".contentTransition(\"flip\")", ".contentTransition(\"flip\").cornerRadius(12)", ".contentTransition(\"flip\").background(\"#dddddd\").cornerRadius(12)",
+        ".contentTransition(\"flip\").offset(x: 9, y: 4)", ".contentTransition(\"flip\").scale(1.2)", ".contentTransition(\"fade\")", ".contentTransition(\"pushFromLeft\")",
+    ] {
+        let open = |on: bool| Shown::open(&format!("state on = {on}\non turn() {{ on = !on }}\nZStack {{ {faces}{look} }}.fillWidth().fillHeight(){WHITE}"), 120., 80., 1.);
+        let mut back = open(false);
+        let first = back.shot();
+        back.send_at(1., "turn", &[]).shot();
+        assert_ne!(back.at(1.11).shot(), first, "{look}");
+        let mut fresh = open(true);
+        let second = fresh.shot();
+        assert_eq!(back.send_at(1.11, "turn", &[]).shot(), second, "{look}");
+        fresh.send_at(1.11, "turn", &[]).shot();
+        for now in [1.17, 1.26] {
+            assert_eq!(back.at(now).shot(), fresh.at(now).shot(), "{look} {now}");
+        }
+        assert_eq!(back.at(2.).shot(), first, "{look}");
+    }
+}

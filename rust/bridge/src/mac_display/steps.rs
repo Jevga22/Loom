@@ -847,6 +847,7 @@ pub(super) fn time_picker(
         };
         let mut label = Node { identity, instance: cmd.instance, resource: page.resources, ..Node::default() };
         let ink = loom_render::runtime::packed(theme.token(ink), 1.);
+        if labels.direct { label.style.flags |= super::SHAPED_TEXT; }
         place_label(&mut label, labels, at as u32, &text, SIZE, None, None, ink, spot, scale, scale == 1., true)?;
         parts.push(Some(label));
     }

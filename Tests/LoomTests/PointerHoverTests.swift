@@ -4,7 +4,7 @@ import XCTest
 
 final class PointerHoverTests: XCTestCase {
     private typealias Questions = LoomHoverTargets.Questions
-    private let everything: Questions = [.action, .color, .content, .scrub, .segments, .chart]
+    private let everything: Questions = [.action, .color, .content, .segments, .chart]
 
     private func elements(_ root: Element) -> [Element] {
         var found: [Element] = []
@@ -18,7 +18,7 @@ final class PointerHoverTests: XCTestCase {
             found.take(e, at: CGPoint(x: i, y: 0), hasFeedback: { $0.style.id == "feedback" }, changesContent: { $0.style.id.hasPrefix("content") }, hasGlass: { $0.style.id != "plain" })
         }
         found.drop { $0.style.id == busy }
-        return [found.action, found.color, found.content, found.scrub, found.segments, found.chart].map { $0?.element.style.id }
+        return [found.action, found.color, found.content, found.segments, found.chart].map { $0?.element.style.id }
     }
 
     private let all = """
@@ -26,7 +26,6 @@ final class PointerHoverTests: XCTestCase {
         Rect().id("action").onHover { emit("a") }
         Rect().id("color").hoverColor(.highlight)
         Rect().id("content")
-        Slider(0).id("scrub").onScrub { emit("s") }
         Segments(titles: ["a", "b"], value: 0).id("segments")
         Chart(type: .line, series: [], x: []).id("chart")
     }
@@ -34,9 +33,9 @@ final class PointerHoverTests: XCTestCase {
 
     func testEachQuestionIsAnsweredByTheViewThatHoldsIt() throws {
         let runtime = try runtime(all), views = elements(runtime.root)
-        XCTAssertEqual(answers(views, everything), ["action", "color", "content", "scrub", "segments", "chart"])
-        XCTAssertEqual(answers(views, [.color, .chart]), [nil, "color", nil, nil, nil, "chart"])
-        for name in ["action", "color", "content", "scrub", "segments", "chart"] {
+        XCTAssertEqual(answers(views, everything), ["action", "color", "content", "segments", "chart"])
+        XCTAssertEqual(answers(views, [.color, .chart]), [nil, "color", nil, nil, "chart"])
+        for name in ["action", "color", "content", "segments", "chart"] {
             XCTAssertFalse(answers(views, everything, busy: name).contains(name), name)
         }
     }
@@ -48,20 +47,17 @@ final class PointerHoverTests: XCTestCase {
             Rect().id("feedback")
             Rect().id("under").hoverColor(.highlight).onHover { emit("a") }
             Rect().id("last").onHover { emit("a") }
-            Slider(0).id("quiet")
-            Slider(0).id("offbar").onScrub { emit("s") }.disabled(true)
             Segments(titles: ["a", "b"], value: 0).id("plain")
             Chart(type: .line, series: [], x: []).id("offchart").disabled(true)
         }
         """)
-        XCTAssertEqual(answers(elements(runtime.root), everything), ["under", "feedback", nil, nil, nil, "offchart"])
+        XCTAssertEqual(answers(elements(runtime.root), everything), ["under", "feedback", nil, nil, "offchart"])
     }
 
     func testADocumentAsksOnlyWhatItHolds() throws {
         func questions(_ body: String) throws -> Questions { Questions(in: try runtime(body), color: false, content: false, segments: false) }
         XCTAssertEqual(try questions("Rect()"), [])
         XCTAssertEqual(try questions("Rect().onHover { emit(\"a\") }"), .action)
-        XCTAssertEqual(try questions("Slider(0).onScrub { emit(\"s\") }"), .scrub)
         XCTAssertEqual(Questions(in: try runtime("Rect()"), color: true, content: true, segments: true, chart: true), [.color, .content, .segments, .chart])
         XCTAssertTrue(LoomHoverTargets().isComplete)
     }

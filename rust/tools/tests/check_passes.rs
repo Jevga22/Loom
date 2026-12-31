@@ -533,6 +533,26 @@ fn exemption_on_line_or_line_above_drops_warning() {
 }
 
 #[test]
+fn adjacent_exemptions_keep_the_first_match_and_report_unused_lines() {
+    let allow = "// loom check: allow fixed-text:";
+    let source = format!(
+        "VStack {{
+    {CHIP} {allow} first badge
+    {allow} next badge
+    {CHIP} {allow} redundant
+    {CHIP}
+    {allow}
+    {CHIP} {allow} last badge
+    {CHIP}
+}}"
+    );
+    assert_eq!(
+        places(&source),
+        vec!["4 -", "5 fixed-text", "6 -", "8 fixed-text"]
+    );
+}
+
+#[test]
 fn exemption_drops_only_its_check_at_its_place() {
     let source = format!(
         "VStack {{\n    {CHIP} // loom check: allow fixed-text: a number in a round badge\n    {CHIP}\n    Text(\"a\\qb\")\n}}"

@@ -2302,6 +2302,47 @@ fn test_files_complete_commands_and_expressions() {
 }
 
 #[test]
+fn test_command_completion_counts_steps_instead_of_comments() {
+    let mut client = Client::new(Host::default());
+    for comment in ["// night mode", "/* settings */", "/* old steps\n}\n*/"] {
+        let source = format!("test \"a\" {{\n    {comment}\n    sc‸\n}}");
+        assert_eq!(client.inserted(&source), "scenario() scroll()", "{source}");
+    }
+    let later = "test \"a\" {\n    tap(\"b\") // {\n    sc‸\n}";
+    assert_eq!(client.inserted(later), "scroll()");
+    let editing = "test \"a\" {\n    /* old\n    }\n    */\n    sc‸\n    tap(\"";
+    assert_eq!(client.inserted(editing), "scenario() scroll()");
+}
+
+#[test]
+fn test_command_help_ignores_punctuation_in_comments() {
+    let mut client = Client::new(Host::default());
+    let at =
+        |text: &str| format!("test \"a\" {{\n    /* old steps\n    }}\n    */\n    {text}\n}}");
+    assert_eq!(client.help(&at("tap(‸)")), "tap(\"id\", x: 30, y: 10) #0");
+    assert_eq!(
+        client.hover(&at("sw‸ipe /* option */ (\"b\", \"c\")")),
+        "swipe(\"row-id\", \"option-id\") *action · Test Command*"
+    );
+    assert_eq!(
+        client.hover(&at("handle(\"b\", /* inputs */ ar‸gs /* values */ : [])")),
+        "handle(\"name\", args: […]) *action · Test Command*"
+    );
+    assert_eq!(
+        client.help(&at("scroll(/* 1, 2 */ to: 1, id: ‸)")),
+        "scroll(to: 180, id: \"list\") #1"
+    );
+    assert_eq!(
+        client.help(&at("scroll(/* to: */ 1, id: ‸)")),
+        "scroll(180, id: \"list\") #1"
+    );
+    assert_eq!(
+        client.help(&at("scroll(‸to: 1)")),
+        "scroll(180, id: \"list\") #0"
+    );
+}
+
+#[test]
 fn test_files_explain_commands_and_expressions() {
     let mut client = Client::new(Host::default());
     let at = |text: &str| format!("test \"a\" {{\n    {text}\n}}");

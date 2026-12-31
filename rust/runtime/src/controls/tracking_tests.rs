@@ -241,6 +241,21 @@ fn scrub_hover_reports_changes_and_the_exit_once() {
 }
 
 #[test]
+fn a_pointer_that_the_host_follows_reports_the_scrub_hover_too() {
+    scene(Kind::Slider, |c, s| {
+        let hover = |x: Option<f64>| input(Input::HoverAction { point: x.map(|x| Point { x, y: 12. }), slide: None });
+        let mut heard = Vec::new();
+        for x in [Some(40.), Some(40.), Some(50.), None, None] {
+            heard.extend(c.batch(s, &[hover(x)]).iter().map(|change| match change {
+                Change::Scrub { phase: Phase::Hover, value, .. } => *value,
+                other => panic!("{other:?}"),
+            }));
+        }
+        assert_eq!(heard, [Some(40.), Some(50.), None]);
+    })
+}
+
+#[test]
 fn leaving_without_a_slider_allows_the_same_preview_when_it_returns() {
     scene(Kind::Slider, |c, s| {
         let hover = || {

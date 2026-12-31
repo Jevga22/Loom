@@ -108,6 +108,4 @@ public struct LoomImageOptions: Hashable, Sendable {
     }
 
     public var hasCorners: Bool { topLeft > 0 || topRight > 0 || bottomLeft > 0 || bottomRight > 0 }
-
-    package var key: String { "\(contentMode)|\(topLeft),\(topRight),\(bottomLeft),\(bottomRight)|\(blur)" }
 }

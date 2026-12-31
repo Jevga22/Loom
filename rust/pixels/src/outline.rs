@@ -346,6 +346,29 @@ fn emit_quad(
     emit(&poly);
 }
 
+fn emit_wedge(
+    at: Point,
+    [way, next]: [Point; 2],
+    side: Point,
+    steps: usize,
+    place: &crate::shape::Place,
+    buf: &mut [Point; 64],
+    emit: &mut impl FnMut(&[Point]),
+) {
+    let turn = (way[0] * next[1] - way[1] * next[0]).atan2(way[0] * next[0] + way[1] * next[1]);
+    let outer = if turn > 0.0 { -1.0 } else { 1.0 };
+    let parts = most(1.0, (turn.abs() / (2.0 * PI) * steps as f64).ceil()) as usize;
+    let wedge = &mut buf[..parts + 2];
+    wedge[0] = place.point(at[0], at[1]);
+    for (part, corner) in wedge[1..].iter_mut().enumerate() {
+        let (sin, cos) = (turn * part as f64 / parts as f64).sin_cos();
+        let [x, y] = plus(at, [side[0] * cos - side[1] * sin, side[0] * sin + side[1] * cos], outer);
+        *corner = place.point(x, y);
+    }
+    oriented_slice(wedge);
+    emit(wedge);
+}
+
 pub(crate) fn outline_placed(
     lines: &[Line],
     pen: &Pen,
@@ -377,6 +400,7 @@ pub(crate) fn outline_placed(
             continue;
         }
         let (head, tail) = (points[0], points[points.len() - 1]);
+        let has_flat_ends = pen.cap == Cap::Butt && !line.is_closed;
         if line.is_closed {
             points.push(head);
         }
@@ -395,7 +419,12 @@ pub(crate) fn outline_placed(
             let (before, at) = ((joint + sides.len() - 1) % sides.len(), points[joint]);
             if pen.join == Join::Round {
                 if let Some(disk) = &disk_template {
-                    disk.emit(at, place, &mut disk_buf, &mut emit);
+                    if has_flat_ends && least(span(at, head), span(at, tail)) < pen.width {
+                        let turn = [ways[before], ways[joint]];
+                        emit_wedge(at, turn, sides[before], disk.steps, place, &mut disk_buf, &mut emit);
+                    } else {
+                        disk.emit(at, place, &mut disk_buf, &mut emit);
+                    }
                 }
                 continue;
             }
@@ -504,6 +533,18 @@ mod tests {
             .collect()
     }
 
+    fn wedge_ref(center: Point, [way, next]: [Point; 2], side: Point, radius: f64, unit: f64) -> Vec<Point> {
+        let steps = most(8.0, least(64.0, radius * unit * 3.0)).floor();
+        let turn = (way[0] * next[1] - way[1] * next[0]).atan2(way[0] * next[0] + way[1] * next[1]);
+        let parts = most(1.0, (turn.abs() / (2.0 * PI) * steps).ceil()) as usize;
+        let arc = (0..=parts).map(|part| {
+            let (sin, cos) = (turn * part as f64 / parts as f64).sin_cos();
+            let arm = [side[0] * cos - side[1] * sin, side[0] * sin + side[1] * cos];
+            plus(center, arm, if turn > 0.0 { -1.0 } else { 1.0 })
+        });
+        std::iter::once(center).chain(arc).collect()
+    }
+
     fn outline_placed_ref(lines: &[Line], pen: &Pen, unit: f64, place: &crate::shape::Place) -> Vec<Vec<Point>> {
         let half = pen.width / 2.0;
         let mut raw: Vec<Vec<Point>> = Vec::new();
@@ -546,7 +587,12 @@ mod tests {
             for joint in usize::from(!line.is_closed)..sides.len() {
                 let (before, at) = ((joint + sides.len() - 1) % sides.len(), points[joint]);
                 if pen.join == Join::Round {
-                    raw.push(disk_ref(at, half, unit));
+                    let is_near_an_end = span(at, head) < pen.width || span(at, tail) < pen.width;
+                    raw.push(if pen.cap == Cap::Butt && !line.is_closed && is_near_an_end {
+                        wedge_ref(at, [ways[before], ways[joint]], sides[before], half, unit)
+                    } else {
+                        disk_ref(at, half, unit)
+                    });
                     continue;
                 }
                 let (way, next) = (ways[before], ways[joint]);

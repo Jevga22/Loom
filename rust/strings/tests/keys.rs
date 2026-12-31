@@ -116,3 +116,23 @@ fn key_labels_preserve_graphemes_and_byte_limits() {
         assert_eq!(key_label(key, Keys::Names, label.len()).as_deref(), Some(label));
     }
 }
+
+#[test]
+fn chords_and_sentences_name_their_keys_and_phones_drop_the_hint() {
+    use loom_strings::{key_label, Keys};
+
+    for (text, label) in [
+        ("⌘K", "Ctrl+K"), ("⇧⌘F", "Ctrl+Shift+F"), ("⌃⌘⌥D", "Ctrl+Alt+D"), ("⌘ + ?", "Ctrl + ?"),
+        ("⌘+K or ESC", "Ctrl+K or ESC"), ("⌘+", "Ctrl++"), ("⌘↑ / ⌘↓", "Ctrl+↑ / Ctrl+↓"), ("⌘,", "Ctrl+,"),
+        ("Stop (⌘.)", "Stop (Ctrl+.)"), ("⇧⌘↩", "Ctrl+Shift+Enter"), ("Add ⌘, ⌃ or ⌥ to the key.", "Add Ctrl, Ctrl or Alt to the key."),
+        ("⌘B / **", "Ctrl+B / **"), ("Привет → é", "Привет → é"), ("", ""),
+    ] {
+        assert_eq!(key_label(text, Keys::Names, 64).as_deref(), Some(label));
+    }
+    for (text, label) in [
+        ("Search (⌘K)", "Search"), ("Search", "Search"), ("Photos (12)", "Photos (12)"), ("⌘C", "Ctrl+C"),
+        ("Send with ⌘ + Enter", "Send with Ctrl + Enter"),
+    ] {
+        assert_eq!(key_label(text, Keys::Touch, 64).as_deref(), Some(label));
+    }
+}

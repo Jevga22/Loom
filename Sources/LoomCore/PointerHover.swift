@@ -9,14 +9,12 @@ public struct LoomHoverTargets {
         public static let action = Questions(rawValue: 1)
         public static let color = Questions(rawValue: 2)
         public static let content = Questions(rawValue: 4)
-        public static let scrub = Questions(rawValue: 8)
         public static let segments = Questions(rawValue: 16)
         public static let chart = Questions(rawValue: 32)
 
         public init(in runtime: LoomRustSession, color: Bool, content: Bool, segments: Bool, chart: Bool = false) {
             self = []
             if runtime.hoverHandlers { insert(.action) }
-            if runtime.scrubHandlers { insert(.scrub) }
             if color { insert(.color) }
             if content { insert(.content) }
             if segments { insert(.segments) }
@@ -27,7 +25,6 @@ public struct LoomHoverTargets {
     public private(set) var action: Target?
     public private(set) var color: Target?
     public private(set) var content: Target?
-    public private(set) var scrub: Target?
     public private(set) var segments: Target?
     public private(set) var chart: Target?
     private var open: Questions
@@ -48,7 +45,6 @@ public struct LoomHoverTargets {
         if open.contains(.action), style.onHover != nil { action = answer(.action) }
         if open.contains(.color), style.hoverColor != nil || hasFeedback(e) { color = answer(.color) }
         if open.contains(.content), changesContent(e) { content = answer(.content) }
-        if open.contains(.scrub), e.kind == .slider, style.onScrub != nil { scrub = answer(.scrub) }
         if open.contains(.segments), e.kind == .segments, hasGlass(e) { segments = answer(.segments) }
     }
 
@@ -56,7 +52,6 @@ public struct LoomHoverTargets {
         if let action, isBusy(action.element) { self.action = nil }
         if let color, isBusy(color.element) { self.color = nil }
         if let content, isBusy(content.element) { self.content = nil }
-        if let scrub, isBusy(scrub.element) { self.scrub = nil }
         if let segments, isBusy(segments.element) { self.segments = nil }
         if let chart, isBusy(chart.element) { self.chart = nil }
     }

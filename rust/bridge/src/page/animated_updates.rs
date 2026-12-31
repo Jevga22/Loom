@@ -1,6 +1,6 @@
 use super::{look::Look, queries::query, stage::{Stage, eased, near, within}};
 use loom_motion::Curve;
-use loom_runtime::{access::AccessHost, model::Frame, session::{Input, Input::{Bool, Int}}};
+use loom_runtime::{access::AccessHost, model::Frame, session::{Input, Input::{Bool, Int, Text}}};
 use std::collections::{BTreeMap, BTreeSet};
 
 const DAY: [f64; 4] = [1.; 4];
@@ -604,6 +604,43 @@ fn a_color_starts_from_the_theme_that_came_while_the_view_rested() {
     stage.turn();
     stage.paint(2., &[]);
     assert_eq!(stage.paint(2.5, &[]).0.fill, std::array::from_fn(|at| NIGHT[at] + (RED[at] - NIGHT[at]) * 0.5));
+}
+
+#[test]
+fn a_new_theme_recolors_the_page_behind_a_literal_color() {
+    let mut stage = Stage::open(r##"
+        VStack(spacing: 0) {
+            Rect().frame(width: 40, height: 20).background("#ff0000").id("box")
+            HStack { Spacer() }.frame(height: 10)
+        }.fillWidth().fillHeight().background("background").id("page")
+    "##);
+    for (time, page) in [(0., DAY), (1., NIGHT), (2., DAY)] {
+        stage.wear(&[("background", page)]);
+        stage.draw(time, &[]);
+        assert_eq!([stage.look("page").fill, stage.look("box").fill], [page, RED], "{time}");
+    }
+}
+
+#[test]
+fn a_literal_color_stays_until_the_view_takes_a_theme_color_again() {
+    let mut stage = Stage::open(r#"
+        state color = "accent"
+        VStack {
+            Rect().frame(width: 20, height: 20).background(color).id("first")
+            Rect().frame(width: 20, height: 20).background("surface").id("second")
+        }
+    "#);
+    let fills = |stage: &Stage| [stage.look("first").fill, stage.look("second").fill];
+    stage.wear(&[("accent", GREEN), ("surface", DAY)]);
+    stage.draw(0., &[]);
+    assert_eq!(fills(&stage), [GREEN, DAY]);
+    stage.draw(1., &[("color", Text("#ff0000"))]);
+    assert_eq!(fills(&stage), [RED, DAY]);
+    stage.wear(&[("accent", BLUE), ("surface", NIGHT)]);
+    stage.draw(2., &[]);
+    assert_eq!(fills(&stage), [RED, NIGHT]);
+    stage.draw(3., &[("color", Text("accent"))]);
+    assert_eq!(fills(&stage), [BLUE, NIGHT]);
 }
 
 #[test]

@@ -23,6 +23,7 @@ final class DrawerDesktopTests: DesktopStageTextTestCase {
         window = LoomViewWindow(size: size)
         stage = try DesktopStage(window, title: "Drawer")
         stage.show()
+        stage.screen.clock.uptime = { [unowned self] in now }
         stage.draw(in: size, at: now)
     }
 
@@ -84,8 +85,25 @@ final class DrawerDesktopTests: DesktopStageTextTestCase {
             pass(0.01)
             XCTAssertEqual(drawer.content.shownFrame, drawer.panelFrame)
             XCTAssertEqual(try shade(drawer), 0.32, accuracy: 0.004)
-            drawer.removeImmediately()
+            drawer.dismiss()
+            for _ in 0 ..< 10 {
+                pass(0.02)
+                XCTAssertEqual(try shade(drawer) / 0.32, Double((drawer.content.shownFrame.minX - closed) / (open - closed)), accuracy: 0.02)
+            }
+            pass(0.02)
+            XCTAssertNil(drawer.view.superview)
         }
+    }
+
+    func testTheShadeStartsWithThePanelWhenTheFirstFrameIsLate() throws {
+        let drawer = try drawer()
+        drawer.present(in: window.root)
+        now += 0.03
+        for _ in 0 ..< 5 {
+            pass(0.02)
+            XCTAssertEqual(try shade(drawer) / 0.32, Double(drawer.content.shownFrame.minX / 304 + 1), accuracy: 0.02)
+        }
+        drawer.removeImmediately()
     }
 
     func testDismissingTurnsBackFromWhereThePanelIs() throws {

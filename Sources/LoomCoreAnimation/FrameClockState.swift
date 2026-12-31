@@ -28,71 +28,61 @@ extension LoomRateChoice {
 }
 
 public final class LoomFrameClockRegistry {
-    private final class Subscriber {
-        var state: LoomClockSubscriber
-        let tick: (Double) -> Void
-
-        init(_ state: LoomClockSubscriber, _ tick: @escaping (Double) -> Void) {
-            self.state = state
-            self.tick = tick
-        }
-    }
-
-    private var subscribers: [Subscriber] = []
-    private var nextId = 0
+    private var state = LoomClockSubscription()
+    private var ticks: [(Double) -> Void] = []
 
     public init() {}
 
-    public var count: Int { subscribers.count }
-    public var isEmpty: Bool { subscribers.isEmpty }
+    deinit { if state.handle != 0 { loom_bridge_free(state.handle) } }
 
-    package var intervals: [Double] { subscribers.map { $0.state.interval } }
-    public var wantsFast: Bool { subscribers.contains { $0.state.fast } }
+    public var count: Int { state.count }
+    public var isEmpty: Bool { count == 0 }
+    public var wantsFast: Bool { state.fast }
+    package var shortestInterval: Double { state.interval }
 
     public func nextTick(after now: Double) -> Double? {
-        subscribers.lazy.map { loom_clock_next($0.state, now) }.min()
+        guard !isEmpty else { return nil }
+        let next = loom_clock_time(state.handle, now, false, false, false)
+        return next.valid ? next.time : nil
     }
 
     public func add(maxFps: Double, fast: Bool = false, initialTimestamp: Double? = nil, untrusted: Bool = false, tick: @escaping (Double) -> Void) -> Int {
-        let id = nextId
-        nextId += 1
-        let state = loom_clock_subscriber(id, maxFps, fast, initialTimestamp != nil, initialTimestamp ?? 0, untrusted)
-        subscribers.append(Subscriber(state, tick))
-        return id
+        state = loom_clock_subscription(state.handle, true, 0, maxFps, fast, initialTimestamp != nil, initialTimestamp ?? 0, untrusted)
+        ticks.append(tick)
+        return state.id
     }
 
     public func remove(_ id: Int) {
-        if let index = subscribers.firstIndex(where: { $0.state.id == id }) { subscribers.remove(at: index) }
+        guard !isEmpty else { return }
+        state = loom_clock_subscription(state.handle, false, id, 0, false, false, 0, false)
+        if state.changed { ticks.remove(at: state.index) }
     }
 
     public func resetLastTimestamps(to timestamp: Double?) {
-        for subscriber in subscribers {
-            subscriber.state = loom_clock_reset(subscriber.state, timestamp != nil, timestamp ?? 0)
-        }
+        if !isEmpty { _ = loom_clock_time(state.handle, timestamp ?? 0, true, timestamp != nil, false) }
     }
 
     public func pause(for seconds: Double) {
-        for subscriber in subscribers { subscriber.state = loom_clock_pause(subscriber.state, seconds) }
+        if !isEmpty { _ = loom_clock_time(state.handle, seconds, false, false, true) }
     }
 
     public func deliver(at now: Double, ordered: Bool, bracket: ((Bool, () -> Void) -> Void)? = nil, onSubscriberTick: ((Int, Bool, () -> Void) -> Void)? = nil, afterTicks: (() -> Void)? = nil) {
-        let snapshot = subscribers
+        let snapshot = ticks
         let body = {
-            for subscriber in snapshot {
-                let step = loom_clock_notify(&subscriber.state, now)
-                guard step.due else { continue }
-                if let onSubscriberTick {
-                    onSubscriberTick(subscriber.state.id, subscriber.state.fast) { subscriber.tick(step.dt) }
-                } else {
-                    subscriber.tick(step.dt)
-                }
+            var start = 0
+            while start < snapshot.count {
+                let step = loom_clock_due(self.state.handle, now, start, bracket != nil)
+                guard step.due else { break }
+                let tick = snapshot[step.index]
+                if let onSubscriberTick { onSubscriberTick(step.id, step.fast) { tick(step.dt) } }
+                else { tick(step.dt) }
+                start = step.index + 1
             }
             afterTicks?()
         }
-        if let bracket {
-            bracket(snapshot.count > 1, body)
-        } else {
-            body()
-        }
+        guard let bracket else { return body() }
+        if !snapshot.isEmpty { loom_clock_bracket(state.handle, true) }
+        bracket(snapshot.count > 1, body)
+        if !snapshot.isEmpty { loom_clock_bracket(state.handle, false) }
     }
 }

@@ -54,16 +54,16 @@ fn main() -> ExitCode {
         use loom_compiler::command::{HELP, USAGE};
         use loom_tools::{Value, protocol};
 
-        if !cfg!(target_os = "macos") {
-            print!("{USAGE}");
+        let text = if !cfg!(target_os = "macos") {
+            USAGE.to_owned()
         } else if args.iter().any(|arg| arg == "--json") {
             let usage = Value::string(HELP.trim_end_matches('\n'));
             let result = protocol::object([("ok", Value::Bool(true)), ("usage", usage)]);
-            println!("{}", protocol::encode(&result));
+            format!("{}\n", protocol::encode(&result))
         } else {
-            print!("{HELP}");
-        }
-        ExitCode::SUCCESS
+            HELP.to_owned()
+        };
+        loom_compiler::command::finish(&text, ExitCode::SUCCESS)
     } else if loom_tools::fuzz::handles(&args) {
         loom_tools::fuzz::run(&args)
     } else if uses_runtime(&args) {

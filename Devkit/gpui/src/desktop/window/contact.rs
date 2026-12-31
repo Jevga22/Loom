@@ -726,7 +726,14 @@ fn a_page_with_an_empty_slot_keeps_its_child_bindings_through_refills() {
 
 #[cfg(all(test, feature = "capture", feature = "desktop"))]
 #[derive(Clone, Copy, PartialEq)]
-enum RowBinding { Plain, Reserved, Photo, Resized, Hosted, Icon, Vector, Button, Ring, Frames(bool), Redraw { night: bool, refresh: bool } }
+enum RowBinding { Plain, Linked, Reserved, Photo, Resized, Hosted, Icon, Vector, Button, Ring, Frames(bool), Redraw { night: bool, refresh: bool } }
+
+#[cfg(all(test, feature = "capture", feature = "desktop"))]
+#[test]
+fn a_scroll_refill_leaves_a_future_display_link_asleep_until_due() {
+    let linked = scroll_rows(Source::Wheel, false, false, false, false, RowBinding::Linked);
+    assert!(linked == check_rows(Source::Wheel, false, false));
+}
 
 #[cfg(all(test, feature = "capture", feature = "desktop"))]
 #[test]
@@ -966,6 +973,10 @@ fn scroll_rows(source: Source, echo: bool, picture: bool, full: bool, busy: bool
     cx.update_window(handle, |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
+        if binding == RowBinding::Linked {
+            super::loom_host_link(1.);
+            super::settle(window, cx);
+        }
     }).unwrap();
     if photo { assert!(LOOKUPS.take() > 0); }
     if matches!(binding, RowBinding::Frames(_)) {
@@ -1051,6 +1062,20 @@ fn scroll_rows(source: Source, echo: bool, picture: bool, full: bool, busy: bool
             assert_eq!(total(Work::Placed), total(Work::Refill));
             assert_eq!(total(Work::Gathered), if busy { 100 } else { 0 });
             assert_eq!(total(Work::Refill), 4);
+            if binding == RowBinding::Linked {
+                assert_eq!(super::LINKED.get(), Some(2. - super::EARLY));
+                assert!(super::LINK_TASK.with_borrow(Option::is_some));
+                assert_eq!(total(Work::Wake), 0);
+                assert_eq!(total(Work::Pace), 0);
+                continue;
+            }
+            frame_log::rested();
+            frame_log::system::open(false);
+        }
+        if binding == RowBinding::Linked && n == 200 {
+            assert_eq!(frame_log::total(frame_log::Work::Frame), 1);
+            assert_eq!(super::LINKED.get(), None);
+            assert!(super::LINK_TASK.with_borrow(Option::is_none));
             frame_log::rested();
             frame_log::system::open(false);
         }

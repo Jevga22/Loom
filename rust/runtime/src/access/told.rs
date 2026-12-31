@@ -47,6 +47,47 @@ pub enum ToldRole {
     ScrollBar,
 }
 
+impl ToldRole {
+    pub fn coded(code: u32) -> Option<Self> {
+        use ToldRole::*;
+        [Group, Button, CheckBox, RadioButton, Text, Link, Image, Slider, Progress, Meter, Field, Area, Search, Secret, RadioGroup, Row, MenuItem, TabGroup, Toggle, ScrollBar]
+            .into_iter().find(|role| *role as u32 == code)
+    }
+
+    pub(super) fn plain(role: Role) -> Option<Self> {
+        Some(match role {
+            Role::Button => ToldRole::Button,
+            Role::CheckBox => ToldRole::CheckBox,
+            Role::RadioButton => ToldRole::RadioButton,
+            Role::Toggle => ToldRole::Toggle,
+            Role::StaticText => ToldRole::Text,
+            Role::Link => ToldRole::Link,
+            Role::Image => ToldRole::Image,
+            Role::Slider => ToldRole::Slider,
+            Role::LevelIndicator => ToldRole::Meter,
+            Role::ProgressIndicator => ToldRole::Progress,
+            Role::Group | Role::ScrollArea => ToldRole::Group,
+            Role::Row => ToldRole::Row,
+            Role::MenuItem => ToldRole::MenuItem,
+            Role::TabGroup => ToldRole::TabGroup,
+            Role::RadioGroup => ToldRole::RadioGroup,
+            Role::ScrollBar => ToldRole::ScrollBar,
+            Role::TextField => ToldRole::Field,
+            Role::CodeField | Role::TimePicker | Role::Tokens => return None,
+        })
+    }
+}
+
+pub(super) fn join_value(label: &mut String, value: &mut String) {
+    if value.is_empty() { return }
+    let value = std::mem::take(value);
+    if label.is_empty() {
+        *label = value;
+    } else if *label != value {
+        *label = format!("{label}, {value}");
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Told {
     pub instance: u32,
@@ -194,30 +235,13 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
                 _ => {}
             }
         }
-        Ok(Some(match node.role {
-            Role::Button => ToldRole::Button,
-            Role::CheckBox => ToldRole::CheckBox,
-            Role::RadioButton => ToldRole::RadioButton,
-            Role::Toggle => ToldRole::Toggle,
-            Role::StaticText => ToldRole::Text,
-            Role::Link => ToldRole::Link,
-            Role::Image => ToldRole::Image,
-            Role::Slider => ToldRole::Slider,
-            Role::LevelIndicator => ToldRole::Meter,
-            Role::ProgressIndicator => ToldRole::Progress,
-            Role::Group | Role::ScrollArea => ToldRole::Group,
-            Role::Row => ToldRole::Row,
-            Role::MenuItem => ToldRole::MenuItem,
-            Role::TabGroup => ToldRole::TabGroup,
-            Role::RadioGroup => ToldRole::RadioGroup,
-            Role::ScrollBar => ToldRole::ScrollBar,
-            Role::TextField if kind == Kind::KeyEntry => ToldRole::Field,
-            Role::TextField if super::is_secret(self.session, node.instance)? => ToldRole::Secret,
-            Role::TextField if kind == Kind::SearchField => ToldRole::Search,
-            Role::TextField if kind == Kind::TextField && self.number(node.instance, crate::controls::field_label::LINE_LIMIT)?.is_some_and(|n| n > 1.) => ToldRole::Area,
-            Role::TextField => ToldRole::Field,
-            Role::CodeField | Role::TimePicker | Role::Tokens => return Ok(None),
-        }))
+        Ok(match node.role {
+            Role::TextField if kind == Kind::KeyEntry => Some(ToldRole::Field),
+            Role::TextField if super::is_secret(self.session, node.instance)? => Some(ToldRole::Secret),
+            Role::TextField if kind == Kind::SearchField => Some(ToldRole::Search),
+            Role::TextField if kind == Kind::TextField && self.number(node.instance, crate::controls::field_label::LINE_LIMIT)?.is_some_and(|n| n > 1.) => Some(ToldRole::Area),
+            role => ToldRole::plain(role),
+        })
     }
 
     fn has_checkmark(&self, instance: u32) -> Result<bool> {
@@ -396,14 +420,7 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
             row.range = self.range(node, kind)?;
             row.actions = identified_actions(self.session, self.layout, instance)?.into_iter().map(|(action, id)| (action.name, id)).collect();
         }
-        if role == ToldRole::Text && !row.value.is_empty() {
-            let value = std::mem::take(&mut row.value);
-            if row.label.is_empty() {
-                row.label = value;
-            } else if row.label != value {
-                row.label = format!("{}, {value}", row.label);
-            }
-        }
+        if role == ToldRole::Text { join_value(&mut row.label, &mut row.value); }
         if waits(self.session, instance)? {
             self.wait(&mut row, kind);
         }

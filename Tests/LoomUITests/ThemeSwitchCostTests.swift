@@ -64,8 +64,6 @@ final class ThemeSwitchCostTests: LoomUITestCase {
     func testAColourOnlySwitchDoesNoLayoutShapingDetachOrRender() throws {
         let view = try makeView(.light)
         let measures = view.layoutMeasures, shapings = view.textShapings, renders = view.renderPasses, detaches = view.layerDetaches
-        let bound = view.themeBindingCount
-        XCTAssertGreaterThan(bound, 0)
         view.theme = .dark
         XCTAssertEqual(view.layoutMeasures, measures, "no layout pass")
         XCTAssertEqual(view.textShapings, shapings, "no text shaping")
@@ -74,32 +72,17 @@ final class ThemeSwitchCostTests: LoomUITestCase {
         XCTAssertEqual(view.themeStats.recolored, 1)
         XCTAssertEqual(view.themeStats.full, 0)
         XCTAssertEqual(view.themeStats.contextRefreshes, 0)
-        XCTAssertEqual(view.themeStats.boundLayers, bound, "exactly the bound layers are touched")
-        XCTAssertEqual(view.themeStats.reshaped, 0)
-    }
-
-    func testOnlyLayersBoundToTokensAreRecorded() throws {
-        let doc = try Document(data: LoomCompiler.compile("VStack { Rect().frame(width: 40, height: 20).background(\"#ff0000\"); HStack { Spacer() }.frame(height: 10) }").encoded())
-        let view = LoomView(document: doc, context: LoomUIContext(theme: .light, localize: { $0 }), frame: NSRect(x: 0, y: 0, width: 100, height: 100))
-        view.backgroundToken = "background"
-        view.updateNow()
-        XCTAssertEqual(view.themeBindingCount, 0, "a literal colour and a plain stack bind nothing")
-        view.theme = .dark
-        XCTAssertEqual(view.themeStats.boundProperties, 0)
-        XCTAssertEqual(view.layer?.sublayers?.first?.backgroundColor, LoomTheme.dark.colors["background"])
     }
 
     func testTheSamePaletteIsANoOp() throws {
         let view = try makeView(.light)
         view.theme = .dark
-        let touched = view.themeStats.boundProperties
         let renders = view.renderPasses
         var copy = LoomTheme.dark
         copy.images = { _ in nil }
         view.theme = copy
         view.theme = .dark
         XCTAssertEqual(view.themeStats.skipped, 2)
-        XCTAssertEqual(view.themeStats.boundProperties, touched)
         XCTAssertEqual(view.renderPasses, renders)
     }
 
@@ -171,93 +154,6 @@ final class ThemeSwitchCostTests: LoomUITestCase {
         XCTAssertEqual(made.count, 1, "the native view is kept")
         XCTAssertEqual(made.first?.themes.last, true)
         XCTAssertEqual(view.themeStats.recolored, 1)
-    }
-
-    func testBindingsFollowLayerReuse() throws {
-        let view = try makeView(.light, height: 260)
-        guard let scroll = view.firstScroll() else { return XCTFail("no scroll") }
-        for _ in 0..<20 { view.scroll(scroll, by: 40) }
-        view.updateNow()
-        let live = view.themeBindingCount
-        view.theme = .dark
-        XCTAssertEqual(view.themeStats.boundLayers, live, "layers recycled while scrolling are no longer bound")
-    }
-
-    func testRowsRemovedWithAnimationAreNoLongerBound() throws {
-        let doc = try Document(data: LoomCompiler.compile("""
-        state count = 8
-        VStack(spacing: 0) { for i in range(count) key i { HStack { Text("Row \\(i)").color(.accent); Spacer() }.background(.card).border(.separator, 1).frame(height: 30) } }
-        """).encoded())
-        let view = LoomView(document: doc, context: LoomUIContext(theme: .light, localize: { $0 }), frame: NSRect(x: 0, y: 0, width: 300, height: 300))
-        keepWindow(view)
-        view.structuralAnimation = 0.25
-        view.updateNow()
-        let before = view.themeBindingCount
-        view.runtime.set("count", .int(2))
-        view.updateNow()
-        XCTAssertLessThan(view.themeBindingCount, before, "retired rows drop their bindings")
-        let live = view.themeBindingCount
-        view.theme = .dark
-        XCTAssertEqual(view.themeStats.boundLayers, live)
-        for _ in 0..<3 { RunLoop.main.run(until: Date().addingTimeInterval(0.15)) }
-    }
-
-    func testScrollingKeepsRegistrationsWithThePooledLayers() throws {
-        let view = try makeView(.light, height: 220, source: """
-        ScrollView {
-            List {
-                for i in range(400) {
-                    HStack {
-                        Text("Row \\(i)").color(.text)
-                        Circle().frame(width: 24, height: 24).fill(.accent)
-                        Spacer()
-                    }.frame(height: 40).background(.card)
-                }
-            }
-        }
-        """)
-        let scroll = try XCTUnwrap(view.firstScroll())
-        for _ in 0..<80 { view.scroll(scroll, by: 60) }
-        view.updateNow()
-        let slots = view.renderer.themeBindings
-        let live = view.themeBindingCount
-        XCTAssertGreaterThan(live, 0)
-        XCTAssertLessThan(slots.count, live * 3)
-        for _ in 0..<80 { view.scroll(scroll, by: 60) }
-        view.updateNow()
-        XCTAssertGreaterThanOrEqual(view.renderer.themeBindings.count, slots.count)
-        for (slot, layer) in view.renderer.themeBindings.enumerated() {
-            if let layer { XCTAssertEqual(layer.themeSlot, Int32(slot)) }
-            if slot < slots.count { XCTAssertTrue(layer === slots[slot]) }
-        }
-        let kept = view.themeBindingCount
-        view.theme = .dark
-        XCTAssertEqual(view.themeStats.boundLayers, kept)
-    }
-
-    func testLiteralPaintClearsThemeBitsOnAnExistingLayer() throws {
-        let view = try makeView(.light, source: """
-        state color = "accent"
-        VStack {
-            Rect().frame(width: 20, height: 20).background(color).id("first")
-            Rect().frame(width: 20, height: 20).background(.surface).id("second")
-        }
-        """)
-        XCTAssertEqual(view.themeBindingCount, 2)
-        let layer = try XCTUnwrap(view.renderer.themeBindings.compactMap { $0 }.first { $0.owner?.style.id == "first" })
-        let slot = layer.themeSlot
-        view.runtime.set("color", .string("#ff0000"))
-        view.updateNow()
-        XCTAssertEqual(view.themeBindingCount, 1)
-        XCTAssertTrue(layer.themeBits.isEmpty)
-        view.theme = .dark
-        XCTAssertEqual(view.themeStats.boundLayers, 1)
-        XCTAssertEqual(layer.backgroundColor, LoomTheme.rgb(0xff0000))
-        view.runtime.set("color", .string("accent"))
-        view.updateNow()
-        XCTAssertEqual(view.themeBindingCount, 2)
-        XCTAssertEqual(layer.themeSlot, slot)
-        XCTAssertEqual(layer.backgroundColor, LoomTheme.dark.colors["accent"])
     }
 
     func testHiddenThemeBurstSettlesBeforeReveal() throws {

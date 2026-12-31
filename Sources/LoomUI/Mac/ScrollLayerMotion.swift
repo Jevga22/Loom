@@ -25,9 +25,9 @@ extension LoomRowPins {
         let end = animation.beginTime + animation.duration
         return LoomRowMotion.verticalFlight(on: content, key: key) { from, begin, progress in
             let span = end - begin
-            let steps = loom_pin_steps(span)
-            let times = (0...steps).map { loom_pin_time(begin, span, $0, steps) }
-            let offsets = times.map { CGFloat(loom_pin_offset(from, progress($0 - begin))) }
+            let steps = span.isFinite && span > 0 ? Int(min(max(ceil(span * 120), 1), 12_000)) : 1
+            let times = (0...steps).map { begin + span * Double($0) / Double(steps) }
+            let offsets = times.map { CGFloat(-from * (1 - progress($0 - begin))) }
             return LoomGlidePath(times: times, offsets: offsets, content: content)
         }
     }

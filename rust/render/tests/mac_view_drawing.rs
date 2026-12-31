@@ -515,6 +515,29 @@ fn a_height_state_follows_the_view_in_whole_points() {
     assert_eq!(resized("meta heightState = \"seenHeight\"", Size { width: 300., height: 520.75 }).1, 520.);
 }
 
+#[test]
+fn a_size_state_keeps_what_a_handler_wrote_until_the_window_changes() {
+    let mut screen = open(r#"meta widthState = "wide"
+meta heightState = "tall"
+state wide = 300
+state tall = 500
+on mark() { wide = 91 }
+VStack(spacing: 0, alignment: .leading) {
+    Rect().fill(.accent).frame(width: wide, height: 10)
+    Rect().fill(.accent).frame(width: 10, height: tall)
+}.frame(width: 1000, height: 1000)"#, 400., 700.);
+    let mut sizes = |time, width, height, handler| {
+        screen.surface.viewport = Size { width, height };
+        let shot = screen.at(time, handler);
+        [shot.fills()[0].frame.width, shot.fills()[1].frame.height]
+    };
+    assert_eq!(sizes(1., 400., 700., ""), [400., 700.]);
+    assert_eq!(sizes(2., 160.5, 360.5, ""), [160., 360.]);
+    assert_eq!(sizes(3., 160.5, 360.5, "mark"), [91., 360.]);
+    assert_eq!(sizes(4., 160.5, 360.5, ""), [91., 360.]);
+    assert_eq!(sizes(5., 400., 700., ""), [400., 700.]);
+}
+
 // testResizeWithoutMetaLeavesStateAloneAndOnlyLaysOutOnce
 #[test]
 fn a_resize_without_the_meta_leaves_the_states_alone() {

@@ -1140,3 +1140,74 @@ fn stepping_backward_across_wrap_passes_the_nearest_pending_row_before_wrapping(
     let mut reply = inner.ask("findStep", &[Int(id), Int(found[1]), Int(found[0]), Bool(false)]).unwrap();
     assert_eq!((!reply.is_at_end()).then(|| reply.count()), Some(60));
 }
+
+#[test]
+fn a_place_in_a_shortened_list_is_found_again_at_the_same_position() {
+    let page = TestPage::new(r#"
+        state items = range(0, 100)
+        state value = "old"
+        ScrollView { List(spacing: 0) {
+            for i in items key i {
+                VStack(alignment: .leading) { Text("row \(i) Needle \(value)").id("row_\(i)") }.frame(height: 32)
+            }
+        } }.id("scroll")
+    "#);
+    page.live(|live| {
+        let surface = bridge::Surface { viewport: Size { width: 360., height: 100. }, ..live.surface };
+        bridge::perform(live, surface, &[], &[], Output::Advance).unwrap();
+    });
+    let finished = || {
+        let mut reply = page.ask("findOpen", &[Int(page.list()), word("needle"), Null, Bool(true), Null, List(Vec::new())]).unwrap();
+        let (id, total) = (reply.count() as i64, reply.count());
+        let told = loop {
+            let (told, _) = page.rows(id, 8).unwrap();
+            if told.status != 0 { break told; }
+        };
+        assert_eq!((told.status, told.processed, told.found), (1, total, total));
+        let mut order = page.ask("findOrder", &[Int(id)]).unwrap();
+        let matches: Vec<_> = (0..order.count()).map(|_| order.count() as i64).collect();
+        assert!(order.is_at_end());
+        assert_eq!(matches.len(), total);
+        (id, matches)
+    };
+    let (first, matches) = finished();
+    assert_eq!(matches.len(), 100);
+    let location = V::Raw(page.ask("findPlace", &[Int(first), Int(matches[41])]).unwrap().0);
+    page.set(0, List((0..90).map(Int).collect()));
+    assert!(page.rows(first, 0).is_none());
+    assert!(page.ask("findEnd", &[Int(first)]).is_some());
+    let (next, matches) = finished();
+    assert_eq!(matches.len(), 90);
+    let mut found = page.ask("findPlace", &[Int(next), location]).unwrap();
+    assert_eq!(found.count() as i64, matches[41]);
+    assert!(found.is_at_end());
+}
+
+#[test]
+fn two_lists_in_one_scroll_keep_their_search_rows_apart() {
+    let page = TestPage::new(r#"ScrollView { VStack {
+        List { for i in range(0, 3) key i { Text("one") } }
+        List { for i in range(0, 3) key i { Text("two") } }
+    } }"#);
+    page.live(|live| {
+        let surface = bridge::Surface { viewport: Size { width: 360., height: 100. }, ..live.surface };
+        bridge::perform(live, surface, &[], &[], Output::Advance).unwrap();
+    });
+    let lists: Vec<i64> = with_page_snapshot(page.0, |snapshot| {
+        snapshot.session.instances().iter().filter(|i| snapshot.session.lazy_rows(i.identity).is_some()).map(|i| i.node.0.into()).collect()
+    }).unwrap();
+    assert_eq!(lists.len(), 2);
+    let basis = List(vec![Int(1), Int(0), Int(0), Double(1.), word(""), word("")]);
+    for (node, found) in lists.into_iter().zip([3, 0]) {
+        let mut reply = page.ask("findOpen", &[Int(node), word("one"), basis.clone(), Bool(true), Null, List(Vec::new())]).unwrap();
+        let id = reply.count() as i64;
+        assert_eq!(reply.count(), 3);
+        assert!(reply.is_at_end());
+        assert_eq!(page.rows(id, 8).unwrap().0, Told { status: 1, processed: 3, found });
+        let mut order = page.ask("findOrder", &[Int(id)]).unwrap();
+        assert_eq!(order.count(), found);
+        for _ in 0..found { order.count(); }
+        assert!(order.is_at_end());
+        assert!(page.ask("findEnd", &[Int(id)]).is_some());
+    }
+}

@@ -23,7 +23,6 @@ public struct LoomSkinComposition: Decodable, Equatable {
     public var failures: [String: String]
     public var implementations: [String: String]
     public var probes = 0
-    public var preludeParses = 0
     public var bytes = 0
     public var steps = 0
     public var refusal: String?

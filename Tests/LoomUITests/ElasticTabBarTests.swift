@@ -17,15 +17,6 @@ final class ElasticTabBarTests: LoomUITestCase {
         super.tearDown()
     }
 
-    private static let bands = """
-        VStack(spacing: 0) {
-            for i in range(15) key i {
-                Rect().fill(i % 3 == 0 ? "#C02040" : (i % 3 == 1 ? "#20A060" : "#3050D0")).frame(width: 400, height: 20)
-            }
-        }
-    """
-
-
     private func view(_ body: String, state: String = "", height: CGFloat = 300) throws -> LoomView {
         let source = state + "\nZStack(alignment: .topLeading) {\n" + body + "\n}.frame(width: 400, height: \(Int(height)))"
         return LoomView(document: try Document(data: LoomCompiler.compile(source).encoded()), theme: LoomTheme.light,

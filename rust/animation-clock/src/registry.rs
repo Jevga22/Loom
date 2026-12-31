@@ -12,10 +12,14 @@ pub struct Subscriber {
 
 impl Subscriber {
     pub fn new(id: usize, max_fps: f64, fast: bool, initial_timestamp: Option<f64>) -> Self {
-        let interval = if max_fps > 0.0 { 1.0 / max_fps } else { 0.0 };
+        let interval = Self::interval(max_fps);
         let mut subscriber = Self { id, interval, fast, ..Self::default() };
         subscriber.set_last(initial_timestamp);
         subscriber
+    }
+
+    pub fn interval(max_fps: f64) -> f64 {
+        if max_fps > 0.0 { 1.0 / max_fps } else { 0.0 }
     }
 
     fn wait(&self, now: f64) -> f64 {
@@ -58,6 +62,8 @@ pub struct FrameClockRegistry {
     subscribers: Vec<Subscriber>,
     next_id: usize,
     deliveries: usize,
+    removed: bool,
+    snapshots: Vec<Delivery>,
 }
 
 impl FrameClockRegistry {
@@ -74,7 +80,7 @@ impl FrameClockRegistry {
     }
 
     pub fn count(&self) -> usize {
-        self.live().count()
+        if self.removed { self.live().count() } else { self.subscribers.len() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -85,7 +91,16 @@ impl FrameClockRegistry {
         Self::rate_limit(self.live().map(|subscriber| subscriber.interval))
     }
 
+    pub fn shortest_interval(&self) -> f64 {
+        Self::shortest(self.live().map(|subscriber| subscriber.interval))
+    }
+
     pub fn rate_limit(intervals: impl Iterator<Item = f64>) -> f32 {
+        let interval = Self::shortest(intervals);
+        if interval == 0.0 { 0.0 } else { (1.0 / interval) as f32 }
+    }
+
+    fn shortest(intervals: impl Iterator<Item = f64>) -> f64 {
         let mut shortest = None;
         for interval in intervals {
             if interval == 0.0 {
@@ -95,7 +110,7 @@ impl FrameClockRegistry {
                 shortest = Some(interval);
             }
         }
-        (1.0 / shortest.unwrap_or(1.0 / 60.0)) as f32
+        shortest.unwrap_or(1.0 / 60.0)
     }
 
     pub fn wants_fast(&self) -> bool {
@@ -129,12 +144,24 @@ impl FrameClockRegistry {
     }
 
     pub fn remove(&mut self, id: usize) {
-        let Ok(at) = self.subscribers.binary_search_by_key(&id, |subscriber| subscriber.id) else { return };
+        self.remove_index(id);
+    }
+
+    pub fn remove_index(&mut self, id: usize) -> Option<usize> {
+        let at = self.subscribers.binary_search_by_key(&id, |subscriber| subscriber.id).ok()?;
+        if self.subscribers[at].removed { return None }
+        let index = if self.removed {
+            self.subscribers[..at].iter().filter(|s| !s.removed).count()
+        } else {
+            at
+        };
         if self.deliveries > 0 {
             self.subscribers[at].removed = true;
+            self.removed = true;
         } else {
             self.subscribers.remove(at);
         }
+        Some(index)
     }
 
     pub fn reset_last_timestamps(&mut self, timestamp: Option<f64>) {
@@ -156,6 +183,47 @@ impl FrameClockRegistry {
         ids
     }
 
+    pub fn open_snapshot(&mut self) {
+        // Appends preserve indices until the outermost delivery ends. Only a
+        // nested delivery after a removal needs to skip holes in the array.
+        let snapshot = if self.removed {
+            let ids = self.begin_delivery();
+            Delivery { count: ids.len(), ids: Some(ids) }
+        } else {
+            self.deliveries += 1;
+            Delivery { count: self.subscribers.len(), ids: None }
+        };
+        self.snapshots.push(snapshot);
+    }
+
+    pub fn close_snapshot(&mut self) {
+        if self.snapshots.pop().is_some() {
+            self.end_delivery();
+        }
+    }
+
+    pub fn next_due(&mut self, start: usize, now: f64, bracketed: bool) -> Option<(usize, usize, Due)> {
+        if !bracketed && start == 0 {
+            if let [only] = self.subscribers.as_mut_slice() {
+                return only.notify(now).map(|due| (0, only.id, due));
+            }
+            self.open_snapshot();
+        }
+        let count = self.snapshots.last()?.count;
+        let next = (start..count).find_map(|index| {
+            if let Some(ids) = &self.snapshots.last()?.ids {
+                let id = ids[index];
+                return self.notify(id, now).map(|due| (index, id, due));
+            }
+            let subscriber = self.subscribers.get_mut(index)?;
+            subscriber.notify(now).map(|due| (index, subscriber.id, due))
+        });
+        if !bracketed && next.is_none_or(|(index, _, _)| index + 1 == count) {
+            self.close_snapshot();
+        }
+        next
+    }
+
     pub fn notify(&mut self, id: usize, now: f64) -> Option<Due> {
         let offset = id.checked_sub(self.subscribers.first()?.id)?;
         let at = if self.subscribers.get(offset).is_some_and(|subscriber| subscriber.id == id) {
@@ -168,8 +236,15 @@ impl FrameClockRegistry {
 
     pub fn end_delivery(&mut self) {
         self.deliveries -= 1;
-        if self.deliveries == 0 {
+        if self.deliveries == 0 && self.removed {
+            self.removed = false;
             self.subscribers.retain(|subscriber| !subscriber.removed);
         }
     }
+}
+
+#[derive(Clone, Debug)]
+struct Delivery {
+    count: usize,
+    ids: Option<Vec<usize>>,
 }

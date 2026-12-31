@@ -507,9 +507,10 @@ impl HostedView {
 type Reads = std::collections::HashMap<(ActionId, usize), bool>;
 
 impl Changes {
-    pub(super) fn write(&mut self, page: &mut Page<'_>, now: f64, kinds: &[Input<'_>], since: u64, controls: bool, presented: &[Input<'_>], shields: bool, mode: &str, mut hosted_views: Option<(&mut HostedViews, u64)>, w: &mut Writer) -> Option<()> {
+    pub(super) fn write(&mut self, page: &mut Page<'_>, now: f64, kinds: &[Input<'_>], since: u64, controls: bool, presented: &[Input<'_>], shields: bool, still: &[Input<'_>], mode: &str, mut hosted_views: Option<(&mut HostedViews, u64)>, w: &mut Writer) -> Option<()> {
         let moves = mode == "mediaUpdates";
         let apart = mode == "movingMedia";
+        let still: std::collections::HashSet<_> = still.iter().filter_map(|id| if let Input::Int(id) = id { Some(*id as u64) } else { None }).collect();
         let order = if apart { moving(&page.snapshot().ok()?, now)? } else { ordered(page, kinds, controls, shields)?.into_iter().map(|at| (at, Key::default())).collect() };
         let snapshot = page.snapshot().ok()?;
         let instances = snapshot.session.instances();
@@ -534,7 +535,7 @@ impl Changes {
             if apart && !reset && self.keys.get(&id) == Some(&key) { continue }
             scratch.0.clear();
             scratch.count(rank)?;
-            let frame = record(page, now, at, controls, apart, hosted_views.as_mut().map(|(all, source)| (&mut **all, *source, !self.records.contains_key(&id))), presented, &mut self.reads, &mut scratch)?;
+            let frame = record(page, now, at, controls, apart, still.contains(&id), hosted_views.as_mut().map(|(all, source)| (&mut **all, *source, !self.records.contains_key(&id))), presented, &mut self.reads, &mut scratch)?;
             if apart { keys.push((id, key)); }
             total = total.checked_add(scratch.0.len())?;
             if total > 32 << 20 { return None }
@@ -587,7 +588,7 @@ pub(super) fn write(page: &mut Page<'_>, now: f64, kinds: &[Input<'_>], w: &mut 
     let order = ordered(page, kinds, false, false)?;
     w.count(order.len())?;
     let mut reads = Reads::new();
-    for at in order { record(page, now, at, false, false, None, &[], &mut reads, w)?; }
+    for at in order { record(page, now, at, false, false, false, None, &[], &mut reads, w)?; }
     Some(())
 }
 
@@ -850,7 +851,7 @@ fn rounded(values: &Values<'_>, (corners, radius): (Value, f64), frame: &Frame) 
     (loom_render::border::fitted_corners(*frame, radii, 0., false), is_continuous)
 }
 
-fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, apart: bool, mut hosted_views: Option<(&mut HostedViews, u64, bool)>, presented: &[Input<'_>], reads: &mut Reads, w: &mut Writer) -> Option<Option<std::ops::Range<usize>>> {
+fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, apart: bool, still: bool, mut hosted_views: Option<(&mut HostedViews, u64, bool)>, presented: &[Input<'_>], reads: &mut Reads, w: &mut Writer) -> Option<Option<std::ops::Range<usize>>> {
     let at = at as usize;
     let item = page.snapshot().ok()?.session.instances().get(at)?;
     let id = item.identity.0;
@@ -887,8 +888,10 @@ fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, apart: bool, m
         None => None,
     };
     let is_flat = found.path_scale.is_none() && cube.is_none();
-    let has_projection = !found.matrices.is_empty() || found.tilts || found.turns || ordinary
+    let projects = !found.matrices.is_empty() || found.tilts || found.turns || ordinary
         || found.moves && is_flat && found.media_scale.is_some_and(|scale| scale < 1e-6);
+    let has_projection = projects && (!still || found.turns || found.window || !found.matrices.is_empty());
+    let moves = found.moves && !still;
     found.unsupported |= found.turns && !is_flat;
     let local = found.host.as_ref().filter(|_| !has_projection && cube.is_none() && found.path_scale.is_none()).map(|host| host.owner);
     let inspect = |page: &mut Page<'_>, index| {
@@ -916,7 +919,7 @@ fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, apart: bool, m
     let path_scale = found.path_scale.filter(|_| !has_projection).unwrap_or(1.);
     let keeps_bounds = media
         && !found.unsupported
-        && (controls || !found.moves)
+        && (controls || !moves)
         && !has_projection
         && cube.is_none()
         && path_scale >= 0.;
@@ -925,7 +928,7 @@ fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, apart: bool, m
     } else {
         path_scale
     };
-    found.unsupported |= found.media_scale.is_some() && !has_projection && !if found.moves { is_flat } else { keeps_bounds };
+    found.unsupported |= !still && found.media_scale.is_some() && !has_projection && !if moves { is_flat } else { keeps_bounds };
     frame.x += found.shift[0] + pad.leading * scale;
     frame.y += found.shift[1] + pad.top * scale;
     frame.width = (frame.width - pad.horizontal() * scale).max(0.);
@@ -952,7 +955,7 @@ fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, apart: bool, m
     }
     let center = [frame.x + frame.width * 0.5, frame.y + frame.height * 0.5];
     let (mut transform, mut matrix) = (None, None);
-    if found.moves && !found.unsupported && !has_projection {
+    if moves && !found.unsupported && !has_projection {
         let t = motion(page, &found)?;
         let pose = drawable(Matrix::affine(Flat([t.a, t.b, t.c, t.d, t.tx, t.ty])), center);
         if pose.0[1] != 0. || pose.0[4] != 0. { matrix = Some(pose); }
@@ -960,7 +963,7 @@ fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, apart: bool, m
     }
     let mut window = None;
     let mut tracks = Vec::new();
-    if has_projection && !found.unsupported {
+    if projects && !found.unsupported {
         let mut total = Matrix::IDENTITY;
         let mut chain = Vec::with_capacity(found.ancestors.len());
         for (&index, &level) in found.ancestors.iter().zip(&found.levels) {
@@ -994,7 +997,8 @@ fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, apart: bool, m
         if tracks.iter().any(|track| track.kind == 7) && let Some((rect, bounds, own)) = &mut window {
             (*rect, *bounds, *own) = (frame, frame, Matrix::IDENTITY);
         }
-        if !found.unsupported && total != Matrix::IDENTITY {
+        if still { tracks.retain(|track| track.kind == 9); }
+        if !still && !found.unsupported && total != Matrix::IDENTITY {
             matrix = Some(drawable(total, center));
         }
     }
@@ -2380,11 +2384,11 @@ fn a_failed_answer_leaves_no_hosted_view_behind() {
     let live = guard.as_mut().unwrap();
     let mut changes = Changes::default();
     let kinds = [Input::Int(Kind::Media as i64)];
-    let mut ask = |w: &mut Writer| changes.write(&mut live.page, 0.5, &kinds, 0, false, &[], false, "movingMedia", None, w);
+    let mut ask = |w: &mut Writer| changes.write(&mut live.page, 0.5, &kinds, 0, false, &[], false, &[], "movingMedia", None, w);
     let mut whole = Writer(Vec::new());
     ask(&mut whole).unwrap();
     let mut changes = Changes::default();
-    let mut ask = |w: &mut Writer| changes.write(&mut live.page, 0.5, &kinds, 0, false, &[], false, "movingMedia", None, w);
+    let mut ask = |w: &mut Writer| changes.write(&mut live.page, 0.5, &kinds, 0, false, &[], false, &[], "movingMedia", None, w);
     assert!(ask(&mut Writer(vec![0; (32 << 20) - whole.0.len() + 1])).is_none());
     let mut again = Writer(Vec::new());
     ask(&mut again).unwrap();
@@ -3270,6 +3274,67 @@ fn a_hosted_view_with_a_fixed_scale_follows_keyframes_like_the_drawn_view_beside
         }
         for page in pages { assert!(crate::free(page)); }
     }
+}
+
+#[test]
+fn a_hosted_view_that_does_not_follow_keeps_its_place_and_size_under_keyframes() {
+    use super::{host, motion_tests::{change, hosted, test_document, test_page}};
+    let identity = "1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0";
+    let matrix = format!("matrix: on ? [[{identity}, 0, 0, 0, 1], [{identity}, 60, 0, 0, 1]] : []");
+    for (own, rest) in [(".offset(x: 5, y: 5)", [45., 45., 20., 20.]), (".scale(2)", [30., 30., 40., 40.])] {
+        for (frames, handed) in [("x: on ? [0, 60] : []", 0), ("x: on ? [0, 60] : [], scale: on ? [1, 3] : []", 0), ("x: on ? [0, 60] : [], opacity: on ? [1, 0.5] : []", 1), (&matrix, 0)] {
+            let source = format!(r#"state on = false
+                ZStack(alignment: .topLeading) {{
+                    ZStack {{ Media("probe").frame(width: 20, height: 20){own} }}.frame(width: 100, height: 100).keyframes({frames}, duration: 2, curve: "linear")
+                }}.fillWidth().fillHeight()"#);
+            for (page, handed) in [(test_page(&source), 0), (hosted(host::tests::hosted_document(&test_document(&source), 1)), handed)] {
+                let mut follows = false;
+                for (time, on) in [(0.5, false), (1., true), (1.7, true), (2.9, true), (3.5, true)] {
+                    change(page, time, on);
+                    let label = format!("{own} {frames} at {time}");
+                    let runs = (1. ..3.).contains(&time);
+                    let slot = still_media(page);
+                    assert_eq!([25, 33, 41, 49].map(|at| f64::from_le_bytes(slot[at..at + 8].try_into().unwrap())), rest, "{label}");
+                    assert_eq!((slot[65], tracks_in(&slot).iter().map(|track| track.0).collect::<Vec<_>>()), (0, vec![9; if runs { handed } else { 0 }]), "{label}");
+                    follows |= runs && queried_media(page, "mediaSlots", false) != slot;
+                }
+                assert!(follows, "{own} {frames}");
+                assert!(crate::free(page));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hosted_view_that_does_not_follow_is_shown_whole_while_its_mask_moves() {
+    use super::{host, motion_tests::{change, hosted, test_document}};
+    let places = |slot: &[u8]| [25, 79].map(|at| std::array::from_fn::<_, 4, _>(|i| f64::from_le_bytes(slot[at + i * 8..][..8].try_into().unwrap())));
+    for own in ["", ".offset(x: 5, y: 5)"] {
+        let source = format!(r#"state on = false
+            ZStack(alignment: .topLeading) {{
+                Media("probe").frame(width: 100, height: 60){own}.keyframes(maskRect: on ? [[0, 0, 100, 20], [0, 0, 100, 40]] : [], duration: 0.4)
+            }}.fillWidth().fillHeight()"#);
+        let page = hosted(host::tests::hosted_document(&test_document(&source), 1));
+        change(page, 0.5, false);
+        change(page, 1., true);
+        if own.is_empty() {
+            let slot = still_media(page);
+            assert!(tracks_in(&slot).is_empty());
+            assert_eq!(places(&slot), [[0., 0., 100., 60.]; 2]);
+        }
+        change(page, 2., true);
+        let slot = still_media(page);
+        assert_eq!(places(&slot), places(&queried_media(page, "mediaSlots", false)), "{own}");
+        assert_eq!(places(&slot)[1][3], 40., "{own}");
+        assert!(crate::free(page));
+    }
+}
+
+#[cfg(test)]
+fn still_media(page: u64) -> Vec<u8> {
+    let view = i64::from_le_bytes(queried_media(page, "mediaSlots", false)[25 - 20..33 - 20].try_into().unwrap());
+    super::queries::query(page, &[Input::Text("mediaSlots"), Input::List(&[Input::Int(Kind::Media as i64)]), Input::Int(0), Input::Bool(false), Input::List(&[]),
+        Input::Bool(false), Input::List(&[Input::Int(view)])]).unwrap()[20..].to_vec()
 }
 
 #[cfg(test)]

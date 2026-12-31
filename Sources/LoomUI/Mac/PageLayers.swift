@@ -11,8 +11,6 @@ class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, L
     private(set) lazy var screenWallpapers = NSHashTable<Element>.weakObjects()
     var materialTint: (value: Value, generation: Int, color: CGColor)?
     private(set) var themeGeneration = 0
-    let boundLayers = LoomThemeBindings<LoomLayer>()
-    var themeBindings: [LoomLayer?] { boundLayers.slots }
     var readsThemeWallpaper = false
     var suppliedWallpaper: (mode: LoomWallpaperMode?, phase: Int)?
     var detaches = 0, renders = 0, placements = 0
@@ -260,21 +258,7 @@ class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, L
     }
 
     var prefersSharedTextRasters = false
-    weak var images: LoomImageSource? {
-        didSet { if images !== oldValue { imageHandoff.removeAll() } }
-    }
-
-    var imageHandoff = LoomImageHandoff<Any>()
-
-    func handedOffImage(for key: LoomSourceImageKey, source: LoomImageSource) -> Any? {
-        guard !imageHandoff.isEmpty, source === images else { return nil }
-        return imageHandoff.contents(for: key, identity: source.contentIdentity(key.name))
-    }
-
-    func handedOffResize(for key: LoomSourceImageKey, source: LoomImageSource) -> (key: LoomSourceImageKey, contents: Any)? {
-        guard !imageHandoff.isEmpty, source === images else { return nil }
-        return imageHandoff.otherSize(of: key, identity: source.contentIdentity(key.name))
-    }
+    weak var images: LoomImageSource?
 
     private lazy var pendingImages = NSHashTable<ImageLayer>.weakObjects()
     private(set) var hasPendingImagePriorities = false

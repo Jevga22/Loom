@@ -1,15 +1,5 @@
 import LoomCore
 
-struct ThemeBits: OptionSet {
-    let rawValue: UInt16
-}
-
-public struct LoomRecolorResult {
-    public var layers = 0
-    public var properties = 0
-    public var reshaped = 0
-}
-
 extension ColorRef {
     var isLiteral: Bool {
         switch self {
@@ -19,11 +9,4 @@ extension ColorRef {
         case .token, .themed, .shade: return false
         }
     }
-}
-
-protocol LoomThemeBoundLayer: AnyObject {
-}
-
-final class LoomThemeBindings<Layer: LoomThemeBoundLayer> {
-    let slots: [Layer?] = []
 }

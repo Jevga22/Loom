@@ -5193,6 +5193,66 @@ fn a_shimmer_moves_without_the_page_and_matches_full_frames() {
     }
 }
 
+const LEAVES_WHILE_IT_PLAYS: [&str; 5] = [
+    r##"state n = 0
+    ZStack { if n == 0 { Spinner().color("#ffffff").frame(width: 40, height: 40).transition("|fade/0.4/linear") } }"##,
+    r##"state n = 0
+    ZStack { if n == 0 { InfiniteProgress(nil, lineWidth: 4).color("#ff4040").frame(width: 40, height: 40).transition("|fade/0.4/linear") } }"##,
+    r##"state n = 0
+    ZStack { if n == 0 { ZStack {
+        Rect().fill("#20a040").frame(width: 90, height: 40)
+        Rect().gradient(type: "shimmer", colors: ["#dddddd", "#ff0000"], band: 40).frame(width: 80, height: 30).cornerRadius(6)
+    }.transition("|fade/0.4/linear") } }"##,
+    r##"state n = 0
+    ZStack { if n == 0 { VStack(spacing: 6) {
+        Rect().fill("#204060").frame(width: 100, height: 40).particles(style: "spoiler", revealed: false)
+        Rect().fill("#ff4040").frame(width: 30, height: 12)
+    }.transition("|fade/0.4/linear") } }"##,
+    r##"state n = 0
+    ZStack { if n == 0 { ZStack(alignment: .topLeading) {
+        Path("M4 4 L22 12").contentMode("original").border("#ff4040", 3).frame(width: 26, height: 20)
+            .keyframes(path: ["M4 4 L22 12", "M4 16 L30 2"], duration: 0.7, repeat: true, curve: "linear")
+        Circle().fill("#ff4040").frame(width: 14, height: 14).margin(top: 22).keyframes(x: [0, 30, 4], opacity: [1, 0.3, 0.8], duration: 1.1, repeat: true)
+    }.frame(width: 60, height: 40).background("#ffffff").transition("|fade/0.4/linear") } }"##,
+];
+
+#[test]
+fn what_the_window_plays_goes_on_while_its_view_leaves() {
+    fn leave(page: u64, scale: f64, time: f64) {
+        let list = |items: &[Vec<u8>]| [vec![6], (items.len() as u32).to_le_bytes().to_vec(), items.concat()].concat();
+        let int = |value: i64| [vec![3], value.to_le_bytes().to_vec()].concat();
+        let number = |value: f64| [vec![4], value.to_le_bytes().to_vec()].concat();
+        let surface = list(&[number(200.), number(100.), number(time), number(scale), number(scale), int(4096), vec![0], int(0)]);
+        let packet = [b"LPI1".to_vec(), list(&[surface, list(&[]), list(&[list(&[int(0), int(0), int(1)])]), list(&[])])].concat();
+        assert_eq!(loom_bridge::loom_page_advance(page, packet.as_ptr(), packet.len()).state, 0);
+    }
+    let _guard = exclusive();
+    crate::desktop::text::tests::install_bundled();
+    for (document, scale) in LEAVES_WHILE_IT_PLAYS.into_iter().flat_map(|document| [(document, 1.), (document, 1.5)]) {
+        let shown = |leaves: bool| {
+            let mut stand = PageStand::new(Page { open: open_words, document, ..PAGE }, scale);
+            stand.0.pass(moment(1));
+            let before = STAGED.get();
+            for step in [2, 6, 11, 24, 39] { stand.0.pass(moment(step)); }
+            assert_eq!(STAGED.get(), before, "{document}");
+            TEST_TIME.set(Some(moment(40)));
+            if leaves { leave(SPINS.get().unwrap().0, scale.into(), moment(40)); }
+            stand.0.repaint();
+            [42, 45, 48, 60].map(|step| {
+                stand.0.pass(moment(step));
+                stand.0.pixels()
+            })
+        };
+        let (stays, leaves) = (shown(false), shown(true));
+        assert!(stays[0] != stays[1]);
+        for (at, opacity) in [(0, 0.8), (1, 0.5), (2, 0.2)] {
+            let expected = stays[at].iter().zip(&leaves[3]).map(|(&shown, &back)| f64::from(back) + (f64::from(shown) - f64::from(back)) * opacity);
+            let worst = leaves[at].iter().zip(expected).map(|(&left, expected)| (f64::from(left) - expected).abs()).fold(0., f64::max);
+            assert!(worst <= 2., "{worst} at {at}, scale {scale}, {document}");
+        }
+    }
+}
+
 #[test]
 fn a_shimmer_draws_nothing_while_it_rests_or_the_window_is_hidden() {
     let _guard = exclusive();

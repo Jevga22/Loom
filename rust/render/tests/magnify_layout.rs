@@ -301,6 +301,39 @@ fn the_picture_is_centered_at_whole_pixels() {
 }
 
 #[test]
+fn content_is_centered_and_magnified_around_the_point() {
+    for scale in [1., 2.] {
+        let mut picture = Picture::new([160., 100.]);
+        picture.scale = scale;
+        picture.body = [0., 0., 160., 100.];
+        assert_eq!(picture.layout([240., 160.]), Some([40., 30., 160., 100.]));
+        assert_eq!(picture.body, [40., 30., 160., 100.]);
+        picture.add(1., [60., 50.]);
+        assert_eq!(picture.zoom(), 2.);
+        assert_eq!(picture.body, [0., 0., 320., 200.]);
+        picture.add(20., [100., 60.]);
+        assert_eq!(picture.zoom(), 8.);
+        picture.reset();
+        assert_eq!(picture.body, [40., 30., 160., 100.]);
+    }
+}
+
+#[test]
+fn a_pinch_at_its_zoom_limit_keeps_the_current_origin() {
+    for scale in [1., 2.] {
+        let mut picture = Picture::new([160., 100.]);
+        picture.scale = scale;
+        picture.set("most", Input::Double(2.));
+        picture.add(1., [60., 50.]);
+        let pinched = picture.body;
+        assert_eq!(picture.add(0.5, [60., 50.]), None);
+        assert_eq!(picture.body, pinched);
+        assert_eq!(picture.add(0., [-1., 50.]), None);
+        assert_eq!(picture.body, pinched);
+    }
+}
+
+#[test]
 fn zoom_keeps_the_point_under_the_pointer_and_stops_at_the_edges() {
     let mut picture = magnified(1.);
     assert_eq!(picture.body, [-40., -20., 320., 200.]);

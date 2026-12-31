@@ -43,6 +43,16 @@ fn important_inline_values_survive_later_normal_values() {
 }
 
 #[test]
+fn a_shadow_uses_the_color_inherited_from_the_svg_root() {
+    let shadow = effect(
+        "svg{color:blue}",
+        "",
+        "<feDropShadow flood-color='currentColor'/>",
+    );
+    assert_eq!(shadow.shadows[0].color, 0x0000_ffff);
+}
+
+#[test]
 fn important_filter_color_overrides_inline_color_for_current_color() {
     let shadow = effect(
         "filter{color:green!important}",

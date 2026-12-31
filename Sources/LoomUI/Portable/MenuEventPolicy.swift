@@ -37,8 +37,7 @@ enum LoomMenuEventPolicy {
     typealias Context = LoomMenuContext
 
     static func outsideClickMonitor(sameButton: Bool, isDrag: Bool, isUp: Bool) -> OutsideClickMonitorDecision {
-        let flags = loom_menu_monitor(sameButton, isDrag, isUp)
-        return .init(swallows: flags & 1 != 0, removesMonitor: flags & 2 != 0)
+        !sameButton ? .init(swallows: false, removesMonitor: false) : isDrag ? .init(swallows: true, removesMonitor: false) : .init(swallows: isUp, removesMonitor: true)
     }
 
     static func route(_ event: EventKind, stack: UInt64 = 0, context: Context, interacted: inout Bool, wake: (Double) -> Void = { _ in }, consumeKeepOpen: () -> Bool = { false }) -> Action {

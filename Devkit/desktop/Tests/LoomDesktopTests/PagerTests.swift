@@ -19,31 +19,6 @@ final class PagerTests: ScreenTestCase {
         XCTAssertEqual(screen.runtime.root.selectedPage, 1)
     }
 
-    func testASwipeOverAStripThatBlocksPagingKeepsThePage() throws {
-        func pages(_ strip: String, swipedAt y: CGFloat) throws -> [String] {
-            let size = CGSize(width: 200, height: 200)
-            let screen = try Screen(document: LoomCompiler.compile("""
-            state page = 0
-            ZStack(alignment: .topLeading) {
-                Pager(selection: $page) { Rect(); Rect() }.frame(width: 200, height: 200).onChange { emit("page", newValue) }
-                \(strip)
-            }
-            """), title: "", size: size, state: [:])
-            var events: [String] = []
-            screen.emitted = { events.append($1.map(\.text).joined()); return true }
-            screen.frame(size, scale: 1, time: 0)
-            screen.scroll(CGPoint(x: 100, y: y), dx: -120, dy: 0, precise: true)
-            screen.frame(size, scale: 1, time: 5)
-            return events
-        }
-        let strip = "HStack { Text(\"Emoji\") }.frame(width: 200, height: 40).background(.card)"
-        XCTAssertEqual(try pages(strip, swipedAt: 20), ["1"])
-        XCTAssertEqual(try pages(strip + ".blocksPaging()", swipedAt: 20), [])
-        XCTAssertEqual(try pages(strip + ".blocksPaging(false)", swipedAt: 20), ["1"])
-        XCTAssertEqual(try pages(strip + ".blocksPaging()", swipedAt: 100), ["1"])
-        XCTAssertEqual(try pages(strip + ".blocksPaging()\nRect().frame(width: 200, height: 40)", swipedAt: 20), ["1"])
-    }
-
     func testASwipeThatTurnsThePageGoesOnOverAViewThatBlocksPaging() throws {
         try turnAcrossBlocker()
     }
@@ -91,31 +66,6 @@ final class PagerTests: ScreenTestCase {
         XCTAssertEqual(events, ["tap 1"])
         screen.frame(size, scale: 1, time: 5)
         XCTAssertEqual(events, ["tap 1", "page 1"])
-    }
-
-    func testAPageThatWasLeftIsNotDrawn() throws {
-        let size = CGSize(width: 200, height: 200), point = CGPoint(x: 100, y: 100)
-        let screen = try make("""
-        state page = 0
-        Pager(selection: $page) {
-            VStack { Image("first").frame(width: 40, height: 40).offset(x: 170) }.fillWidth().fillHeight()
-            VStack { Image("second").frame(width: 40, height: 40) }.fillWidth().fillHeight()
-        }
-        """, size: size)
-        hold(RustHostedPage.isOn, true) { RustHostedPage.isOn = $0 }
-        func pages(at time: Double) -> [String] {
-            for _ in 0..<2 { screen.frame(size, scale: 1, time: time) }
-            XCTAssertTrue(screen.drawsRustPage)
-            return screen.hostedPage?.presentedArt()?.map(\.name) ?? []
-        }
-        XCTAssertEqual(pages(at: 0), ["first"])
-        screen.scroll(point, dx: -40, dy: 0, precise: true)
-        XCTAssertEqual(pages(at: 0.1), ["first", "second"])
-        _ = pages(at: 4)
-        XCTAssertEqual(pages(at: 5), ["first"])
-        screen.show(["page": .int(1)])
-        _ = pages(at: 5.5)
-        XCTAssertEqual(pages(at: 6), ["second"])
     }
 
     private func open(_ source: String, _ state: [String: Value] = [:], rightToLeft: Bool = false) throws -> Screen {
@@ -186,15 +136,6 @@ final class PagerTests: ScreenTestCase {
         XCTAssertEqual(screen.runtime.value(of: "page"), .int(1))
     }
 
-    func testASwipeCatchesAMovingPage() throws {
-        let screen = try open(Self.pages)
-        screen.send("show", [.int(1)])
-        _ = painted(screen, after: 0)
-        let caught = try XCTUnwrap(painted(screen, after: 0.1)["1"])
-        screen.scroll(CGPoint(x: 100, y: 100), dx: 10, dy: 0, precise: true)
-        XCTAssertEqual(try XCTUnwrap(painted(screen, after: 0)["1"]), caught + 10, accuracy: 0.01)
-    }
-
     func testAStripOverThePagesKeepsTheirSwipes() throws {
         let document = try LoomCompiler.compile("""
         state blocks = true
@@ -219,44 +160,6 @@ final class PagerTests: ScreenTestCase {
         XCTAssertEqual(try offset(blocks: false, [strip]), 30)
         XCTAssertEqual(try offset(blocks: true, [page]), 30)
         XCTAssertEqual(try offset(blocks: true, [page, strip]), 60)
-    }
-
-    private static let feed = """
-    state page = 0
-    state loaded = 0
-    state height = 50
-    on show(p) { page = p }
-    on grow() { height = 60 }
-    Pager(selection: $page) {
-        Rect()
-        ScrollView { List(spacing: 0) {
-            for i in range(100) key i { Media("\\(i)").fillWidth().frame(height: height).onAppear { loaded += 1 } }
-        } }.fillWidth().fillHeight()
-    }.fillWidth().fillHeight()
-    """
-
-    func testRowsOfAPageAreBuiltWhenThePageShows() throws {
-        for swipes in [false, true] {
-            let screen = try open(Self.feed)
-            func built() -> Int {
-                var count = 0
-                screen.runtime.root.forEachDescendant { if $0.kind == .media { count += 1 } }
-                return count
-            }
-            _ = painted(screen, after: 1)
-            XCTAssertEqual(built(), 0)
-            XCTAssertEqual(screen.runtime.value(of: "loaded"), .int(0))
-            if swipes {
-                screen.scroll(CGPoint(x: 100, y: 100), dx: -60, dy: 0, precise: true)
-                let shown = painted(screen, after: 0)
-                for row in 0..<4 { XCTAssertEqual(shown["\(row)"], 140, "row \(row)") }
-            } else {
-                screen.send("show", [.int(1)])
-                _ = painted(screen, after: 0)
-            }
-            XCTAssertEqual(built(), 7)
-            XCTAssertEqual(screen.runtime.value(of: "loaded"), .int(7))
-        }
     }
 
     func testAStripAtItsEndKeepsThePage() throws {

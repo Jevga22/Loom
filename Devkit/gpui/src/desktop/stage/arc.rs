@@ -41,7 +41,7 @@ impl Arc {
     }
 
     pub(super) fn play_group(&self, time: f64, items: &[Item]) -> Option<Scene> {
-        let at = self.item - self.group.as_ref()?.start;
+        let at = self.item - self.items().start;
         let path = stage(|s| self.at(s, time))?;
         let mut items = items.iter().map(Item::copied).collect::<Option<Vec<_>>>()?;
         items.get_mut(at)?.shape = Shape::Path(path, self.fill);
@@ -50,6 +50,10 @@ impl Arc {
 
     pub(super) fn is_grouped(&self) -> bool {
         self.group.is_some()
+    }
+
+    pub(super) fn items(&self) -> Range<usize> {
+        self.group.clone().unwrap_or(self.item..self.item + 1)
     }
 
     pub(super) fn area(&self) -> Option<Bounds<Pixels>> {

@@ -70,6 +70,23 @@ public func loomNamedPictures(_ names: [LoomNamedPictures], inlineMedia: LoomInl
     return LoomPickedImages()
 }
 
+public protocol LoomModelAssetSource: AnyObject {
+    var modelAssetScope: String { get }
+    func modelPayloadData(named name: String) -> Data?
+}
+
+public protocol LoomAudioAssetSource: AnyObject {
+    var audioAssetScope: String { get }
+    var audioAllowed: Bool { get }
+    func audioPayloadData(named name: String) -> Data?
+    func loadAudioPayload(named name: String, _ completion: @escaping (Data?) -> Void)
+}
+
+public extension LoomAudioAssetSource {
+    var audioAllowed: Bool { true }
+    func loadAudioPayload(named name: String, _ completion: @escaping (Data?) -> Void) { completion(audioPayloadData(named: name)) }
+}
+
 public final class LoomPickedImages: LoomImageSource {
     public static let prefix = "picked:"
     private static var serial = 0
@@ -123,8 +140,7 @@ public final class LoomPickedImages: LoomImageSource {
     }
 
     public func loadImage(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
-        if owns(name) { update(image(name), false); return nil }
-        guard let fallback else { return nil }
-        return fallback.appliesTransforms(name) ? fallback.loadImage(name, size: size, scale: scale, options: options, update: update) : fallback.loadImage(name, size: size, scale: scale, update: update)
+        guard appliesTransforms(name) else { return loadImage(name, size: size, scale: scale, update: update) }
+        return fallback?.loadImage(name, size: size, scale: scale, options: options, update: update)
     }
 }

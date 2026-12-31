@@ -5,20 +5,17 @@
 #include "loom_vectors.h"
 
 typedef struct {
-    size_t id;
+    uint64_t handle;
+    size_t id, index, count;
     double interval;
-    bool fast;
-    double timestamp;
-    bool started;
-    double paused;
-    bool removed;
-} LoomClockSubscriber;
-typedef struct { double dt; bool due; } LoomClockStep;
-LoomClockSubscriber loom_clock_subscriber(size_t id, double fps, bool fast, bool started, double time, bool untrusted);
-LoomClockSubscriber loom_clock_reset(LoomClockSubscriber state, bool started, double time);
-LoomClockSubscriber loom_clock_pause(LoomClockSubscriber state, double seconds);
-double loom_clock_next(LoomClockSubscriber state, double now);
-LoomClockStep loom_clock_notify(LoomClockSubscriber *_Nonnull state, double now);
+    bool fast, changed;
+} LoomClockSubscription;
+typedef struct { size_t index, id; double dt; bool fast, due; } LoomClockStep;
+typedef struct { double time; bool valid; } LoomClockDeadline;
+LoomClockSubscription loom_clock_subscription(uint64_t handle, bool adding, size_t id, double fps, bool fast, bool started, double time, bool untrusted);
+LoomClockDeadline loom_clock_time(uint64_t handle, double time, bool reset, bool started, bool pause);
+void loom_clock_bracket(uint64_t handle, bool begin);
+LoomClockStep loom_clock_due(uint64_t handle, double now, size_t start, bool bracketed);
 
 typedef struct {
     int64_t divisor, transitions;

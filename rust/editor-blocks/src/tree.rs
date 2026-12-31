@@ -111,7 +111,10 @@ fn cell_base(table: &Table, node: usize, row: usize, column: usize) -> usize {
 impl Document {
     pub(crate) fn highest_made_id(&self) -> u64 {
         fn highest(blocks: &[Block]) -> u64 {
-            let number = |id: &BlockId| id.0.strip_prefix("new").and_then(|rest| rest.parse().ok()).unwrap_or(0);
+            let number = |id: &BlockId| {
+                let found = id.0.strip_prefix("new").and_then(|rest| rest.parse::<u64>().ok());
+                found.filter(|number| *number < u64::MAX / 2).unwrap_or(0)
+            };
             let inside = |block: &Block| match &block.kind {
                 Kind::Quote { children, .. } | Kind::Details { children, .. } => highest(children),
                 Kind::Table(table) => table
@@ -408,9 +411,9 @@ impl Document {
     }
 
     pub(crate) fn cell_start(&self, start: usize, table: &Table, row: usize, column: usize) -> Option<usize> {
-        let base = cell_base(table, start, row, column);
+        let cell = table.rows.get(row)?.cells.get(column)?;
         let mut texts = Vec::new();
-        for (node, block) in starts(&table.rows.get(row)?.cells.get(column)?.blocks, base) {
+        for (node, block) in starts(&cell.blocks, cell_base(table, start, row, column)) {
             block.texts(node, &mut texts);
         }
         texts.first().map(|text| text.start)

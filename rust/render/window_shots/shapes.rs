@@ -185,3 +185,20 @@ fn a_turned_control_with_a_path_keeps_its_plate_with_and_without_glass() {
     let control = "ZStack { Segments(titles: [\"One\", \"Two\"], selected: 0).pathData(\"M0 0 L200 0 L200 40 Z\").rotation(10) }";
     assert_eq!(glass(control), shot(control));
 }
+
+#[test]
+fn a_mask_of_two_closed_paths_leaves_a_hole_under_the_even_odd_rule() {
+    let view = |hole: &str, rule: &str| {
+        let source = format!("ZStack {{ Rect().fill(\"#ff0000\").frame(width: 80, height: 48).mask(path: \"M0 0 H80 V48 H0 Z {hole}\"{rule}) }}.frame(width: 80, height: 48).background(\"#ffffff\")");
+        Shown::open(&source, 80., 48., 2.).shot()
+    };
+    let bars = "ZStack(alignment: .topLeading) { Rect().fill(\"#ff0000\").frame(width: 80, height: 48); Rect().fill(\"#ffffff\").frame(width: 40, height: 20).offset(x: 20, y: 12) }.frame(width: 80, height: 48)";
+    let rule = ", fillRule: \"evenOdd\"";
+    let square = "M20 12 H60 V32 H20 Z";
+    assert_eq!(view(square, rule), Shown::open(bars, 80., 48., 2.).shot());
+    assert_eq!(view(square, ""), view("", ""));
+    let triangle = view("M12 8 H68 L40 40 Z", rule);
+    for ([x, y], inside) in [([40., 12.], true), ([40., 34.], true), ([20., 12.], true), ([20., 34.], false), ([60., 34.], false), ([40., 44.], false), ([4., 4.], false)] {
+        assert_eq!(triangle.rgb(x, y), if inside { [255; 3] } else { [255, 0, 0] }, "{x} {y}");
+    }
+}

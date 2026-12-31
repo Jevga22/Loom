@@ -15152,6 +15152,62 @@ fn a_field_whose_frame_the_app_draws_has_no_plate_and_its_text_starts_at_the_edg
     }
 }
 
+#[test]
+fn content_larger_than_the_window_is_cut_at_its_edge_and_comes_back_when_it_grows() {
+    use loom_runtime::page::{Page, Surface};
+    let bytes = compiled(r#"HStack(spacing: 0) {
+    Rect().frame(width: 120, height: 160).id("leading")
+    HStack(spacing: 0) {
+        Rect().frame(width: 140, height: 120).id("middle")
+        Rect().frame(width: 100, height: 120).id("end")
+    }.frame(width: 240, height: 120).clip()
+}.frame(width: 360, height: 160).clip()"#);
+    let surface = |width, height| Surface { viewport: Size { width, height }, ..Surface::default() };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface(360., 160.), &mut Room).unwrap();
+    for (width, height, middle) in [
+        (360., 160., [120., 20., 240., 120.]), (190., 160., [120., 20., 70., 120.]),
+        (190., 80., [120., 0., 70., 80.]), (360., 160., [120., 20., 240., 120.]),
+    ] {
+        page.step(&[], &[], surface(width, height), &mut Room).unwrap();
+        let view = page.snapshot().unwrap();
+        let clip = |name: &str| view.display.layers.iter().find(|layer| view.layout.id(view.session, layer.element) == name)
+            .map(|layer| [layer.clip.x, layer.clip.y, layer.clip.width, layer.clip.height]);
+        assert_eq!(clip("leading"), Some([0., 0., width, height]));
+        assert_eq!(clip("middle"), Some(middle), "{width} {height}");
+        assert_eq!(clip("end").is_some(), width == 360., "{width} {height}");
+    }
+}
+
+#[test]
+fn a_live_window_changes_the_view_that_fits_and_keeps_the_state() {
+    use loom_runtime::{page::{Page, Surface}, session::Event};
+    let bytes = compiled(r#"state clicks = 0
+on bump() { clicks += 1 }
+HStack(spacing: 0) {
+    Rect().frame(width: 40 + clicks).fillHeight().id("rail")
+    VStack(spacing: 0) {
+        ViewThatFits {
+            Rect().fill(.accent).frame(width: 250, height: 24).id("wide")
+            Rect().fill(.accent).frame(width: 64, height: 24).id("compact")
+        }
+        Rect().fillWidth().grow().id("body")
+    }.grow().fillHeight().clip()
+}.fillWidth().fillHeight()"#);
+    let surface = |[width, height]: [f64; 2]| Surface { viewport: Size { width, height }, ..Surface::default() };
+    let (wide, narrow) = ([480., 270.], [160., 360.]);
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface(wide), &mut Room).unwrap();
+    for (size, bumps, clicks) in [(wide, false, 0.), (wide, true, 1.), (narrow, false, 1.), (narrow, true, 2.), (wide, false, 2.), (narrow, false, 2.)] {
+        let bump = [Event::Handler("bump", &[])];
+        page.step(if bumps { &bump } else { &[] }, &[], surface(size), &mut Room).unwrap();
+        let view = page.snapshot().unwrap();
+        let drawn = |name: &str| view.display.layers.iter().find(|layer| view.layout.id(view.session, layer.element) == name)
+            .map(|layer| [layer.frame.width, layer.frame.height]);
+        assert_eq!(drawn("rail"), Some([40. + clicks, size[1]]));
+        assert_eq!(drawn("body"), Some([size[0] - 40. - clicks, size[1] - 24.]));
+        assert_eq!((drawn("wide").is_some(), drawn("compact").is_some()), (size == wide, size == narrow));
+    }
+}
+
 struct FieldViews;
 impl loom_runtime::access::AccessHost for FieldViews {}
 impl TextHost for FieldViews {

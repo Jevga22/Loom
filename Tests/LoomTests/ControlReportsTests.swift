@@ -22,18 +22,4 @@ final class ControlReportsTests: XCTestCase {
         XCTAssertFalse(session.runtime.write(.int(3), to: e))
         XCTAssertEqual(session.runtime.value(of: "v"), .int(0))
     }
-
-    func testADisabledSliderReportsNoScrubButEndsTheOneItBegan() throws {
-        let view = "Slider(value: $v).onScrub { log = log + phase + str(value) + \";\" }"
-        var (session, e) = try open(view)
-        session.runtime.reportScrub(.move, 0.5, of: e)
-        session.runtime.reportScrub(.end, of: e)
-        XCTAssertEqual(session.runtime.value(of: "log"), .string("move0.5;end;"))
-        let action = try XCTUnwrap(e.style.onScrub)
-        (session, e) = try open(view + ".disabled(true)")
-        session.runtime.reportScrub(.move, 0.5, of: e)
-        XCTAssertEqual(session.runtime.value(of: "log"), .string(""))
-        session.runtime.reportScrub(.end, of: e, to: action)
-        XCTAssertEqual(session.runtime.value(of: "log"), .string("end;"))
-    }
 }

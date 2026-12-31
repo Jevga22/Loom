@@ -122,6 +122,11 @@ fn action(v: &Value, has_slot: &impl Fn(&str) -> bool) -> Result<(), String> {
             options()
         ));
     }
+    let single = || match value.as_list() {
+        Some([argument]) => Some(argument),
+        Some(_) => None,
+        None => Some(value),
+    };
     let valid = match key {
         "set" => match value.as_record() {
             Some(fields) => {
@@ -155,16 +160,13 @@ fn action(v: &Value, has_slot: &impl Fn(&str) -> bool) -> Result<(), String> {
                     .as_finite_double()
                     .is_some_and(|index| index.fract() == 0. && index.abs() < 1e9)
         }),
-        "scroll" | "advance" => match value.as_list() {
-            Some([distance]) => distance.as_finite_double().is_some(),
-            Some(_) => false,
-            None => value.as_finite_double().is_some(),
-        },
+        "scroll" | "advance" => single().and_then(Value::as_finite_double).is_some(),
+        "expectCall" | "expectEvent" => single().and_then(Value::as_str).is_some(),
         "expect" => {
             if let Some(source) = value.as_str() {
                 expression(source)?;
             }
-            true
+            single().is_some()
         }
         _ => true,
     };
@@ -180,6 +182,9 @@ fn action(v: &Value, has_slot: &impl Fn(&str) -> bool) -> Result<(), String> {
         "move" => r#"{"move": ["row-id", 2]}"#.into(),
         "scroll" => r#"{"scroll": 180}"#.into(),
         "advance" => r#"{"advance": 25}"#.into(),
+        "expect" => r#"{"expect": true}"#.into(),
+        "expectCall" => r#"{"expectCall": "lib.fn"}"#.into(),
+        "expectEvent" => r#"{"expectEvent": "name"}"#.into(),
         _ => format!(r#"{{"{key}": "id"}}"#),
     };
     Err(format!(

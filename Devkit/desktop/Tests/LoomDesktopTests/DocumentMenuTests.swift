@@ -694,7 +694,11 @@ final class DocumentMenuRowsTests: DocumentMenuCase {
         XCTAssertEqual(nodes().map(\.role), [.menuItem, .menuItem, .menuItem, .slider, .text, .button])
         XCTAssertEqual(nodes().map(\.enabled), [true, false, true, true, true, true])
         XCTAssertEqual(nodes().map(\.value), ["", "", "One", "1.0x", "", ""])
-        XCTAssertEqual(try node("More").help, LoomKeyNames.label("⌘M"))
+        #if os(macOS)
+        XCTAssertEqual(try node("More").help, "⌘M")
+        #else
+        XCTAssertEqual(try node("More").help, "Ctrl+M")
+        #endif
         XCTAssertEqual(try node("More").selected, true)
         XCTAssertEqual(nodes().filter(\.focused).map(\.label), [])
         try keys("down")

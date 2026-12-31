@@ -247,6 +247,31 @@ fn titles_that_do_not_fit_scroll_to_the_selection() {
 }
 
 #[test]
+fn a_strip_that_changes_its_width_keeps_the_selection_in_view() {
+    let source = r#"state folder = 0
+state wide = 200
+on pick(i) { folder = i }
+on size(width) { wide = width }
+ZStack { Segments(titles: ["Posts", "Media", "Files", "Links", "Voice", "Music", "Groups"], selected: folder, fit: true).frame(width: wide) }"#;
+    for right_to_left in [false, true] {
+        for picked in [0, 3, 6] {
+            let mut screen = show_in(source, right_to_left);
+            screen.call("pick", &[picked]);
+            screen.frame_at(1.);
+            for (at, width) in [300, 120, 200, 390, 120].into_iter().enumerate() {
+                screen.call("size", &[width]);
+                screen.frame_at(2. + at as f64);
+                assert_eq!(screen.control().width, width as f64);
+                let slots = screen.slots();
+                let slot = slots[picked as usize];
+                assert!(-0.001 <= slot.x && slot.x + slot.width <= width as f64 + 0.001, "{right_to_left} {picked} {width}: {slot:?}");
+                assert!(near(screen.pill().unwrap(), picked as f64, 0.001), "{right_to_left} {picked} {width}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_wheel_and_a_drag_scroll_the_titles_without_picking_one() {
     for (right_to_left, to_end) in [(false, -1.), (true, 1.)] {
         let source = format!("state folder = 0\nZStack {{ {FOLDERS}.onChange {{ emit(\"pick\", newValue) }} }}");

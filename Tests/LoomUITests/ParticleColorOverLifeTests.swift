@@ -121,9 +121,8 @@ final class ParticleColorOverLifeTests: XCTestCase {
         emitter.emitterPosition = CGPoint(x: 16, y: 16)
         emitter.beginTime = CACurrentMediaTime() - 5
         root.addSublayer(emitter)
-        let frames = [0.0, 1, 1, 0].enumerated().map { LoomParticleColorKeyframe(time: Double($0.offset) / 3, red: 1, green: 0.5, blue: 0, alpha: $0.element) }
-        LoomParticleColors.start(frames, on: [cell])
-        XCTAssertTrue(LoomParticleColors.apply(frames, to: emitter))
+        cell.color = CGColor(colorSpace: LoomRasterSpace.sRGB, components: [1, 1, 1, 1])
+        XCTAssertTrue(LoomParticleColors.apply([0, 1, 1, 0].enumerated().map { [Double($0.offset) / 3, 1, 0.5, 0, $0.element] }, to: emitter))
         emitter.emitterCells = [cell]
         let shown = try XCTUnwrap(coreAnimationImage(of: root).colorAt(x: 16, y: 16))
         XCTAssertGreaterThan(shown.redComponent, 0.9)
@@ -131,24 +130,18 @@ final class ParticleColorOverLifeTests: XCTestCase {
         XCTAssertLessThan(shown.blueComponent, 0.1)
     }
 
-    func testTheFallbackFadesFromTheMostOpaqueKeyframe() {
-        let cell = CAEmitterCell()
-        cell.lifetime = 2
-        let frames = [LoomParticleColorKeyframe(time: 0, red: 1, green: 1, blue: 1, alpha: 0), LoomParticleColorKeyframe(time: 0.5, red: 1, green: 1, blue: 1, alpha: 0.58),
-                      LoomParticleColorKeyframe(time: 1, red: 1, green: 1, blue: 1, alpha: 0)]
-        LoomParticleColors.approximate(frames, on: [cell])
-        XCTAssertEqual(Double(cell.color?.alpha ?? 0), 0.58, accuracy: 0.0001)
-        XCTAssertEqual(cell.alphaSpeed, -0.58, accuracy: 0.0001)
-    }
-
-    func testTheFallbackRampsLinearlyFromTheFirstToTheLastColour() {
-        let cell = CAEmitterCell()
-        cell.lifetime = 2
-        let frames = [LoomParticleColorKeyframe(time: 0, red: 1, green: 1, blue: 1, alpha: 1), LoomParticleColorKeyframe(time: 1, red: 0, green: 1, blue: 1, alpha: 0)]
-        LoomParticleColors.approximate(frames, on: [cell])
-        XCTAssertEqual(cell.alphaSpeed, -0.5, accuracy: 0.0001)
-        XCTAssertEqual(cell.redSpeed, -0.5, accuracy: 0.0001)
-        XCTAssertEqual(cell.greenSpeed, 0)
-        XCTAssertEqual(cell.color?.alpha, 1)
+    func testACellWithoutKeyframesTakesItsColourAndSpeeds() {
+        let numbers: [Double] = [4, 2, 1, 40, 5, 0.5, 0.25, 3, 1, 1, 0.5, 0.25, 6, 7, 8, 1, 0.5, 0, 0.58, 0.1, 0.2, -0.5, 0.25, 0, -0.58]
+        let cell = LoomHostedEmitter.Cell(image: "", numbers: numbers)
+        let plain = cell.emitterCell(LoomEmitterLayer(), isKeyed: false, theme: .light, contentsScale: 1)
+        XCTAssertEqual([plain.birthRate, plain.lifetime, plain.lifetimeRange], [4, 2, 1])
+        XCTAssertEqual([plain.velocity, plain.velocityRange, plain.emissionLongitude, plain.emissionRange, plain.spin, plain.spinRange], [40, 5, 0.5, 0.25, 3, 1])
+        XCTAssertEqual([plain.scale, plain.scaleRange, plain.scaleSpeed, plain.xAcceleration, plain.yAcceleration], [1, 0.5, 0.25, 6, 7])
+        XCTAssertEqual(plain.color?.components, [1, 0.5, 0, 0.58])
+        XCTAssertEqual([plain.redRange, plain.greenRange, plain.blueRange, plain.alphaRange], [0.1, 0.1, 0.1, 0.2])
+        XCTAssertEqual([plain.redSpeed, plain.greenSpeed, plain.blueSpeed, plain.alphaSpeed], [-0.5, 0.25, 0, -0.58])
+        let keyed = cell.emitterCell(LoomEmitterLayer(), isKeyed: true, theme: .light, contentsScale: 1)
+        XCTAssertEqual(keyed.color?.components, [1, 1, 1, 1])
+        XCTAssertEqual([keyed.redSpeed, keyed.greenSpeed, keyed.blueSpeed, keyed.alphaSpeed], [0, 0, 0, 0])
     }
 }

@@ -1,10 +1,14 @@
 use crate::arguments::{Arguments, Configured, OPTIONS};
 use crate::{
     check::{Environment, Report, input_files},
-    docs::{quote, reference::{DEFAULT_COLORS, DEFAULT_FONTS}},
+    docs::{
+        quote,
+        reference::{DEFAULT_COLORS, DEFAULT_FONTS},
+    },
+    driver::exit,
     files::{entry_path, report_path},
 };
-use loom_compiler::ThemeVocabulary;
+use loom_compiler::{ThemeVocabulary, command::finish};
 use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
@@ -140,20 +144,17 @@ pub fn run(args: &[String]) -> ExitCode {
 
     match check(args, json) {
         Ok((ok, text)) => {
-            println!("{text}");
-            if ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            let status = exit(ok);
+            finish(&format!("{text}\n"), status)
         }
         Err(error) => {
             if json {
-                println!("{{\"error\":{},\"ok\":false}}", quote(&error))
+                let text = format!("{{\"error\":{},\"ok\":false}}\n", quote(&error));
+                finish(&text, ExitCode::FAILURE)
             } else {
-                eprintln!("{error}")
+                eprintln!("{error}");
+                ExitCode::FAILURE
             }
-            ExitCode::FAILURE
         }
     }
 }

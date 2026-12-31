@@ -365,6 +365,20 @@ final class PageTests: XCTestCase, PageEvents {
         XCTAssertEqual(releases.count, 4)
     }
 
+    func testAssetsByNameAndFilledText() {
+        final class Assets: LoomApp.LoomModelAssetSource, LoomApp.LoomAudioAssetSource {
+            let modelAssetScope = "test", audioAssetScope = "test"
+            func modelPayloadData(named name: String) -> Data? { name == "cube" ? Data([1]) : nil }
+            func audioPayloadData(named name: String) -> Data? { name == "chime" ? Data([2]) : nil }
+        }
+        let assets = Assets()
+        var sounds: [Data?] = []
+        for name in ["chime", "cube"] { assets.loadAudioPayload(named: name) { sounds.append($0) } }
+        XCTAssertEqual(sounds, [Data([2]), nil])
+        XCTAssertEqual(["cube", "chime"].map(assets.modelPayloadData), [Data([1]), nil])
+        XCTAssertEqual([["1", "2"], ["1"], ["1", "2", "3"]].map { LoomApp.LoomText.fill("%@ of %@", $0) }, ["1 of 2", "1 of %@", "1 of 2"])
+    }
+
     func testEnvironment() throws {
         _ = (LoomColor.clear, LoomColorSpace(name: LoomColorSpace.sRGB), LoomFont.named("Helvetica", size: 1), LoomFontWeight.regular, [any LoomHost]())
         let page = try start("Text(env.reduceMotion ? \"still\" : \"moving\")")

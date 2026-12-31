@@ -61,10 +61,14 @@ impl CodePanel {
 
     fn list(&mut self, list: CompletionList, page: &mut EditorAnswer) {
         let size = list.size();
+        let (_, screen, parent) = self.place;
+        let available = screen.unwrap_or(parent).width;
+        let column = CompletionList::LIST_WIDTH.min(available);
+        let width = if size.width <= available { size.width } else { column };
         let rows = list.items.iter().enumerate().map(|(index, item)| completion_row(self.is_dark, index, item, &list.partial));
         page.set("completions", Value::list(rows.collect()));
-        page.set("completionFrame", frame(size.width, size.height, CompletionList::LIST_WIDTH));
-        self.tell_place(EditorPopupLayout::Completion, size.width, size.height, page);
+        page.set("completionFrame", frame(width, size.height, column));
+        self.tell_place(EditorPopupLayout::Completion, width, size.height, page);
         self.content = Some(Content::List { list, selected: 0 });
         self.select(page);
     }

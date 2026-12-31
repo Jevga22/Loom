@@ -6,7 +6,7 @@ import LoomCore
 struct CompilerReply: Decodable {
     struct Reference: Decodable { let key: String, line: Int }
     let strings: [Reference]?, imports: [String]?
-    let blocks: [FixtureBlock]?, fixtureError: String?
+    let fixtureError: String?
     struct Diagnostic: Decodable {
         struct Edit: Decodable { let offset: Int, old: String, new: String }
         let message: String, line: Int, column: Int, file: String?, strict: Bool

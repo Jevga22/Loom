@@ -2,29 +2,6 @@ import Foundation
 import LoomBridge
 import LoomCore
 
-struct FixtureBlock: Decodable {
-    struct Argument: Decodable { let label: String?, source: String }
-    struct Step: Decodable { let name: String, line: Int, arguments: [Argument] }
-    let name: String, line: Int, steps: [Step]
-}
-
-extension LoomFixtureBlock {
-    public static func parse(_ source: String, keyword: String) throws -> [Self] {
-        let result = try CompilerReply.request(["operation": "fixtures", "source": source, "keyword": keyword])
-        guard let blocks = result.blocks else { throw LoomBridgeError.failed }
-        return blocks.enumerated().map { i, block in
-            let steps = block.steps.enumerated().map { j, step in
-                let arguments = step.arguments.enumerated().map { k, argument in
-                    let input: [String: Any] = ["source": source, "keyword": keyword, "block": i, "step": j, "arg": k]
-                    return LoomFixtureStep.Argument(label: argument.label, expression: .init(input: input, source: argument.source))
-                }
-                return LoomFixtureStep(name: step.name, line: step.line, arguments: arguments)
-            }
-            return Self(name: block.name, line: block.line, steps: steps)
-        }
-    }
-}
-
 extension LoomFixtureExpression {
     package static func parse(_ source: String) throws -> Self {
         try Self(input: ["source": source], source: CompilerReply.text(["operation": "expression", "source": source]))
@@ -49,8 +26,6 @@ extension LoomFixtureExpression {
         return value
     }
 
-    public func evaluate(resolve: (String, [Value]) throws -> Value) throws -> Value { try evaluate(functions: [], resolve: resolve) }
     public func evaluate(functions: Set<String>, resolve: (String, [Value]) throws -> Value) throws -> Value { try run("evaluate", functions, resolve) }
-    public func failure(resolve: (String, [Value]) throws -> Value) throws -> String { try failure(functions: [], resolve: resolve) }
     public func failure(functions: Set<String>, resolve: (String, [Value]) throws -> Value) throws -> String { try run("failure", functions, resolve).text }
 }

@@ -139,6 +139,27 @@ final class PictureDrawingTests: XCTestCase {
         XCTAssertEqual([pixel(1, 8), pixel(8, 1), pixel(1, 1), pixel(8, 8)], [[0, 0, 102, 102], [255, 255, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255]])
     }
 
+    func testAPictureIsHandedOverWithItsBlendAndOpacity() throws {
+        var over = LoomPictureDrawing(size: CGSize(width: 1, height: 1))
+        over.fill(over.bounds, LoomColor(red: 1, green: 0, blue: 0, alpha: 0.4))
+        let image = try XCTUnwrap(over.image())
+        func mixed(_ blend: LoomPictureDrawing.Blend, opacity: CGFloat = 1, isOpaque: Bool = false) throws -> [UInt8] {
+            var drawing = LoomPictureDrawing(size: CGSize(width: 1, height: 1), isOpaque: isOpaque)
+            drawing.fill(drawing.bounds, LoomColor(red: 0, green: 0, blue: 1, alpha: 0.6))
+            drawing.draw(image, in: drawing.bounds, blend: blend, opacity: opacity)
+            return try pixels(drawing)(0, 0)
+        }
+        let expected: [(LoomPictureDrawing.Blend, [[UInt8]])] = [
+            (.normal, [[92, 0, 102, 194], [122, 0, 51, 173], [92, 0, 102, 255]]),
+            (.copy, [[0, 0, 102, 102], [0, 0, 51, 51], [0, 0, 102, 255]]),
+            (.sourceIn, [[0, 0, 61, 61], [0, 0, 31, 31], [0, 0, 102, 255]]),
+            (.destinationIn, [[61, 0, 0, 61], [31, 0, 0, 31], [61, 0, 0, 255]]),
+        ]
+        for (blend, pixels) in expected {
+            XCTAssertEqual([try mixed(blend), try mixed(blend, opacity: 0.5), try mixed(blend, isOpaque: true)], pixels, "\(blend)")
+        }
+    }
+
     func testAStrokedEllipseLeavesItsMiddleOpen() throws {
         var drawing = LoomPictureDrawing(size: CGSize(width: 20, height: 20))
         drawing.strokeEllipse(CGRect(x: 3, y: 3, width: 14, height: 14), red, width: 2)

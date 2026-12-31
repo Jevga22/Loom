@@ -40,7 +40,7 @@ extension LoomImageNames {
         for name in names {
             guard let list = layers[name] else { continue }
             for (id, entry) in list {
-                guard let l = entry.layer, l.superlayer != nil, let e = l.owner, e.renderObject === l, case let requested = l.stateImage ?? e.style.image, (LoomSymbolStyle.fallback(e, name: requested) ?? requested) == name else {
+                guard let l = entry.layer, l.superlayer != nil, let e = l.owner, e.renderObject === l, (LoomSymbolStyle.fallback(e, name: e.style.image) ?? e.style.image) == name else {
                     layers[name]?[id] = nil
                     continue
                 }

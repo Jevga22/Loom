@@ -261,7 +261,8 @@ impl Editor {
         }
         self.editing(Joins::Nothing, false, |editor| {
             if let Some(start) = replacing {
-                (editor.anchor, editor.head) = (start, start + 1);
+                let end = editor.document.size();
+                (editor.anchor, editor.head) = (start.min(end), start.saturating_add(1).min(end));
             }
             if editor.has_selection() {
                 editor.replace_selection("");

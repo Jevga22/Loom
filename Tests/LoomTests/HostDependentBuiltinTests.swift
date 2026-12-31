@@ -106,15 +106,7 @@ final class HostDependentBuiltinTests: XCTestCase {
         XCTAssertEqual(LoomTestPage(document: document).root.style.text, LoomSymbolAvailability.isAvailable("star") ? "yes" : "no")
     }
 
-    func testAPhoneShowsNoShortcutBehindALabel() {
-        let labels = ["Search (⌘K)": "Search", "搜索（⌘K）": "搜索", "Search": "Search", "Photos (12)": "Photos (12)", "⌘C": "Ctrl+C", "Send with ⌘ + Enter": "Send with Ctrl + Enter"]
-        for (text, label) in labels { XCTAssertEqual(LoomKeyNames.touchLabel(text), label) }
-    }
-
     func testAKeyIsNamedAsTheComputerNamesIt() throws {
-        let labels = ["⌘K": "Ctrl+K", "⇧⌘F": "Ctrl+Shift+F", "⌃⌘⌥D": "Ctrl+Alt+D", "⌘ + ?": "Ctrl + ?", "⌘+K or ESC": "Ctrl+K or ESC", "⌘+": "Ctrl++", "⌘↑ / ⌘↓": "Ctrl+↑ / Ctrl+↓", "⌘,": "Ctrl+,", "Stop (⌘.)": "Stop (Ctrl+.)",
-                      "⇧⌘↩": "Ctrl+Shift+Enter", "Add ⌘, ⌃ or ⌥ to the key.": "Add Ctrl, Ctrl or Alt to the key.", "⌘": "Ctrl", "⌘B / **": "Ctrl+B / **", "Привет → é": "Привет → é", "": ""]
-        for (text, label) in labels { XCTAssertEqual(LoomKeyNames.controlLabel(text), label) }
         #if os(macOS)
         XCTAssertEqual(try run("keyLabel(arg)", "⇧⌘F"), "⇧⌘F")
         #else

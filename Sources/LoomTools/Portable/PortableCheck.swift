@@ -105,13 +105,6 @@ public enum LoomPortableCheck {
         throw LoomToolError("screen or path not found: \(value)")
     }
 
-    public static func checkFiles(_ path: URL?, root: URL?, currentDirectory: URL) throws -> [URL] {
-        var request = ["directory": (path ?? currentDirectory).path]
-        if path == nil { request["repository"] = root?.path }
-        let data = try LoomToolRequest.run("checkFiles", request)
-        return try JSONDecoder().decode([String].self, from: data).map { URL(fileURLWithPath: $0) }
-    }
-
     public static func fixtureRegistry(for screen: URL, base: LoomLibraries) throws -> LoomLibraries {
         let manifest = screen.deletingPathExtension().appendingPathExtension("libraries.json")
         guard FileManager.default.fileExists(atPath: manifest.path) else { return base }

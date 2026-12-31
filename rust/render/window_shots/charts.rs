@@ -216,3 +216,56 @@ fn a_chart_follows_the_scale_of_its_window() {
         assert_eq!(changed.at(5.).shot(), fresh.at(5.).shot(), "{kind}");
     }
 }
+
+fn pie(items: [&str; 3], [dark, right_to_left]: [bool; 2]) -> Shown {
+    let source = format!("state items = [{}]\nZStack {{ PieChart(items, text: \"\").lineWidth(1).borderColor(.background).color(.text).tint(.white).frame(width: 300, height: 200) }}.background(.background)", items.join(", "));
+    let mut shown = Shown::directed(&compiled(&source, Trust::App), [300., 200.], 2., 0., Trust::App, right_to_left);
+    shown.dark(dark).shot();
+    shown.at(3.).shot();
+    shown
+}
+
+fn hovered(shown: &mut Shown, now: f64, [x, y]: [f64; 2]) -> Shot {
+    shown.at(now).hover(x, y).shot();
+    shown.shots(&[now + 0.05, now + 1., now + 2.])
+}
+
+const A: &str = "[\"id\": \"a\", \"count\": 1, \"color\": \"#ff3b30\"";
+const B: &str = "[\"id\": \"b\", \"count\": 1, \"color\": \"#34c759\"";
+const C: &str = "[\"id\": \"c\", \"count\": 1, \"color\": \"#007aff\"]";
+
+#[test]
+fn a_badge_follows_the_pointer_from_sector_to_sector_and_goes_over_one_without_a_badge() {
+    let [on_a, on_b, on_c] = [[172., 160.], [117., 44.], [202., 70.]];
+    let first = format!("{A}, \"badge\": [[\"text\": \"33%\", \"weight\": \"medium\"], \"  \", [\"text\": \"1.2 GB\", \"weight\": \"bold\", \"color\": \"#ff3b30\"]]]");
+    let second = format!("{B}, \"badge\": [[\"text\": \"33%\", \"weight\": \"medium\"], \"  \", [\"text\": \"900 MB\", \"weight\": \"bold\", \"color\": \"#2481cc\", \"size\": 16]]]");
+    let (badges, plain) = ([&*first, &*second, C], [format!("{A}]"), format!("{B}]"), C.to_owned()]);
+    let plain = plain.each_ref().map(|item| &**item);
+    let mut looks = Vec::new();
+    for look in [[false, false], [false, true], [true, false], [true, true]] {
+        let mut shown = pie(badges, look);
+        for (step, place) in [on_a, on_b, on_c, on_a].into_iter().enumerate() {
+            let shot = hovered(&mut shown, 4. + 3. * step as f64, place);
+            assert_eq!(shot, hovered(&mut pie(badges, look), 4., place), "{look:?} {place:?}");
+            assert_eq!(shot == hovered(&mut pie(plain, look), 4., place), place == on_c, "{look:?} {place:?}");
+            looks.push(shot);
+        }
+    }
+    assert_ne!(looks[0], looks[8]);
+}
+
+#[test]
+fn a_sector_scatters_its_picture() {
+    let marked = format!("{A}, \"particle\": \"mark\"]");
+    let (plain, second) = (format!("{A}]"), format!("{B}]"));
+    let shot = |item: &str, color: [u8; 4], dark: bool| {
+        let pictures = Pictures::new().bitmap("mark", [16, 16], 1., |_, _| color);
+        pictures.show();
+        pie([item, &second, C], [dark, false]).at(5.).shot()
+    };
+    for dark in [false, true] {
+        let [yellow, white] = [[255, 230, 0, 255], [255; 4]].map(|color| shot(&marked, color, dark));
+        assert_ne!(yellow, shot(&plain, [255; 4], dark), "{dark}");
+        assert_ne!(yellow, white, "{dark}");
+    }
+}

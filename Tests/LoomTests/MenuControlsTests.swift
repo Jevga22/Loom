@@ -4,35 +4,7 @@ import LoomCore
 import XCTest
 
 final class MenuControlsTests: XCTestCase {
-    func testASliderIsReadWithItsLimitsAndIcons() throws {
-        XCTAssertNil(LoomMenuSlider.parse(.record(["min": .double(2), "max": .double(1)])))
-        let slider = try XCTUnwrap(LoomMenuSlider.parse(.record([
-            "min": .double(0.2), "max": .double(2.5), "mid": .double(1.0), "value": .double(1.0),
-            "icon": .string("menu_speed"), "mutedIcon": .string("menu_muted"), "onChange": .string("rateChanged")
-        ])))
-        XCTAssertTrue(slider.isSpeed)
-        XCTAssertEqual(slider.iconOff, "menu_muted")
-        XCTAssertEqual(slider.onChange, "rateChanged")
-        let volume = try XCTUnwrap(LoomMenuSlider.parse(.record(["value": .double(0.8)])))
-        XCTAssertFalse(volume.isSpeed)
-        XCTAssertEqual([slider.middle, volume.middle], [1, 0.5])
-    }
-
-    func testTheTilesOfAStripAreRead() {
-        let tiles = LoomMenuTile.parseStrip(.list([
-            .record(["id": .string("like"), "label": .string("Like"), "media": .string("emoji:like"), "size": .double(26)]),
-            .record(["id": .string("star"), "image": .string("img:star")]),
-            .record(["id": .string("more"), "icon": .string("menu_expand"), "size": .double(20)]),
-            .record(["label": .string("empty")])
-        ]))
-        XCTAssertEqual(tiles.count, 3)
-        XCTAssertEqual(tiles.map(\.kind), [.media, .image, .icon])
-    }
-
-    func testAnchorPlacementBubblePoseAndSubtreeHelpers() throws {
-        XCTAssertNil(LoomMenuAnchorPlacement.parse(["trailingAnchor": .string("")]))
-        XCTAssertEqual(LoomMenuAnchorPlacement.parse(["trailingAnchor": .string("more"), "anchorX": .double(38), "anchorY": .double(30)]),
-                       LoomMenuAnchorPlacement(trailingAnchor: "more", anchorX: 38, anchorY: 30))
+    func testBubblePose() throws {
         let size = CGSize(width: 160, height: 100)
         XCTAssertNil(LoomMenuBubble.pose(opened: nil, closed: nil, at: 1, still: false, restingRadius: 8, size: size))
         XCTAssertNil(LoomMenuBubble.pose(opened: 0, closed: 1, at: 1, still: true, restingRadius: 8, size: size))

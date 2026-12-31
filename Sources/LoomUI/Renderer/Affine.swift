@@ -40,7 +40,6 @@ public struct Affine: Equatable {
         return CGPoint(x: q.x, y: q.y)
     }
 
-    var isStraight: Bool { abs(b) < 1e-9 && abs(c) < 1e-9 && a > 0 && d > 0 }
     var isEven: Bool { abs(b) < 1e-9 && abs(c) < 1e-9 && a > 0 && abs(a - d) <= a * 1e-4 }
     var isMirrored: Bool { a * d < b * c }
     var magnitude: Double { abs(a * d - b * c).squareRoot() }

@@ -47,9 +47,6 @@ struct HostedOwners {
 }
 
 extension Screen {
-    private static let hostedRoles: [String: LoomAccessibilityRole] = ["busyIndicator": .progressIndicator, "button": .button, "checkBox": .checkBox, "group": .group, "image": .image, "incrementor": .slider,
-                                                                       "link": .link, "radioButton": .radioButton, "sensitive": .staticText, "slider": .slider, "staticText": .staticText]
-
     var hidesHostedViews: Bool { isAccessibilityHidden && !accessHost().isOutside && (hostingView?.hostAccessibilityChildren != nil || hostingView?.hostAccessibilityIsElement != nil || spokenEditor != nil) }
 
     var isReadSecretly: Bool { sequence(first: self, next: \.parent).contains(where: \.isSecret) }
@@ -79,7 +76,7 @@ extension Screen {
         guard let view = hostingView, editor != nil || view.hostAccessibilityIsElement?() ?? (viewSpeech?().role != nil && !isAccessibilityHidden) else { return nil }
         var read = view.accessibility
         read.label = view.accessibilityLabel()
-        let node = node(read, owner: self, frame: area, hitTest: accessHitTest(), hostedID: hostedOwners.viewID)
+        let node = told([hosted(read, owner: self, frame: area, hitTest: accessHitTest(), hostedID: hostedOwners.viewID)])[0]
         return editor.map { editorNode(node, of: view, $0) } ?? node
     }
 
@@ -111,36 +108,39 @@ extension Screen {
         }
         let isSecret = isReadSecretly, hitTest = accessHitTest()
         var seen: [ObjectIdentifier: AnyObject] = [:]
-        func nodes(of item: Any, depth: Int) -> [Access.Node] {
-            if let part = item as? DocumentPart { return part.read() }
-            if let hosted = item as? LoomHostView { return (held[ObjectIdentifier(hosted)] ?? []).flatMap { $0.read() } }
+        func nodes(of item: Any, depth: Int) -> [Hosted] {
+            if let part = item as? DocumentPart { return part.read().map { ($0, nil) } }
+            if let hosted = item as? LoomHostView { return (held[ObjectIdentifier(hosted)] ?? []).flatMap { $0.read() }.map { ($0, nil) } }
             let owner = item as AnyObject
             guard depth < Access.Node.deepestHost, !isSecret, seen.updateValue(owner, forKey: ObjectIdentifier(owner)) == nil,
                   let read = (item as? LoomSpokenPart)?.read() ?? LoomView.readHostAccessibility(item), !read.isWithheld(readsSensitive: readsSensitive) else { return [] }
             let frame = (read.screenFrame.flatMap { frame in view.window.map { CGRect(origin: $0.convertPoint(fromScreen: frame.origin), size: frame.size) } } ?? area).intersection(area)
-            let row = read.isElement ? [node(read, owner: owner, frame: frame.isNull || frame.isEmpty ? .zero : frame, hitTest: hitTest)] : []
+            let row = read.isElement ? [hosted(read, owner: owner, frame: frame.isNull || frame.isEmpty ? .zero : frame, hitTest: hitTest)] : []
             return read.isSecure ? row : row + read.children.flatMap { nodes(of: $0, depth: depth + 1) }
         }
-        var found = children.flatMap { nodes(of: $0, depth: 0) }
+        var found = told(children.flatMap { nodes(of: $0, depth: 0) })
         hostedOwners.name(&found, of: self)
         return own + found
     }
 
-    private func node(_ read: LoomHostAccessibility, owner: AnyObject, frame: CGRect, hitTest: ((CGPoint) -> Bool)?, hostedID: UInt64? = nil) -> Access.Node {
+    private typealias Hosted = (node: Access.Node, facts: Value?)
+
+    private func hosted(_ read: LoomHostAccessibility, owner: AnyObject, frame: CGRect, hitTest: ((CGPoint) -> Bool)?, hostedID: UInt64? = nil) -> Hosted {
         let isSecret = read.isSecure || isReadSecretly
-        let role = isSecret ? .secret : (read.role.flatMap { Self.hostedRoles[$0] } ?? viewSpeech?().role).map(Access.Role.init) ?? .group
-        var node = Access.Node(element: runtime.root, screen: self, role: role, frame: !frame.isEmpty && hitTest?(CGPoint(x: frame.midX, y: frame.midY)) == false ? .zero : frame,
-                               label: read.label ?? "", help: read.help ?? "", enabled: read.isEnabled, focused: read.isFocused, selected: read.isSelected ? true : nil, names: read.isEnabled ? read.actions.map(\.name) : [], owner: owner, hostedID: hostedID)
-        if role.holdsState { node.on = (read.value as? Bool) ?? (read.value as? Int).map { $0 != 0 } ?? false } else if !isSecret, let value = read.value { node.value = value as? String ?? (value as? NSAttributedString)?.string ?? "\(value)" }
-        if role == .text, !node.value.isEmpty {
-            (node.label, node.value) = (node.label.isEmpty || node.label == node.value ? node.value : node.label + ", " + node.value, "")
+        let offers: [(Bool, Access.Allowed)] = [(read.press != nil, .press), (read.showMenu != nil, .menu), (read.adjust != nil, .adjust), (read.reveal != nil, .reveal)]
+        let offered = offers.reduce(UInt32(0)) { $1.0 ? $0 | $1.1.rawValue : $0 }
+        let viewRole = viewSpeech?().role.map { Access.Role($0).rawValue }
+        let value: Value = switch isSecret ? nil : read.value {
+        case nil: .null
+        case let on as Bool: .bool(on)
+        case let number as Int: .int(number)
+        case let text as NSAttributedString: .string(text.string)
+        case let value?: .string(value as? String ?? "\(value)")
         }
-        if read.reveal != nil { node.allowed.insert(.reveal) }
-        if read.isEnabled {
-            if read.press != nil { node.allowed.insert(.press) }
-            if read.showMenu != nil { node.allowed.insert(.menu) }
-            if read.adjust != nil { node.allowed.insert(.adjust) }
-        }
+        let roles: [Value] = [read.role.map { .string($0) } ?? .null, viewRole.map { .int(Int($0)) } ?? .null]
+        let facts: [Value] = roles + [.bool(isSecret), .bool(read.isEnabled), .int(Int(offered)), .string(read.label ?? ""), value]
+        var node = Access.Node(element: runtime.root, screen: self, role: .group, frame: !frame.isEmpty && hitTest?(CGPoint(x: frame.midX, y: frame.midY)) == false ? .zero : frame,
+                               help: read.help ?? "", enabled: read.isEnabled, focused: read.isFocused, selected: read.isSelected ? true : nil, names: read.isEnabled ? read.actions.map(\.name) : [], owner: owner, hostedID: hostedID)
         node.act = { action, value, _ in
             switch action {
             case .press: _ = read.press?()
@@ -151,7 +151,19 @@ extension Screen {
             case .focus, .edit, .select: break
             }
         }
-        return node
+        return (node, .list(facts))
+    }
+
+    private func told(_ parts: [Hosted]) -> [Access.Node] {
+        let facts = parts.compactMap { $0.facts }
+        var told = facts.isEmpty ? nil : runtime.request([.string("hostedAccess"), .list(facts)], observing: true)
+        return parts.map { part, facts in
+            guard facts != nil, let role = told?.integer(4), let allowed = told?.integer(4), let on = told?.byte(), let label = told?.text(), let value = told?.text() else { return part }
+            var node = part
+            (node.role, node.allowed, node.on) = (Access.Role(rawValue: UInt32(role)) ?? .group, .init(rawValue: UInt32(allowed)), on == 0 ? nil : on == 2)
+            (node.label, node.value) = (label, value)
+            return node
+        }
     }
 }
 

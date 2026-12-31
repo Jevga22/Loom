@@ -143,17 +143,6 @@ fn screens(root: &str) -> String {
     text
 }
 
-fn paths(files: Vec<std::path::PathBuf>) -> String {
-    use loom_compiler::Value;
-    let values = files
-        .into_iter()
-        .map(|p| Value::string(&p.to_string_lossy()))
-        .collect();
-    let mut text = String::new();
-    loom_compiler::json::write_value(&Value::list(values), &mut text);
-    text
-}
-
 pub(crate) fn plan_move(id: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
     crate::bytes(|| {
         let (to, name) = str::from_utf8(input).ok()?.split_once('\n')?;
@@ -337,7 +326,6 @@ mod hosted {
                 )?;
                 Ok(encode(&report))
             }
-            "checkFiles" => check_files(request, directory()?).map(super::paths),
             "arguments" => {
                 use loom_tools::arguments::Arguments;
                 let args = words(request, "arguments")?;

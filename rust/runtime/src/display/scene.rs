@@ -2384,12 +2384,12 @@ impl PageLayout {
     }
 
     fn hosts_emitter(&self, kind: Kind, emitter: &super::sparks::Emitter) -> bool {
-        self.native_loops && kind == Kind::Particles && (self.hosts_emitters || self.limits.samples && !self.limits.draws_pins && emitter.loops_image())
+        self.native_loops && kind == Kind::Particles && (self.hosts_emitters.is_some() || self.limits.samples && !self.limits.draws_pins && emitter.loops_image())
     }
 
     /// Under an effect budget nothing but the host emits: particles on any other view stay undrawn.
     fn draws_emitter(&self, kind: Kind, emitter: &super::sparks::Emitter) -> bool {
-        !(self.native_loops && self.hosts_emitters) && !self.hosts_emitter(kind, emitter)
+        !(self.native_loops && self.hosts_emitters.is_some()) && !self.hosts_emitter(kind, emitter)
     }
 
     pub fn meter_needs_host(&self, element: u32) -> bool {

@@ -215,9 +215,9 @@ final class LoomFrameClock {
         case .native: rate = Double(LoomFramePacing.topRate)
         case let .fixed(value): rate = value
         }
-        let intervals = registry.intervals
+        var interval = registry.shortestInterval
         return loom_clock_schedule(screen, LoomFramePacing.topRate, LoomFramePacing.pacedScreenRate, rate == nil, rate ?? 0,
-                                   LoomFramePacing.systemCapped, pacer.divisor, registry.wantsFast, intervals, intervals.count,
+                                   LoomFramePacing.systemCapped, pacer.divisor, registry.wantsFast, &interval, registry.isEmpty ? 0 : 1,
                                    LoomFramePacing.lowPower, prioritizesScrollFrames)
     }
 

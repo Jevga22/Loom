@@ -13,7 +13,6 @@ typedef struct { uint64_t state; double time; intptr_t selected, hovered, parent
 typedef struct { LoomBridgeAnswer state; intptr_t row; uint8_t code; } LoomMenuAction;
 LoomMenuAction loom_menu_press(LoomMenuKey key, const uint8_t *_Nonnull text, size_t size, const uint32_t *_Nonnull lengths, size_t count);
 LoomMenuRoute loom_menu_route(uint64_t stack, uint32_t event, LoomMenuContext context, bool interacted);
-uint32_t loom_menu_monitor(bool same, bool drag, bool up);
 LoomMenuDimensions loom_menu_size(double width, double height, double minWidth, double maxHeight, double screenWidth, double screenHeight, const double *_Nonnull limits, size_t count);
 typedef struct { LoomControlRect frame; double width, gray, alpha, radius; } LoomMenuEdge;
 typedef struct { LoomControlRect shape, backdrop, effect, host, content, hits; LoomMenuEdge rim, hairline; double ground; } LoomMenuPanelLayout;
@@ -34,20 +33,10 @@ typedef struct { LoomControlRect shape; double width, height, x, y, anchorX, anc
 typedef struct { double fraction, x, y, scale, opacity, radius, outer; LoomControlRect rect; double fadeStart, fadeEnd; } LoomMenuFrame;
 typedef struct { size_t count; double seconds, band; bool unfolds, morphs; } LoomMenuGrown;
 LoomMenuGrown loom_menu_reveal(LoomMenuGrowth growth, const uint8_t *_Nonnull reveal, size_t size, LoomMenuFrame *_Nonnull frames, size_t room);
-typedef struct { intptr_t hovered, highlighted; bool stop; } LoomHitRow;
-LoomHitRow loom_menu_rows(uint64_t page, const uint8_t *_Nonnull rows, size_t count, double x, double y, bool highlight);
 intptr_t loom_menu_match(const uint8_t *_Nonnull rows, size_t count, uint8_t kind, intptr_t selected, bool repeated, bool plain);
 LoomBubbleFrame loom_menu_pose(double opened, double closed, double time, bool still, double radius, double width, double height);
-size_t loom_menu_title(size_t length, bool remove);
-bool loom_menu_return(bool down, uint16_t key);
 uint8_t loom_menu_command(uint32_t first, size_t length, uint16_t key, bool command);
 bool loom_menu_purify(const uint8_t *_Nonnull rows, size_t count, uint8_t *_Nonnull kept);
-typedef struct { double value, middle; bool valid; } LoomMenuSliderBounds;
-LoomMenuSliderBounds loom_menu_slider(double low, double high, double value, bool hasMid, double mid);
-double loom_menu_tile_size(double size);
-bool loom_menu_element_opens(bool hasMenu, bool disabled);
-intptr_t loom_menu_segment(double x, const LoomControlRect *_Nonnull frames, size_t count);
-LoomControlRect loom_menu_point(LoomControlRect frame, bool hasLocal, double lx, double ly);
 typedef struct { size_t start, end; } LoomMenuSpan;
 LoomMenuSpan loom_menu_typed(const uint8_t *_Nonnull text, size_t count);
 typedef struct { uint64_t id, source; uint32_t title, searchable, equivalent; uint8_t flags; } LoomMenuRowText;

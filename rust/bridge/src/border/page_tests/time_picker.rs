@@ -628,3 +628,95 @@ fn only_a_page_drawn_by_the_mac_tells_and_steps_its_time() {
 }
 
 const IS_MAC: bool = cfg!(target_os = "macos");
+
+const DIRECT: i64 = 1 << 25;
+const SHAPED: u32 = 1 << 7;
+
+fn direct(value: &str) -> Picker {
+    let page = Page::open(&source(value), DIRECT);
+    let surface = list(&[int(300), int(480), real(0.1), int(1), int(1), int(DIRECT), vec![0], int(1)]);
+    let command = [b"LPS1".to_vec(), packed(&[string("render"), surface, list(&[])])].concat();
+    assert!(!read(loom_page_advance(page.0, command.as_ptr(), command.len())).is_empty());
+    Picker::of(page)
+}
+
+fn editable(picker: &Picker) -> usize {
+    let reply = picker.page.ask(&[string("editing")]).unwrap();
+    u32::from_le_bytes(reply[8..12].try_into().unwrap()) as usize
+}
+
+#[test]
+fn the_picker_is_an_editor_of_the_direct_page() {
+    let picker = direct(TWO);
+    assert!(editable(&picker) > 48);
+    let reply = picker.page.ask(&[string("editing")]).unwrap();
+    assert_eq!(reply[12..20], picker.id.to_le_bytes());
+    let body: Vec<u32> = reply[20..48].chunks(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
+    assert_eq!(body, [0, 0, 0, 0, u32::MAX, u32::MAX, 0]);
+    assert!(editable(&Picker::open(TWO)) <= 48);
+}
+
+#[test]
+fn the_direct_page_types_tabs_and_leaves_commands_alone() {
+    let picker = direct(TWO);
+    let pressed = |code: i64, letter: &str, flags: i64| picker.send(&[int(11), int(code), string(letter), int(flags)])[4] & HANDLED;
+    assert_eq!(pressed(TAB, "\t", 1 << 20), 0);
+    assert_eq!(picker.text("1") & HANDLED, HANDLED);
+    assert_eq!(pressed(TAB, "\t", 0), HANDLED);
+    assert_eq!(picker.text("7") & HANDLED, HANDLED);
+    assert_eq!(picker.page.log(), "1:5 1:7 ");
+}
+
+#[test]
+fn the_direct_page_shapes_the_digits_without_a_host_control() {
+    let picker = direct(TWO);
+    let at = crate::with_page_snapshot(picker.page.0, |s| s.session.instances().iter().position(|item| item.identity.0 as i64 == picker.id)).flatten();
+    let parts = crate::mac_display::shown(picker.page.0, 2., at.unwrap() as u32);
+    assert!(parts.iter().all(|part| part.kind != 13));
+    let labels: Vec<&Part> = parts.iter().filter(|part| part.kind == 9).collect();
+    assert_eq!(labels.iter().map(|label| label.text.as_str()).collect::<Vec<_>>(), ["09", "05", ":"]);
+    assert!(labels.iter().all(|label| label.flags & SHAPED != 0));
+}
+
+#[test]
+fn an_editor_from_an_earlier_focus_types_nothing() {
+    let mut picker = direct(TWO);
+    let earlier = picker.editor.clone();
+    picker.leave();
+    picker.refocus();
+    picker.page.send(Some(&earlier), &[int(12), string("1")]);
+    assert_eq!(picker.page.log(), "");
+    picker.text("1");
+    assert_eq!(picker.page.log(), "1:5 ");
+}
+
+#[test]
+fn the_direct_page_moves_between_the_fields_with_the_arrows() {
+    let picker = direct(TWO);
+    assert_eq!(picker.key(RIGHT_ARROW, 0) & HANDLED, HANDLED);
+    picker.text("7");
+    assert_eq!(picker.key(LEFT_ARROW, 0) & HANDLED, HANDLED);
+    picker.text("1");
+    assert_eq!(picker.page.log(), "9:7 1:7 ");
+}
+
+#[test]
+fn a_click_between_the_fields_keeps_the_focused_field() {
+    let picker = direct(TWO);
+    let origin = picker.page.ask(&[string("bodyLayout"), string("time")]).unwrap();
+    let number = |at: usize| f64::from_le_bytes(origin[at..at + 8].try_into().unwrap());
+    let press = |x: f64| picker.page.send(None, &[int(16), vec![0], real(number(0) + x), real(number(8) + 15.), int(1), flag(false)]).unwrap()[4] & HANDLED;
+    assert_eq!(press(147.), HANDLED);
+    press(100.);
+    picker.text("7");
+    assert_eq!(picker.page.log(), "9:7 ");
+}
+
+#[test]
+fn a_resting_picker_of_the_direct_page_asks_for_no_frames() {
+    let picker = direct(TWO);
+    let schedule = || crate::page::motion_tests::schedule(picker.page.0);
+    assert_eq!(schedule(), (false, f64::INFINITY));
+    picker.leave();
+    assert_eq!(schedule(), (false, f64::INFINITY));
+}

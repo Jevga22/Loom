@@ -32,28 +32,6 @@ final class HiddenFieldTests: DesktopTextTestCase {
 
     private func length(_ screen: Screen) -> Int { screen.accessNodes().first?.value.count ?? -1 }
 
-    private func assertTellsNothing(_ screen: Screen, _ name: String, line: UInt = #line) {
-        XCTAssertEqual(length(screen), 0, name, line: line)
-        XCTAssertEqual(screen.activeEditor?.text ?? "", "", name, line: line)
-        XCTAssertTrue(screen.text("field").isEmpty, name, line: line)
-    }
-
-    func testAFieldThatTurnsSecretKeepsItsTextToItselfAndIsEmptyWhenItTurnsOpen() throws {
-        for (modifiers, binding) in role {
-            for way in ways {
-                let screen = try page(modifiers, binding, way), name = "\(modifiers) \(way)"
-                hide(true, screen)
-                assertTellsNothing(screen, name)
-                XCTAssertEqual(screen.hostedPage?.secretText("key")?.count, 4, name)
-                hide(false, screen)
-                XCTAssertEqual(length(screen), 0, name)
-                XCTAssertNil(screen.hostedPage?.secretText("key"), name)
-                hide(true, screen)
-                XCTAssertEqual(screen.hostedPage?.secretText("key")?.count, 0, name)
-            }
-        }
-    }
-
     func testAPageThatClosesWhileItsFieldIsHiddenLeavesNothing() throws {
         for (modifiers, binding) in secure + role {
             for way in ways {

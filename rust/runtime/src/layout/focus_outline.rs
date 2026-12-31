@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use super::{page::PageLayout, style::flag, tree::{Kind as Element, bit}};
+use super::{drafts::DraftField, page::PageLayout, style::flag, tree::{Kind as Element, bit}};
 use crate::controls::{
     Point,
     code_entry::{CodeEntry, TypedCode},
@@ -501,6 +501,7 @@ impl PageLayout {
             .rev()
             .find(|p| p.key == 63 && p.action.is_none())
             .is_some_and(|p| values.truth(p.value).unwrap_or(true));
+        let secret = secure || DraftField::secret_name(values, props).is_some();
         let typed = self.content(session, instance)?.0;
         let identity = node.identity;
         let old = match self.outline.as_ref() {
@@ -554,9 +555,10 @@ impl PageLayout {
                 && takes_removal(session, instance)
         };
         if let Some((typing, system)) = typing
-            && (waiting.is_some() || typing.identity == identity && (typing.secure() != secure || refilled(typing)))
+            && (waiting.is_some() || typing.identity == identity && (typing.secure() != secure || typing.secret != secret || refilled(typing)))
         {
             *typing = Typing::field(identity, &typed, edit.multiline, typing.editor.edit.limit, system, secure);
+            typing.secret = secret;
             let (anchor, caret) = if secure { edit.unmasked_selection(&typed) } else { (edit.anchor(), edit.caret()) };
             typing.editor.edit.select(anchor, caret);
         }

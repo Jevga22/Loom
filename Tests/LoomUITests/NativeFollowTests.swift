@@ -400,19 +400,27 @@ final class NativeFollowTests: LoomUITestCase {
         XCTAssertTrue(hub.dirty.isEmpty)
     }
 
-    func testNativesThatDoNotOptInAreLeftAloneEntirely() throws {
-        let source = try Self.fixture("media-slot-no-motion")
-        let view = try makeView(source, followsOpacity: false, followsMotion: false)
-        let feed = try XCTUnwrap(view.element(id: "feed")?.renderObject as? ScrollLayer)
-        view.runtime.set("show", .bool(true))
-        feed.add(CABasicAnimation(keyPath: "transform.translation.y"), forKey: "other")
-        view.updateNow()
-        let container = try XCTUnwrap(view.mediaContainers.values.first)
-        XCTAssertTrue(mirrors(container.layer).isEmpty)
-        XCTAssertTrue(natives(view).allSatisfy { mirrors($0.layer).isEmpty && $0.layer?.opacity == 1 })
-        XCTAssertFalse(view.renderer.followHub.active)
-        XCTAssertTrue(view.renderer.followHub.dirty.isEmpty)
-        XCTAssertEqual(view.renderer.followHub.walks, 0)
+    func testNativesThatDoNotOptInKeepTheirPlaceAndSizeUnderKeyframes() throws {
+        let isMoved = { (view: NSView) in (LoomSlotTrack.trackKeys + ["position"]).contains { view.layer?.animation(forKey: $0) != nil } }
+        for own in [".offset(x: 5, y: 5)", ".scale(2)"] {
+            let media = { (id: String) in "Media(\"\(id)\").id(\"\(id)\").frame(width: 20, height: 20)\(own).transition(\"fade|fade\")" }
+            let view = try makeView("state show = false; ZStack { \(media("a")); if show { \(media("b")) } }.keyframes(x: show ? [0, 60] : [], duration: 2)", scrolls: false, followsOpacity: false, followsMotion: false)
+            let rest = try XCTUnwrap(natives(view).first).frame
+            view.runtime.set("show", .bool(true))
+            view.updateNow()
+            XCTAssertEqual(natives(view).map(\.frame), [rest, rest], own)
+            XCTAssertFalse(natives(view).contains(where: isMoved), own)
+            view.adoptNative(EmptyControl(followsMotion: true), forElementId: "a")
+            XCTAssertEqual(natives(view).filter(isMoved).count, 1, own)
+            view.adoptNative(EmptyControl(), forElementId: "a")
+            XCTAssertTrue(natives(view).allSatisfy { $0.frame == rest && !isMoved($0) }, own)
+        }
+    }
+
+    func testNativesThatDoNotFollowMotionKeepTheOpacityAroundThem() throws {
+        let view = try makeView("ZStack { Media(\"a\").id(\"a\") }.pressScale(0.9).onTap { }.opacity(0.5)", scrolls: false, followsMotion: false)
+        view.adoptNative(EmptyControl(followsOpacity: true, followsMotion: true), forElementId: "a")
+        XCTAssertEqual(natives(view).map { $0.layer?.opacity }, [0.5])
     }
 
     func testMotionOnlyControlsFollowTranslationButNotOpacity() throws {

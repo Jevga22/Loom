@@ -56,6 +56,10 @@ struct Screen {
 
 impl Screen {
     fn open(source: &str, trust: Trust) -> Self {
+        Self::open_in(source, trust, false)
+    }
+
+    fn open_in(source: &str, trust: Trust, inactive: bool) -> Self {
         let options = Options {
             trust: loom_compiler::Trust::App,
             prelude: None,
@@ -66,8 +70,8 @@ impl Screen {
             pixels: false,
         };
         let bytes = loom_compiler::compile(source, &options).unwrap().document.encoded().unwrap();
-        let page = Page::open_owned(&bytes, trust, &[], &[], surface(0., false), &mut Blank).unwrap();
-        Self { page, inactive: false }
+        let page = Page::open_owned(&bytes, trust, &[], &[], surface(0., inactive), &mut Blank).unwrap();
+        Self { page, inactive }
     }
 
     fn play(&mut self, time: f64, events: &[Event<'_>]) {
@@ -432,6 +436,22 @@ fn a_burst_pauses_in_an_inactive_window_and_resumes_without_catching_up() {
     assert_eq!(screen.sparks(10.25), open(options).sparks(0.5));
     assert!(screen.sparks(12.).is_empty());
     assert_eq!(screen.wake(), None);
+}
+
+#[test]
+fn a_page_opened_in_an_inactive_window_starts_its_particles_when_it_becomes_active() {
+    let options = "birthRate: 8, lifetime: 2, velocity: 10, colors: [\"#ff000000\", \"#ff0000\", \"#ff000000\"], times: [0, 0.5, 1]";
+    let mut screen = Screen::open_in(&source(options), Trust::App, true);
+    let shows = |sparks: &[Spark]| sparks.iter().any(|spark| spark.ink[3] > 0.);
+    for time in [0., 0.5, 0.75] {
+        assert!(!shows(&screen.sparks(time)), "{time}");
+        assert_eq!(screen.wake(), None);
+    }
+    screen.inactive = false;
+    assert!(!shows(&screen.sparks(1.)));
+    let started = screen.sparks(1.75);
+    assert!(shows(&started));
+    assert_eq!(started, open(options).sparks(0.75));
 }
 
 #[test]
@@ -1013,6 +1033,7 @@ ZStack(alignment: .topLeading) {
 #[test]
 fn a_page_under_an_effect_budget_leaves_its_emitters_to_the_host() {
     let live = |now| Surface { renders_frames: false, ..surface(now, false) };
+    let budget = loom_runtime::display::EmitterBudget { seconds: 0.5, lifetime: 2., particles: 300. };
     let sources = [
         source("birthRate: 40, lifetime: 1"),
         "Rect().frame(width: 100, height: 100).particles(birthRate: 40, lifetime: 1)".to_owned(),
@@ -1022,10 +1043,10 @@ fn a_page_under_an_effect_budget_leaves_its_emitters_to_the_host() {
         screen.page.set_native_loops();
         screen.page.step(&[], &[], live(1.), &mut Blank).unwrap();
         assert!(screen.has_layer(), "{source}");
-        screen.page.set_hosts_emitters(true);
+        screen.page.set_hosts_emitters(Some(budget));
         screen.page.step(&[], &[], live(2.), &mut Blank).unwrap();
         assert!(!screen.has_layer(), "{source}");
-        screen.page.set_hosts_emitters(false);
+        screen.page.set_hosts_emitters(None);
         screen.page.step(&[], &[], live(3.), &mut Blank).unwrap();
         assert!(screen.has_layer(), "{source}");
     }

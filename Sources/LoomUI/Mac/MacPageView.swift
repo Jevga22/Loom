@@ -152,10 +152,10 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
                 guard let page = session.handle, let bytes = try? loom_page_element_into(page.id, instance, &unused, 0).bytes() else { return nil }
                 var reader = LoomRustReader(bytes)
                 if resource == .control {
-                    guard let element = reader.hostedLeaf(size: frame.size), element.kind == .particles else { return nil }
+                    guard bytes.first == NodeKind.particles.rawValue, let tail = reader.splitTail(), let element = reader.hostedLeaf(size: frame.size) else { return nil }
                     let layer = LoomLayer()
                     layer.bounds.size = frame.size
-                    renderer.applyEmitter(layer, element, hosted: true)
+                    renderer.applyEmitter(layer, element, LoomHostedEmitter.read(tail)?.emitter)
                     return layer
                 }
                 if resource == .glass || resource == .glassGroup {
@@ -204,13 +204,7 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
                     return LoomRustPage.directLeaf(text, renderer, resource, style, leaf.font, leaf.foreground, frame.size,
                                                    textFlags, slides: loom_page_text_slides(page.id, instance), always: true)
                 }
-                let label = CATextLayer()
-                guard let leaf = reader.hostedLeaf() else { return label }
-                let runs = leaf.textRuns
-                guard !runs.hasSpoiler else { return label }
-                label.string = LoomSpanShaper.attributed(runs.rich, font: leaf.style.font, color: leaf.style.foreground,
-                                                        theme: text.theme, resolvesInk: true)?.text
-                return label
+                return nil
             }
             if resource == .media, let element = slots.mounts[identity]?.element {
                 let previous = element.renderObject as? LoomHostedLayer
@@ -505,7 +499,11 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
     }
 
     private func present(appearance: Bool = false) {
-        guard let handle = session.handle, !bounds.isEmpty, page?.closed == false else { return }
+        guard let handle = session.handle, page?.closed == false else { return }
+        if bounds.isEmpty {
+            if session.hasPendingChanges { session.deferFlushForRust(); onUpdate?(LoomMetrics()) }
+            return
+        }
         if let window, text.scale != window.backingScaleFactor {
             text.scale = window.backingScaleFactor
             renderer.scale = text.scale
@@ -920,6 +918,7 @@ extension LoomMacPageView: LoomPageView, LoomHorizontalScrollConsumer, NSTextInp
     package override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
         _ = releaseKeys(nil)
+        send([.int(16), .null])
         return true
     }
 

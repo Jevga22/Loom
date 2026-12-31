@@ -9,12 +9,15 @@ import LoomUI
 
 final class DocumentMenu {
     struct Place {
-        var anchor: LoomMenuAnchorPlacement?
+        var anchor: (id: String, x: Double, y: Double)?
         var covered: CGRect?
 
         init(covering covered: CGRect? = nil) { self.covered = covered }
 
-        init(_ options: [String: Value]) { anchor = LoomMenuAnchorPlacement.parse(options) }
+        init(_ options: [String: Value]) {
+            guard let id = options["trailingAnchor"]?.asString, !id.isEmpty else { return }
+            anchor = (id, options["anchorX"]?.asFiniteDouble ?? 0, options["anchorY"]?.asFiniteDouble ?? 0)
+        }
     }
 
     struct Answers {
@@ -65,7 +68,7 @@ final class DocumentMenu {
                 Text(row.badge.text).font(size: 11, weight: .medium).color(row.badge.color).padding(h: 4).frame(minWidth: 16, height: 16).textAlign(.center).background(.accent).cornerRadius(8).margin(leading: 8, trailing: row.badge.gap)
             }
             if row.spinner != nil { Spinner().color(row.spinner.color).frame(width: row.spinner.width, height: row.spinner.height).margin(leading: 8, trailing: row.spinner.gap) }
-            if row.key != "" { Text(row.key).font(size: 13).color(.secondary).lineLimit(1).margin(leading: 20) }
+            if row.key != "" { Text(keyLabel(row.key)).font(size: 13).color(.secondary).lineLimit(1).margin(leading: 20) }
             if row.checked || row.preset != nil {
                 Path("M0 4.5L3 8L9 0.5").border(.accent, width: 1.5).lineCap("round").frame(width: 9, height: 8.5).opacity(!on(row) ? 0 : row.enabled ? 1 : 0.4).margin(leading: 14)
             }
@@ -101,7 +104,7 @@ final class DocumentMenu {
             Row(row: row, i: i).id("menu.\(i)")
         } else {
             Row(row: row, i: i).disabled(!row.enabled).pressOpacity(1).onTap { emit("menuPick", i) }.onMenu { if row.opens { emit("menuOpen", i) } }
-                .accessibility(row.name, role: "menuItem", value: row.detail, help: row.key, selected: row.checked || row.preset != nil ? on(row) : nil).id("menu.\(i)")
+                .accessibility(row.name, role: "menuItem", value: row.detail, help: keyLabel(row.key), selected: row.checked || row.preset != nil ? on(row) : nil).id("menu.\(i)")
         }
     }
     component Rows() { VStack(spacing: 0) { for row, i in items key i { Entry(row: row, i: i) } }.padding(v: 5).frame(minWidth: least).fillWidth() }
@@ -212,7 +215,7 @@ final class DocumentMenu {
     }
 
     private func trigger(at place: Place, on screen: Screen) -> CGPoint {
-        let target = place.anchor.flatMap { place in screen.anchorRect(id: place.trailingAnchor).map { (frame: $0, x: CGFloat(place.anchorX), y: CGFloat(place.anchorY)) } }
+        let target = place.anchor.flatMap { anchor in screen.anchorRect(id: anchor.id).map { (frame: $0, x: CGFloat(anchor.x), y: CGFloat(anchor.y)) } }
         func measured() -> LoomView? { try? .chrome(Self.chrome.get(), for: screen, state: ["items": .list(rows.map(\.data)), "least": .double(Double(place.covered?.width ?? 0))]) }
         if let covered = place.covered {
             if covered.size == .zero { return covered.origin }
@@ -246,7 +249,7 @@ final class DocumentMenu {
         func flag(_ name: String, _ missing: Bool = false) -> Bool { fields[name]?.isTruthy ?? missing }
         func text(_ name: String) -> String { fields[name]?.text ?? "" }
         let id = fields["id"] ?? .int(index), here = path + [id], submenu = read(fields["items"]?.asList ?? [], on: screen, under: here, &origins)
-        let slider = fields["slider"].flatMap(LoomMenuSlider.parse).map { Self.slider($0, on: screen) }, strip = fields["strip"].map { LoomMenuTile.parseStrip($0).map { Self.tile($0, on: screen) } }
+        let slider = fields["slider"].flatMap { Self.slider($0, on: screen) }, strip = fields["strip"].map { ($0.asList ?? []).compactMap { Self.tile($0, on: screen) } }
         guard !flag("omitEmpty") || !submenu.isEmpty, fields["strip"] == nil || strip?.isEmpty == false, fields["slider"] == nil || slider != nil else { return nil }
         let spans = fields["spans"].flatMap { LoomSpans.plainText($0).isEmpty ? nil : $0 }, name = fields["title"]?.text ?? spans.map(LoomSpans.plainText) ?? ""
         let heading = flag("header"), inert = heading || fields["follow"] != nil || slider != nil || strip != nil, enabled = flag("enabled", true), wrap = max(0, fields["wrap"]?.asFiniteDouble ?? 0)
@@ -257,7 +260,7 @@ final class DocumentMenu {
         var data: [String: Value] = [
             "id": id, "title": .string(shown), "name": .string(name), "separator": .bool(flag("separator")), "heading": .bool(heading), "enabled": .bool(enabled), "quiet": .bool(heading || !enabled),
             "red": .bool(flag("destructive")), "checked": .bool(flag("checked")), "picks": .bool(flag("picks", true)), "opens": .bool(!submenu.isEmpty), "strong": .bool(text("detail").isEmpty && !text("subtitle").isEmpty),
-            "detail": .string(text("detail").isEmpty ? text("subtitle") : text("detail")), "key": .string(LoomKeyNames.label(text("key"))), "wrap": .double(wrap), "lines": .int(wrap > 0 ? 0 : name.contains("\n") ? 2 : 1),
+            "detail": .string(text("detail").isEmpty ? text("subtitle") : text("detail")), "key": .string(text("key")), "wrap": .double(wrap), "lines": .int(wrap > 0 ? 0 : name.contains("\n") ? 2 : 1),
         ]
         (data["spans"], data["badge"], data["spinner"], data["slider"], data["strip"]) = (spans ?? .null, badge ?? .null, spinner, slider ?? .null, strip.map(Value.list) ?? .null)
         (data["follow"], data["preset"]) = (text("follow").isEmpty ? .null : fields["follow"], fields["sliderPreset"] ?? .null)
@@ -275,16 +278,27 @@ final class DocumentMenu {
         return (.string(isArt || name.hasPrefix("lottie:") ? name : "lottie:" + name), .bool(isArt))
     }
 
-    private static func slider(_ slider: LoomMenuSlider, on screen: Screen) -> Value {
-        let on = drawing(slider.icon, on: screen), off = drawing(slider.iconOff, on: screen)
-        return .record(["min": .double(slider.min), "max": .double(slider.max), "value": .double(slider.value), "mid": .double(slider.middle), "speed": .bool(slider.isSpeed),
-                        "name": slider.icon.isEmpty ? .null : on.name, "art": on.art, "off": off.name, "offArt": off.art, "change": slider.onChange.map(Value.string) ?? .null])
+    private static func slider(_ value: Value, on screen: Screen) -> Value? {
+        guard case let .record(fields) = value else { return nil }
+        let low = fields["min"]?.asFiniteDouble ?? 0, high = fields["max"]?.asFiniteDouble ?? 1
+        guard high > low else { return nil }
+        func held(_ name: String, _ missing: Double) -> Value { .double(fields[name]?.asFiniteDouble.map { min(max($0, low), high) } ?? missing) }
+        let icon = fields["icon"]?.text ?? "", muted = fields["iconOff"]?.text ?? fields["mutedIcon"]?.text ?? ""
+        let on = drawing(icon, on: screen), off = drawing(muted.isEmpty ? icon : muted, on: screen)
+        let change = fields["onChange"]?.asString.flatMap { $0.isEmpty ? nil : $0 }
+        return .record(["min": .double(low), "max": .double(high), "value": held("value", low), "mid": held("mid", low + (high - low) / 2), "speed": .bool(icon == "menu_speed"),
+                        "name": icon.isEmpty ? .null : on.name, "art": on.art, "off": off.name, "offArt": off.art, "change": change.map(Value.string) ?? .null])
     }
 
-    private static func tile(_ tile: LoomMenuTile, on screen: Screen) -> Value {
-        let shown = tile.kind == .icon ? drawing(tile.source, on: screen) : (name: .string(tile.source), art: .bool(tile.kind == .image))
-        let label = [tile.label, tile.id == .null ? "" : tile.id.text, tile.source].first { !$0.isEmpty } ?? ""
-        return .record(["id": tile.id, "name": shown.name, "art": shown.art, "size": .double(tile.size), "label": .string(label)])
+    private static func tile(_ value: Value, on screen: Screen) -> Value? {
+        guard case let .record(fields) = value else { return nil }
+        let id = fields["id"] ?? .null
+        let (kind, source) = ["media", "image", "icon"].lazy.map { ($0, fields[$0]?.text ?? "") }.first { !$0.1.isEmpty } ?? ("media", "")
+        guard id != .null || !source.isEmpty else { return nil }
+        let shown = kind == "icon" ? drawing(source, on: screen) : (name: .string(source), art: .bool(kind == "image"))
+        let size = fields["size"]?.asFiniteDouble.flatMap { $0 > 0 ? $0 : nil } ?? 26
+        let label = [fields["label"]?.text ?? "", id == .null ? "" : id.text, source].first { !$0.isEmpty } ?? ""
+        return .record(["id": id, "name": shown.name, "art": shown.art, "size": .double(size), "label": .string(label)])
     }
 
     static func implement(in registry: LoomLibraries) {

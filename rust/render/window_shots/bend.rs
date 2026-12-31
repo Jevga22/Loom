@@ -104,3 +104,35 @@ fn a_bend_inside_the_band_of_another_one_is_kept() {
     assert_eq!(nested(BENDS, BENDS), nested("", BENDS));
     assert_ne!(nested("", BENDS), nested("", ""));
 }
+
+#[test]
+fn text_bends_and_a_row_above_the_band_keeps_its_blend() {
+    let text: Vec<_> = (0..20).map(|at| format!("Text(\"Row {at} of the list\").font(size: 8).color(\"#ffffff\").frame(width: 160, height: 8)")).collect();
+    let text = |modifier: &str| shot(&scroll(&format!("VStack(spacing: 0) {{ {} }}", text.join(" ")), 72, modifier));
+    assert_ne!(text(""), text(BENDS));
+    let row = |mark: &str, modifier: &str| shot(&(scroll(&rows(3, mark), 72, modifier) + ".background(\"#336699\")"));
+    let (flat, bent) = (row(".blend(\"multiply\")", ""), row(".blend(\"multiply\")", BENDS));
+    assert_ne!(flat, bent);
+    assert_ne!(bent.rgb(80., 28.), row("", BENDS).rgb(80., 28.));
+    for y in 0..56 {
+        assert_eq!(flat.rgb(80., f64::from(y)), bent.rgb(80., f64::from(y)), "{y}");
+    }
+}
+
+#[test]
+fn a_row_that_leaves_bends_with_the_others_until_it_is_gone() {
+    for kind in ["fade", "slideBottom"] {
+        let shown = |modifier: &str, time: f64| {
+            let staying: Vec<_> = ["red", "blue"].repeat(4).into_iter().map(|color| block(color, 8)).collect();
+            let list = format!("VStack(spacing: 0) {{ {} if visible {{ {}.transition(\"{kind}/0.2/linear|{kind}/0.2/linear\") }} }}", staying.join(" "), block("green", 8));
+            let mut page = Shown::open(&format!("state visible = true\non hide() {{ visible = false }}\nZStack {{ VStack(spacing: 0) {{ {} {} }} }}.fillWidth().fillHeight()", scroll(&list, 72, modifier), block("clear", 28)), 160., 100., 2.);
+            page.at(1.).shot();
+            page.send_at(1., "hide", &[]).shot();
+            page.at(1. + time).shot()
+        };
+        for time in [0.05, 0.1, 0.15] {
+            assert_ne!(shown("", time), shown(BENDS, time), "{kind} {time}");
+        }
+        assert_eq!(distinct(&[0.05, 0.1, 0.15, 0.4].map(|time| shown(BENDS, time))), 4, "{kind}");
+    }
+}

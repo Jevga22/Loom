@@ -39,6 +39,7 @@ import LoomCore
 @_exported import struct LoomCore.LoomSourceFix
 @_exported import enum LoomCore.LoomSpans
 @_exported import enum LoomCore.LoomStandardLibrary
+@_exported import enum LoomCore.LoomText
 @_exported import enum LoomCore.LoomTextAlignment
 @_exported import enum LoomCore.LoomTrust
 @_exported import struct LoomCore.Node

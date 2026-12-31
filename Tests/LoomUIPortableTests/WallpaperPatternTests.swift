@@ -86,6 +86,8 @@ final class WallpaperPatternTests: XCTestCase {
         XCTAssertNil(pattern.image)
         XCTAssertNil(pattern.load("dots", from: source, size: size, scale: 2) {})
         XCTAssertEqual(source.loads.count, 2)
+        source.loads[1].deliver(dots, false)
+        XCTAssertNil(pattern.load("waves", from: source, size: size, scale: 2) {})
     }
 
     func testAPatternThatGoesAwayCancelsItsRequest() {

@@ -1,6 +1,7 @@
 mod prelude;
 
 use crate::{arguments::Arguments, check_command, runner::Fonts};
+use loom_compiler::command::{finish, print};
 
 use std::{
     fs,
@@ -242,15 +243,12 @@ pub fn run_with_desktop(
         }
         [cmd, args @ ..] if cmd == "find" => match crate::find::command(args) {
             Ok((text, ok)) => {
+                let status = exit(ok);
                 if !ok && cfg!(target_os = "macos") && !args.iter().any(|v| v == "--json") {
-                    eprintln!("{text}")
+                    eprintln!("{text}");
+                    status
                 } else {
-                    println!("{text}")
-                }
-                if ok {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
+                    line(&text, status)
                 }
             }
             Err(e) => command_result(args, Err(e)),
@@ -317,10 +315,7 @@ pub fn run_with_desktop(
         [cmd, args @ ..] if cmd == "drive" || cmd == "survey" => {
             use crate::runner::drive;
             let report = |result: Result<String, String>| match result {
-                Ok(text) => {
-                    println!("{text}");
-                    ExitCode::SUCCESS
-                }
+                Ok(text) => line(&text, ExitCode::SUCCESS),
                 Err(e) => {
                     eprintln!("{e}");
                     ExitCode::from(2)
@@ -363,27 +358,18 @@ pub fn run_with_desktop(
             };
             measured(&|fonts| match test(fonts) {
                 Ok(report) => {
-                    println!(
-                        "{}",
-                        if json {
-                            report.json()
-                        } else {
-                            report.summary()
-                        }
-                    );
-                    if report.failed() == 0 {
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::FAILURE
-                    }
+                    let status = exit(report.failed() == 0);
+                    let text = if json { report.json() } else { report.summary() };
+                    line(&text, status)
                 }
                 Err(error) => {
                     if json {
-                        println!("{{\"error\":{},\"ok\":false}}", quote(&error))
+                        let text = format!("{{\"error\":{},\"ok\":false}}", quote(&error));
+                        line(&text, ExitCode::FAILURE)
                     } else {
-                        eprintln!("{error}")
+                        eprintln!("{error}");
+                        ExitCode::FAILURE
                     }
-                    ExitCode::FAILURE
                 }
             })
         }
@@ -393,12 +379,7 @@ pub fn run_with_desktop(
                 return ExitCode::from(2);
             };
             let (success, message) = opts.run();
-            println!("{message}");
-            if success {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            line(&message, exit(success))
         }
         [cmd, args @ ..] if cmd == "mcp" => {
             let name = match args {
@@ -511,7 +492,7 @@ fn check_screen(
         error + if missing { "; pass --prelude with the app's prelude.loom" } else { "" }
     })?;
     if !report.is_clean() {
-        println!("{}", report.text());
+        print(&format!("{}\n", report.text())).map_err(|e| e.to_string())?;
     }
     if let Some(path) = json {
         fs::OpenOptions::new()
@@ -524,7 +505,7 @@ fn check_screen(
             .map_err(|e| format!("{path}: {e}"))?;
     }
     if let (Some(count), Some(folder)) = (report.saved(), request.pictures) {
-        println!("Saved {count} pictures in {folder}");
+        print(&format!("Saved {count} pictures in {folder}\n")).map_err(|e| e.to_string())?;
     }
     for run in report.runs() {
         eprintln!("{run}");
@@ -550,27 +531,30 @@ fn separate_report(report: &std::path::Path, pictures: &std::path::Path) -> Resu
 
 fn verdict(args: &[String], result: Result<(String, bool), String>) -> ExitCode {
     match result {
-        Ok((text, passed)) => {
-            println!("{text}");
-            if passed {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
+        Ok((text, passed)) => line(&text, exit(passed)),
         Err(e) => command_result(args, Err(e)),
     }
 }
 
+pub(crate) fn exit(ok: bool) -> ExitCode {
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn line(text: &str, status: ExitCode) -> ExitCode {
+    finish(&format!("{text}\n"), status)
+}
+
 fn command_result(args: &[String], result: Result<String, String>) -> ExitCode {
     match result {
-        Ok(message) => {
-            println!("{message}");
-            ExitCode::SUCCESS
-        }
+        Ok(message) => line(&message, ExitCode::SUCCESS),
         Err(e) => {
             if args.iter().any(|s| s == "--json") {
-                println!(r#"{{"error":{},"ok":false}}"#, crate::docs::quote(&e))
+                let text = format!(r#"{{"error":{},"ok":false}}"#, crate::docs::quote(&e));
+                return line(&text, ExitCode::FAILURE);
             } else if e.ends_with('\n') && !e.ends_with("\r\n") {
                 eprint!("{e}")
             } else {

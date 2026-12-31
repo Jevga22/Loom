@@ -450,6 +450,7 @@ impl Server {
                 let Some(mut doc) = self.docs.remove(uri) else {
                     return;
                 };
+                self.changed(uri);
                 if self.prelude.as_ref().is_some_and(|(u, _)| u == uri) {
                     self.prelude = None;
                     self.prelude_dirty = true;
@@ -479,8 +480,6 @@ impl Server {
                 }
                 editing.version = version;
                 self.docs.insert(uri.into(), doc);
-                self.dirty.retain(|s| s != uri);
-                self.changed(uri);
             }
             _ => {}
         }

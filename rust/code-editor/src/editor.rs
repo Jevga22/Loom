@@ -222,7 +222,7 @@ impl CodeEditor {
             "key" => self.key(text(value(0)), &Keys::new(items(values.last())), page),
             "edit" => self.entry(values.first(), page),
             "gutter" => {
-                let row = ((number(value(0)) - INSET.height) / CodeLayout::ROW_HEIGHT) as i64;
+                let row = ((number(value(0)) - INSET.height) / CodeLayout::ROW_HEIGHT).floor() as i64;
                 let line = usize::try_from(row).ok().and_then(|row| self.layout.rows().get(row)).map(|row| row.line);
                 if let Some(line) = line.filter(|line| self.marks.lines().contains_key(line)) {
                     self.reveal(line as i64, 1, page);

@@ -406,3 +406,54 @@ VStack(spacing: 8) {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_handler_that_rewrites_the_typed_text_sees_the_earlier_answer_and_the_final_text_is_asked_for_once() {
+    run(
+        "username",
+        &[
+            (
+                "username.loom",
+                r##"import api
+state username = ""
+state reply = "" from api.lookup(username)
+state atChange = ""
+VStack {
+    if username == "@ada" { Text("Checking") }
+    TextField("Username", text: $username).id("name").onChange {
+        atChange = reply
+        username = newValue == "@ada" ? "ada" : newValue
+    }
+}
+"##,
+            ),
+            (
+                "username.mock.json",
+                r##"{"libraries": {"api.lookup": {"byArgument": {"": "empty", "@ada": "raw", "ada": "normalized", "ada1": "appended"}}}}"##,
+            ),
+            (
+                "username.test.loom",
+                r##"test "each spelling is checked once" {
+    type("name", "@ada")
+    expect(username == "ada")
+    expect(atChange == "empty" && reply == "normalized")
+    expectCall("api.lookup", args: ["@ada"], count: 0)
+    expectCall("api.lookup", args: ["ada"], count: 1)
+    type("name", "1")
+    expect(username == "ada1")
+    expect(atChange == "normalized" && reply == "appended")
+    expectCall("api.lookup", args: ["ada1"], count: 1)
+}
+"##,
+            ),
+            (
+                "api.json",
+                r##"{
+  "name": "api", "summary": "Test API",
+  "functions": [{"name": "api.lookup", "parameters": ["name"], "optional": 0, "kind": "source", "access": "public", "summary": "Check name"}]
+}"##,
+            ),
+        ],
+        1,
+    );
+}

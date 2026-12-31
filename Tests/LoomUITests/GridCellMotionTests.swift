@@ -8,22 +8,20 @@ final class GridCellMotionTests: LoomUITestCase {
     private static let faces = ["😀", "🐻", "🍔", "⚽️", "🚗", "💡", "🔣", "Ab", "жук", "👩‍👩‍👧"]
     private let size = CGSize(width: 367, height: 400)
 
-    private func make(_ count: Int = 400, flattens: Bool = true, dark: Bool = false, boxed: Bool = false) throws -> LoomView {
+    private func make() throws -> LoomView {
         let view = LoomView(document: try LoomCompiler.compile("""
         state items = []
         ScrollView {
-            \(boxed ? "VStack {" : "")
             LazyGrid(columns: 7, spacing: 4, cellHeight: 44) {
                 for it in items key it.id {
                     ZStack { Text(it.title).font(size: 28) }.fillWidth().fillHeight().background(it.marked ? "accent@0.1" : "clear").cornerRadius(10).transition("pop").id("c\\(it.id)")
                 }
             }.padding(h: 8)
-            \(boxed ? "}.background(.surface)" : "")
         }.id("grid")
-        """), context: LoomUIContext(theme: dark ? .dark : .light, localize: { $0 }), frame: NSRect(origin: .zero, size: size))
+        """), context: LoomUIContext(theme: .light, localize: { $0 }), frame: NSRect(origin: .zero, size: size))
         view.renderer.scale = 2
         view.structuralAnimation = 0.25
-        try show(Array(0..<count), in: view, animated: false)
+        try show(Array(0..<400), in: view, animated: false)
         return view
     }
 

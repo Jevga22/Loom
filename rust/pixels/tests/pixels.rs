@@ -1,4 +1,5 @@
 use loom_pixels::{Area, Blur, Canvas, Error, Image, Page, Runs, blur, bounds, box_blur, coverage, draw};
+use std::ops::Range;
 
 struct Dice(u64);
 
@@ -252,6 +253,49 @@ fn broken_programs_are_refused() {
         let _ = draw(&mut pixels, &page, &program, &image, None);
         let _ = coverage(&program, 4, 4, false, &mut [0.0; 16]);
         let _ = bounds(&program);
+    }
+}
+
+#[test]
+fn round_joins_leave_the_flat_ends_of_lines_and_dashes_flat() {
+    use loom_pixels::{Cap, Element, Join, Pen, Place};
+
+    let place = Place { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 };
+    let draw = |path: &[Element], width: f64, dash: &[f64]| {
+        let pen = Pen { width, cap: Cap::Butt, join: Join::Round, miter_limit: 4.0 };
+        let mut canvas = Canvas::new(0, 0, 120, 120).expect("canvas");
+        canvas.stroke_path(path, [1.0; 4], &pen, 0.0..1.0, dash, &place, 1.0);
+        canvas.bytes().chunks(4).map(|pixel| f64::from(pixel[3]) / 255.0).collect::<Vec<_>>()
+    };
+    let corner = [Element::Move([10.0, 40.0]), Element::Line([60.0, 40.0]), Element::Line([60.0, 90.0])];
+    let shown = draw(&corner, 20.0, &[54.0, 100.0]);
+    let ink = |columns: Range<usize>, rows: Range<usize>| -> f64 {
+        rows.map(|row| shown[row * 120 + columns.start..row * 120 + columns.end].iter().sum::<f64>()).sum()
+    };
+    assert_eq!(ink(60..120, 44..120), 0.0, "the dash ends 4 pt below the corner");
+    assert_eq!(ink(60..70, 40..44), 40.0);
+    assert!((ink(60..120, 0..40) - 25.0 * std::f64::consts::PI).abs() < 1.0, "a quarter of a disc rounds the corner");
+    assert_eq!(ink(0..60, 0..120), 1000.0);
+
+    let bow = 0.552_284_749_8 * 40.0;
+    let arc = [
+        Element::Move([20.0, 60.0]),
+        Element::Curve([20.0, 60.0 - bow], [60.0 - bow, 20.0], [60.0, 20.0]),
+        Element::Curve([60.0 + bow, 20.0], [100.0, 60.0 - bow], [100.0, 60.0]),
+    ];
+    for (width, dash) in [(24.0, &[][..]), (16.0, &[6.0, 10.0]), (8.0, &[4.0, 4.0]), (12.0, &[2.0, 9.0, 5.0, 9.0])] {
+        let shown = draw(&arc, width, dash);
+        let below: f64 = shown[61 * 120..].iter().sum();
+        assert_eq!(below, 0.0, "{below} px of ink 1 pt under the ends of an arc, width {width}, dash {dash:?}");
+        let length = 40.0 * std::f64::consts::PI;
+        let (period, mut left, mut drawn) = (dash.iter().sum::<f64>(), length, 0.0);
+        for (index, part) in dash.iter().cycle().take(if period > 0.0 { 200 } else { 0 }).enumerate() {
+            drawn += if index % 2 == 0 { part.min(left) } else { 0.0 };
+            left = (left - part).max(0.0);
+        }
+        let expected = width * if dash.is_empty() { length } else { drawn };
+        let ink: f64 = shown.iter().sum();
+        assert!((ink / expected - 1.0).abs() < 0.03, "{ink} px of ink instead of {expected}, width {width}, dash {dash:?}");
     }
 }
 

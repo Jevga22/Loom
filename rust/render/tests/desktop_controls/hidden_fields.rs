@@ -40,6 +40,17 @@ impl Screen {
     fn told_length(&mut self) -> usize {
         self.spoken_rows()[0].value.chars().count()
     }
+
+    fn chord(&mut self, letter: &'static str, flags: u32) -> Option<String> {
+        let code = loom_runtime::controls::input_keys::code(letter).unwrap_or(0);
+        let copied = self.outcome(Typed::Key { code, letter: Some(letter), flags }).copied;
+        self.frame();
+        copied
+    }
+
+    fn held(&self, name: &str) -> Option<usize> {
+        self.page.secret_text(name).map(|text| text.chars().count())
+    }
 }
 
 #[test]
@@ -66,8 +77,7 @@ fn undo_after_hiding_tells_nothing() {
             let mut screen = typed_in(kind, way);
             screen.conceal(true);
             for flags in [COMMAND, COMMAND, COMMAND | SHIFT] {
-                screen.typed(Typed::Key { code: loom_runtime::controls::input_keys::code("z").unwrap_or(0), letter: Some("z"), flags });
-                screen.frame();
+                screen.chord("z", flags);
                 assert_eq!(screen.told_length(), 0, "{kind:?} {way}");
             }
         }
@@ -87,4 +97,73 @@ fn a_hidden_field_keeps_its_text_without_the_focus() {
             assert_eq!(screen.told_length(), 4, "{kind:?} {way}");
         }
     }
+}
+
+#[test]
+fn a_field_that_changes_its_kind_starts_empty() {
+    for kind in ROLE {
+        for way in WAYS {
+            let mut screen = typed_in(kind, way);
+            screen.conceal(true);
+            assert_eq!(screen.told_length(), 0, "{kind:?} {way}");
+            assert_eq!(screen.held("key"), Some(4), "{kind:?} {way}");
+            screen.conceal(false);
+            assert_eq!(screen.told_length(), 0, "{kind:?} {way}");
+            assert_eq!(screen.held("key"), None, "{kind:?} {way}");
+            screen.conceal(true);
+            assert_eq!(screen.held("key"), Some(0), "{kind:?} {way}");
+        }
+    }
+}
+
+#[test]
+fn a_field_that_changed_its_kind_gives_nothing_back() {
+    for kind in ROLE {
+        for way in WAYS {
+            let mut screen = typed_in(kind, way);
+            screen.conceal(true);
+            let stored = screen.outcome(Typed::Text("xy")).stored;
+            assert!(stored.is_none(), "{kind:?} {way}");
+            screen.frame();
+            assert_eq!(screen.held("key"), Some(6), "{kind:?} {way}");
+            screen.conceal(false);
+            for (letter, flags) in [("a", COMMAND), ("c", COMMAND), ("z", COMMAND), ("z", COMMAND), ("z", COMMAND | SHIFT)] {
+                assert_eq!(screen.chord(letter, flags), None, "{kind:?} {way} {letter}");
+                assert_eq!(screen.told_length(), 0, "{kind:?} {way} {letter}");
+                assert_eq!(screen.page.field_edit().map(|edit| edit.text()), Some(""), "{kind:?} {way} {letter}");
+            }
+            screen.write("new");
+            assert_eq!(screen.told_length(), 3, "{kind:?} {way}");
+        }
+    }
+}
+
+#[test]
+fn a_field_that_changed_its_kind_without_the_focus_starts_empty() {
+    for kind in ROLE {
+        let mut screen = typed_in(kind, true);
+        for hidden in [true, false] {
+            screen.typed(Typed::Find(InputTarget::Name("other"), Found::Caret));
+            screen.conceal(hidden);
+            screen.typed(Typed::Find(InputTarget::Name("field"), Found::Caret));
+            screen.frame();
+            screen.chord("z", COMMAND);
+            assert_eq!(screen.told_length(), 0, "{kind:?} {hidden}");
+        }
+    }
+}
+
+#[test]
+fn a_new_field_does_not_take_the_text_of_one_that_changed_its_kind() {
+    let source = r#"state hidden = false
+        state again = false
+        VStack { TextField("Input").secretField(hidden ? "key" : "").id("field"); if again { TextField("Again").id("field") } }"#;
+    let mut screen = Screen::open(source, surface(300., 100.));
+    screen.typed(Typed::Find(InputTarget::Name("field"), Found::Caret));
+    screen.write("open");
+    screen.conceal(true);
+    screen.set("again", Input::Bool(true));
+    screen.frame();
+    assert_eq!(screen.spoken_rows()[1].value, "");
+    assert_eq!(screen.held("key"), Some(4));
 }

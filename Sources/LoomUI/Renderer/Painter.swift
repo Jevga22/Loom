@@ -45,7 +45,6 @@ public final class Painter {
 
     var themePattern: (image: LoomPixelImage, picture: OwnedDerivedImage, turn: Int)?
     var below: CGFloat = 0
-    public var hovered: Element?
     var flights: Flights?
     public var pressed: Element?
     var scrub: (element: Element, fraction: Double)?
@@ -71,16 +70,11 @@ public final class Painter {
     var toggleDrag: LoomToggleDrag.Session?
     var toggleChoices: [ObjectIdentifier: LoomToggleChoice] = [:]
     let texts = FieldTexts()
-    var hoveredChart: Element?
-    var chartPointer = CGPoint.zero
     var menu: EditMenu? { didSet { if menu == nil, oldValue?.isReady == true { closingMenu = oldValue } } }
     var closingMenu: EditMenu?
     weak var leftPress: Element?
     var hoverColored: Element?
     var hoverContent: Element?
-    let hoverColors: Bool
-    let hasCharts: Bool
-    let stateContent: Bool
     var scrolled: (element: Element, at: Double)?
     let bar = ScrollBar()
     let swipes: RowSwipes
@@ -106,9 +100,6 @@ public final class Painter {
     init(type: Typesetter, images: Images, clock: Clock = Clock(), document: Document) {
         self.document = document
         self.clock = clock
-        hoverColors = document.uses(.hoverColor)
-        hasCharts = document.has(.chart) || document.has(.pieChart)
-        stateContent = document.uses(.hoverImage, .pressImage, .hoverTint, .pressTint)
         swipes = RowSwipes(clock: clock)
         self.type = type
         self.images = images

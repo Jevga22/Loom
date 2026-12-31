@@ -34,6 +34,10 @@ impl Numbers {
         self.attributes.insert(number, attribute);
     }
 
+    pub fn remove(&mut self, number: u32) {
+        self.attributes.remove(&number);
+    }
+
     pub fn attribute(&self, number: u32) -> Attribute {
         let unknown = Attribute { next: number, without_link: number, ..Attribute::default() };
         self.attributes.get(&number).copied().unwrap_or(unknown)

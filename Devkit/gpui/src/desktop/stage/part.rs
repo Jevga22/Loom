@@ -1127,6 +1127,51 @@ impl Scene {
         self.parts.iter().filter(is_in).filter_map(|part| Some((&part.items, part.shown.as_ref()?)))
     }
 
+    #[cfg(feature = "desktop")]
+    pub(super) fn leaving(&self, items: &Range<usize>, moves: impl Fn(&Range<usize>) -> bool) -> Option<Self> {
+        let is_in = |part: &Part| !part.items.is_empty() && items.start <= part.items.start && part.items.end <= items.end;
+        let goes_on = |part: &&Part| is_in(part) && match &part.draw {
+            Draw::Particles(step, _) => !step.is_leaf() || !moves(&part.items),
+            Draw::Arc(_) => true,
+            Draw::Dust(step, _) => !step.hosted(),
+            _ => false,
+        };
+        let mut scene = Self::default();
+        scene.parts = self.parts.iter().filter(goes_on).cloned().collect();
+        if scene.parts.is_empty() && self.cycles_in(items).is_empty() && !self.arcs().iter().any(|arc| items.contains(&arc.item)) {
+            return None;
+        }
+        scene.frame = self.frame.clone();
+        Some(scene)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn leaves(&self) -> impl Iterator<Item = &Range<usize>> {
+        self.parts.iter().filter(|part| matches!(&part.draw, Draw::Particles(step, _) if step.is_leaf())).map(|part| &part.items)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn played(&self, items: &Range<usize>, time: f64) -> Vec<(Range<usize>, Rc<Frame>)> {
+        let mut turned = Vec::new();
+        for part in &self.parts {
+            let mut part = part.clone();
+            if !part.suspended() && part.play(time, self) && let Some(frame) = part.shown.as_ref().and_then(|shown| shown.frame.clone()) {
+                turned.push((part.items, frame));
+            }
+        }
+        for arc in self.arcs().iter().filter(|arc| items.contains(&arc.item)) {
+            let shown = arc.play_group(time, &self.items()[arc.items()]);
+            turned.extend(shown.and_then(|shown| Some((arc.items(), shown.frame.clone()?))));
+        }
+        for cycling in self.cycles_in(items) {
+            let Some(mut item) = self.items()[cycling.item].copied() else { continue };
+            if let Shape::Path(_, fill) = &mut item.shape { *fill = super::Fill::Solid(cycling.color(self.colors(), time)); }
+            turned.push((cycling.items(), Rc::new(Frame { items: vec![item], ..Default::default() })));
+        }
+        turned.sort_by_key(|(items, _)| items.start);
+        turned
+    }
+
     pub(super) fn shows_part(&self, part: &Part) -> bool {
         !self.is_behind(&part.items) && self.frame.as_ref().is_none_or(|frame| part.in_view(frame, self.scroll.as_ref()))
     }
