@@ -10,7 +10,7 @@ extension Screen {
 
     #if LOOM_PORTABLE
     func setPhysicsBudget() -> Bool {
-        runtime.setPhysicsBudget(effectBudget, focused: painter.isActive() && painter.glass.keyWindow(), visible: loomIsVisible)
+        runtime.setPhysicsBudget(effectBudget, focused: painter.isActive() && painter.keyWindow(), visible: loomIsVisible)
     }
     #endif
 

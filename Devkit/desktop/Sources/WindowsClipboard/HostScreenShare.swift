@@ -3,48 +3,39 @@ import CLoomHost
 import Foundation
 import HostInput
 import PlatformServices
-import PlatformWindows
 
-final class HostScreenShare: WindowsShareHost {
+final class HostScreenShare: PlatformListedScreenSharing {
     private static let lock = NSLock()
-    private static var monitors: [WindowsMonitor?] = []
-    private let shell = HostProcessShell()
+    private static var listed: (screens: [PlatformShareSource], windows: [PlatformShareSource]) = ([], [])
 
-    var currentProcessIdentifier: Int32 { ProcessInfo.processInfo.processIdentifier }
-
-    func monitorsOfDisplayDevices() -> [WindowsMonitor?] {
+    func currentSources() -> (screens: [PlatformShareSource], windows: [PlatformShareSource]) {
         Self.lock.withLock {
-            Self.monitors = []
-            loom_displays_list { path, display in
-                let bounds = WindowsRect(left: Int(display.left), top: Int(display.top), right: Int(display.right), bottom: Int(display.bottom))
-                let work = WindowsRect(left: Int(display.work_left), top: Int(display.work_top), right: Int(display.work_right), bottom: Int(display.work_bottom))
-                HostScreenShare.monitors.append(path.map { WindowsMonitor(devicePath: String(cString: $0), bounds: bounds, workArea: work, dpi: Int(display.dpi),
-                                                                          refreshRate: Double(display.refresh), isPrimary: display.primary) })
+            Self.listed = ([], [])
+            loom_screen_share_list { source, title in
+                let kind: PlatformShareSource.Kind = source.kind == .screen ? .screen : .window
+                let shared = PlatformShareSource(id: PlatformShareSource.identifier(kind, Int(source.number)), kind: kind, title: String(cString: title),
+                                                 pixelWidth: Int(source.width), pixelHeight: Int(source.height))
+                if kind == .screen { HostScreenShare.listed.screens.append(shared) } else { HostScreenShare.listed.windows.append(shared) }
             }
-            return Self.monitors
+            return Self.listed
         }
     }
 
-    func windowsFromFrontToBack() -> [WindowsShareWindow] { shell.visibleWindows() }
-    func answers(_ window: UInt, withinMilliseconds limit: UInt32) -> Bool { loom_screen_share_answers(UInt64(window), limit) }
-    func title(of window: UInt) -> String { shell.title(of: window) ?? "" }
+    func repeatReading(_ read: @escaping () -> Void) -> PlatformObservation { WindowsPlatform.repeating(every: 2, read) }
 
-    func capture(_ target: WindowsShareTarget, _ settings: PlatformSharePreviewSettings,
-                 receive: @escaping (PlatformCameraEvent) -> Void) -> PlatformObservation? {
-        var share = LoomScreenShare(window: 0, device: .max,
+    func preview(of id: String, _ settings: PlatformSharePreviewSettings) -> PlatformSharePreview? {
+        guard let target = PlatformShareSource.target(of: id), let surface = WindowsPlatform.makeSharePreview() else { return nil }
+        let share = LoomScreenShare(window: target.kind == .window ? UInt64(bitPattern: Int64(target.number)) : 0,
+                                    device: target.kind == .screen ? UInt32(clamping: target.number) : .max,
                                     width: UInt32(clamping: settings.maximumWidth), height: UInt32(clamping: settings.maximumHeight),
                                     frames_per_second: settings.framesPerSecond, cursor: settings.showsCursor)
-        switch target {
-        case let .screen(device): share.device = UInt32(exactly: device) ?? .max
-        case let .window(handle): share.window = UInt64(handle)
-        }
-        var started = true
-        let observation = CameraFrames.observe(receive) { started = loom_screen_share_start($0, share, CameraFrames.frame, CameraFrames.finish) }
-        guard started else {
+        return PortableCameraPreview(surface) { receive in
+            var started = true
+            let observation = CameraFrames.observe(receive) { started = loom_screen_share_start($0, share, CameraFrames.frame, CameraFrames.finish) }
+            if started { return observation }
             observation.cancel()
             return nil
         }
-        return observation
     }
 }
 #endif

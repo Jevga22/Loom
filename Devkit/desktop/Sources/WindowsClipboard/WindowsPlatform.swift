@@ -110,7 +110,7 @@ public final class WindowsPlatform: HostServices {
         shell.linkHandler = links
         workspace = HostWorkspace(shell)
         screens = HostDisplays()
-        screenSharing = WindowsScreenSharing(host: HostScreenShare(), makeSurface: Self.makeSharePreview, schedule: { Self.repeating(every: 2, $0) })
+        screenSharing = HostScreenShare()
         captureProtection = WindowsCaptureProtection(build: ProcessInfo.processInfo.operatingSystemVersion.patchVersion) { loom_shield_window(UInt64($0), $1) }
         filePanels = HostFileDialogs(window: { [weak appHost] in appHost?.activeWindowHandle ?? 0 }, deliver: Self.onMain)
         filePreviews = HostFilePreviews(workspace: workspace, window: { [weak appHost] in appHost?.activeWindowHandle ?? 0 })

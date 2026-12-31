@@ -48,7 +48,7 @@ final class RustHostedPicksTests: XCTestCase {
         let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: size, state: [:], rightToLeft: rtl)
         screen.host = app
         screen.clock.uptime = { [unowned self] in self.time }
-        screen.painter.glass.keyWindow = { true }
+        screen.painter.keyWindow = { true }
         screen.hear { [unowned self] name, values in self.told.append(([name] + values.map(\.text)).joined(separator: " ")) }
         return screen
     }

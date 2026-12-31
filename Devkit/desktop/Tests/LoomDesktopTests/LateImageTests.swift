@@ -72,7 +72,7 @@ final class LateImageTests: ScreenTestCase {
         album[name] = arrivals[-1]
         let screen = try screen(rows(row))
         screen.painter.reusesRows = reuses
-        (screen.painter.isActive, screen.painter.glass.keyWindow) = ({ true }, { true })
+        (screen.painter.isActive, screen.painter.keyWindow) = ({ true }, { true })
         let picture = try shot(screen, steps: 9) { [unowned self] step in
             screen.change(0) { $0.set("step", .int(step)) }
             guard let arrived = arrivals[step] else { return }

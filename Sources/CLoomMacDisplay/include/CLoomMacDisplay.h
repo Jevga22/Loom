@@ -76,7 +76,7 @@ typedef struct { double distance; uint64_t revision; uint32_t scroll; bool slid,
 - (void)routePage:(uint64_t)page index:(NSUInteger)index node:(uint32_t)node ordinal:(uint32_t)ordinal NS_SWIFT_NAME(route(page:index:node:ordinal:));
 @property (nonatomic) BOOL requiresResolvedPictures;
 @property (nonatomic) BOOL providesTextFields;
-@property (nonatomic, copy, nullable) CALayer *_Nullable (^resourceLayer)(LoomMacResource resource, uint64_t identity, uint32_t instance, NSString *name, CGRect frame);
+@property (nonatomic, copy, nullable) id _Nullable (^resourceLayer)(LoomMacResource resource, uint64_t identity, uint32_t instance, NSString *name, CGRect frame, BOOL checkmark);
 @property (nonatomic, copy, nullable) void (^glassPress)(CALayer *layer, CGFloat scale, CGFloat dx, CGFloat dy);
 @property (nonatomic, copy, nullable) void (^thumbLens)(CALayer *host, CGRect frame, CGFloat progress, CGFloat scale, uint32_t flags, CGRect bounds, CGRect mask, CGFloat cornerRadius);
 @property (nonatomic, copy, nullable) id _Nullable (^resourceContent)(LoomMacResource resource, uint64_t identity, uint32_t instance, CGRect frame, uint32_t textFlags);

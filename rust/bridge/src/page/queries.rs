@@ -955,6 +955,18 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             w.count(retained)?;
         }
         [Input::Text("needsWallpaper")] => w.byte(page.snapshot().ok()?.layout.needs_theme_wallpaper().into())?,
+        [Input::Text("listHeight"), name, Input::Bool(outside)] => {
+            let snapshot = page.snapshot().ok()?;
+            let height = super::text(name).and_then(|id| page.scroll_instance(Some(id))).or_else(|| page.scroll_instance(None))
+                .and_then(|index| snapshot.layout.element(index as usize))
+                .and_then(|element| {
+                    let tree = &snapshot.layout.layout.tree;
+                    let scroll = tree.scroll(element)?;
+                    let extra = if outside { (snapshot.viewport.height - tree.n(element).frame.height).max(0.) } else { 0. };
+                    Some(extra + scroll.content.height - scroll.inset_top - scroll.inset_bottom)
+                });
+            w.floats(&[height.unwrap_or_default()])?;
+        }
         [Input::Text("leaving")] => w.byte(page.snapshot().ok()?.display.drawing().is_some_and(|scene| scene.exits.is_leaving()).into())?,
         [Input::Text("wallpaperPhase"), Input::Text(id)] => {
             let at = page.named_instance(id)?;
@@ -5908,6 +5920,22 @@ fn reveal_flash_covers_a_rows_separator_and_stays_inside_its_rounded_card() {
         assert_eq!(&flash[32..40], &card[8..16]);
         assert_eq!([read(0) - read(40), read(8) - read(48), read(16), read(24)], [0., y, 120., 41.]);
     }
+    assert!(crate::free(id));
+}
+
+#[test]
+fn list_height_uses_the_named_scroller_or_the_first_vertical_scroll() {
+    let id = super::motion_tests::test_page(r#"
+        VStack(spacing: 0) {
+            ScrollView { Rect().frame(width: 30, height: 73) }.frame(width: 30, height: 25)
+            ScrollView { Rect().frame(width: 30, height: 116) }.frame(width: 30, height: 25).id("lower")
+        }
+    "#);
+    let height = |name, outside| f64::from_le_bytes(query(id, &[Input::Text("listHeight"), name, Input::Bool(outside)]).unwrap().try_into().unwrap());
+    assert_eq!(height(Input::Null, false), 73.);
+    assert_eq!(height(Input::Text("absent"), false), 73.);
+    assert_eq!(height(Input::Text("lower"), false), 116.);
+    assert!(height(Input::Text("lower"), true) > 116.);
     assert!(crate::free(id));
 }
 

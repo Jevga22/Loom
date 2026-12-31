@@ -91,7 +91,6 @@ final class KeyboardFocusTests: DesktopTextTestCase {
             ZStack {}.frame(width: 80, height: 40).glass(radius: 20, interactive: true).onTap { emit("glass") }.id("glass")
         }.frame(width: 400, height: 300)
         """, size: size)
-        screen.painter.glass.send = { _ in true }
         screen.frame(size, scale: 1, time: 0)
         func lenses() -> LoomRustReader? { screen.hostedPage?.observe([.string("glassSegments"), .string("tabs")]) }
         var rendered = lenses()

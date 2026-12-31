@@ -92,7 +92,7 @@ final class PieChartTests: ScreenTestCase {
         try Data(#"PieChart([["id": "a", "count": 3, "color": "red", "particle": "star"], ["id": "b", "count": 1, "color": "blue"]], text: "4").frame(width: 300, height: 200)"#.utf8).write(to: file)
         let screen = try Screen(Options([file.path, "--icons", folder.path]))
         var isActive = true
-        screen.painter.glass.keyWindow = { isActive }
+        screen.painter.keyWindow = { isActive }
         settle(screen)
         XCTAssertEqual(screen.hostedPage?.nextWake, 1.0 / 60)
         let moving = try pie(screen).drift

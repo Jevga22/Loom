@@ -255,11 +255,11 @@ mod tests {
         let mut player = Player::new();
         player.allow(true, false, true);
         assert!(player.calls().is_empty());
-        player.publish(NowPlaying { title: "So\0ng".into(), ..song(60.0, 1.5, 2.0) });
+        player.publish(NowPlaying { title: "So\0n\0\u{301}g".into(), artist: Some("Ar\0\u{301}tist".into()), ..song(60.0, 1.5, 2.0) });
         assert_eq!(player.calls(), [EVERYTHING]);
         let track = player.shown();
         assert_eq!((track.state, track.rate, track.kind), (LoomPlayerState::Playing, 2.0, LoomPlayerKind::Audio));
-        assert_eq!((track.title.as_str(), track.artist.as_str(), track.next, track.previous), ("Song", "Artist", true, false));
+        assert_eq!((track.title.as_str(), track.artist.as_str(), track.next, track.previous), ("Son\u{301}g", "Ar\u{301}tist", true, false));
         assert_eq!((track.position, track.end, track.seek_range()), (15_000_000, 600_000_000, (0, 600_000_000)));
         player.publish(NowPlaying { artist: None, kind: LoomPlayerKind::Video, state: LoomPlayerState::Stopped, ..song(60.0, 0.0, 0.0) });
         let track = player.shown();
@@ -438,6 +438,20 @@ mod tests {
         player.publish(song(60.0, 0.0, 1.0));
         assert_eq!(player.calls(), [EVERYTHING]);
         assert_eq!(player.session.press(Button::Play), Some(Kind::Play));
+    }
+
+    #[test]
+    fn refused_artwork_is_sent_again_and_leaves_with_the_item() {
+        let mut player = Player::new();
+        let red: Artwork = (1, 1, vec![255, 0, 0, 255]);
+        player.panel.refuses = true;
+        player.publish_with(song(60.0, 0.0, 1.0), Some(Some(red.clone())));
+        player.panel.refuses = false;
+        player.sync();
+        assert_eq!(player.calls(), [EVERYTHING; 2]);
+        assert_eq!(player.panel.covers, [Some(red.clone()), Some(red)]);
+        player.withdraw();
+        assert!(player.session.artwork.is_none());
     }
 
     #[test]

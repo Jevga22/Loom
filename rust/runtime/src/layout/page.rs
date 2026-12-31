@@ -3188,7 +3188,7 @@ impl PageLayout {
         let bound = &self.bound;
         let host_texts = &self.host_texts;
         let host_text_layouts = &self.host_text_layouts;
-        let mut walk = |start: u32, skip_bounds: bool| {
+        let mut walk = |start: u32, bound_set: Option<&crate::hashing::Set<u32>>, skip_bounds: bool| {
             stack.clear();
             stack.push(start);
             while let Some(e) = stack.pop() {
@@ -3256,7 +3256,12 @@ impl PageLayout {
                     }
                 }
                 for &c in tree.children(e).iter().rev() {
-                    if skip_bounds && tree.boundaries.iter().any(|b| b.element == c) {
+                    if skip_bounds
+                        && match bound_set {
+                            Some(set) => set.contains(&c),
+                            None => tree.boundaries.iter().any(|b| b.element == c),
+                        }
+                    {
                         continue;
                     }
                     stack.push(c);
@@ -3264,10 +3269,12 @@ impl PageLayout {
             }
         };
         for boundary in &tree.boundaries {
-            walk(boundary.element, false);
+            walk(boundary.element, None, false);
         }
         if self.root != NIL && tree.n(self.root).has(bit::PENDING) {
-            walk(self.root, has_bounds);
+            let bound_set = (tree.boundaries.len() >= 16)
+                .then(|| tree.boundaries.iter().map(|b| b.element).collect());
+            walk(self.root, bound_set.as_ref(), has_bounds);
         }
         self.scratch.prep = prep;
         self.scratch.prep_stack = stack;

@@ -257,6 +257,20 @@ impl Scope {
         self.0.parent.as_ref().is_some_and(|p| p.declares_own(name))
     }
 
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        let mut scope = self.clone();
+        loop {
+            if scope.declares_own(name) {
+                return true;
+            }
+            while let Some(parent) = scope.0.parent.clone() {
+                scope = parent;
+            }
+            let Some(caller) = scope.0.caller.borrow().clone() else { return false };
+            scope = caller;
+        }
+    }
+
     pub(crate) fn lookup_param(&self, name: &str) -> Option<(Rc<Ast>, Scope)> {
         let name = &*loom_strings::canonical(name);
         if self.0.locals.borrow().contains_key(name) {

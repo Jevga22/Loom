@@ -701,4 +701,22 @@ mod tests {
         lines.placeholder_limit = Some(2);
         assert_eq!(lines.limit(), 2);
     }
+
+    #[test]
+    fn dots_have_appkit_metrics() {
+        let mut lines = FieldLines {
+            masked: false,
+            kind: Kind::TextField,
+            multiline: false,
+            placeholder_limit: None,
+        };
+        assert!(lines.dots(13., 400.).is_none());
+        lines.masked = true;
+        for (size, weight, diameter, rise) in [(13., 400., 5.54, 4.58), (17., 400., 7.24, 5.99), (13., 700., 6.39, 4.58)] {
+            let dots = lines.dots(size, weight).unwrap();
+            assert!((dots.diameter - diameter).abs() <= 0.02, "{size} {weight}: {}", dots.diameter);
+            assert!((dots.rise - rise).abs() <= 0.02, "{size} {weight}: {}", dots.rise);
+            assert!(dots.kern > 0., "{size} {weight}: {}", dots.kern);
+        }
+    }
 }

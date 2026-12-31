@@ -69,7 +69,7 @@ final class ParticlesTests: XCTestCase {
         let screen = try open(options)
         let before = try step(screen, 0.25).sparks
         XCTAssertNotNil(screen.hostedPage?.nextWake)
-        screen.painter.glass.keyWindow = { false }
+        screen.painter.keyWindow = { false }
         screen.painter.isActive = { false }
         XCTAssertEqual(try step(screen, 2).sparks, before)
         XCTAssertNil(screen.painter.wake ?? screen.hostedPage?.nextWake)

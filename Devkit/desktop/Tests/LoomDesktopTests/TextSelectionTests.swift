@@ -110,7 +110,7 @@ final class TextSelectionTests: DesktopTextTestCase {
         try Data(source.utf8).write(to: page)
         let options = try Options([page.path, "--theme", theme.path + ":Mine", "--size", size, "--scale", "1", "--select", selection, "--shot", image.path])
         let screen = try Screen(options)
-        if !active { screen.painter.glass.keyWindow = { false } }
+        if !active { screen.painter.keyWindow = { false } }
         XCTAssertTrue(try Desktop.run(screen, options))
         return (screen, try Data(contentsOf: image))
     }

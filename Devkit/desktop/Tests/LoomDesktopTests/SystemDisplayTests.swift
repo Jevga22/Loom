@@ -33,7 +33,6 @@ final class SystemDisplayTests: XCTestCase {
 
     private func screen(_ source: String, state: [String: Value] = [:]) throws -> Screen {
         let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: CGSize(width: 100, height: 60), state: state)
-        screen.painter.glass.send = { _ in true }
         screen.frame(CGSize(width: 100, height: 60), scale: 1, time: 0)
         return screen
     }

@@ -3707,7 +3707,7 @@ final class DesktopStageTests: LayerWindowTestCase {
         var events: [String] = []
         let (ahead, capturing) = (Desktop.ahead, GlassHost.capturing)
         defer { (Desktop.ahead, GlassHost.capturing) = (ahead, capturing) }
-        try XCTUnwrap(view.surface as? Screen).painter.glass.keyWindow = { true }
+        try XCTUnwrap(view.surface as? Screen).painter.keyWindow = { true }
         view.onEmit = { events += $1.map(\.text) }
         try forEachPlace(of: part, in: view) { place in
             events = []
@@ -5872,7 +5872,7 @@ final class DesktopStageTests: LayerWindowTestCase {
                 let name = "\(field) at \(scale)", view = try hosted("state text = \"HHHH\"\nVStack { \(row("first")) \(row("second")) }", CGRect(x: 20, y: 20, width: 200, height: 80))
                 try openCaretWindow(view)
                 let screen = try XCTUnwrap(view.surface as? Screen)
-                screen.painter.glass.keyWindow = { true }
+                screen.painter.keyWindow = { true }
                 screen.clock.uptime = { [unowned self] in caretClock }
                 _ = try caretPicture(scale, 0)
                 var pictures: [Data] = []
@@ -6330,7 +6330,6 @@ final class DesktopStageTests: LayerWindowTestCase {
         func rests(line: UInt = #line) {
             for screen in screens {
                 XCTAssertNil(screen.painter.wake, line: line)
-                XCTAssertNil(screen.painter.paced, line: line)
                 XCTAssertNil(screen.clock.next, line: line)
                 XCTAssertFalse(screen.awaitsFrame, line: line)
             }
@@ -7108,18 +7107,6 @@ final class DesktopStageTests: LayerWindowTestCase {
                 }
             }
         }
-    }
-
-    func testTwentyRegionsDoNotDrawTheRestOfThePage() throws {
-        let source = #"VStack(spacing: 0) { Rect().fill(.accent).frame(width: 200, height: 300) Image("marker").frame(width: 40, height: 40) }"#
-        let view = LoomView(document: try LoomCompiler.compile(source), context: context(.standard), frame: CGRect(x: 0, y: 0, width: 200, height: 340))
-        try show(view)
-        var draws = 0
-        try XCTUnwrap(view.surface as? Screen).draw { _, _, _ in draws += 1; return true }
-        XCTAssertNotNil(view.snapshotImage(scale: 1))
-        XCTAssertEqual(draws, 1)
-        for row in 0 ..< 20 { XCTAssertNotNil(view.snapshotPicture(in: CGRect(x: 0, y: row * 10, width: 80, height: 10))) }
-        XCTAssertEqual(draws, 1)
     }
 
     func testAnUnshownPageRedactsPrivateContentWithoutPresenting() throws {

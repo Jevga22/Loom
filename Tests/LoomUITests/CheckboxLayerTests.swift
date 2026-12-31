@@ -40,4 +40,40 @@ final class CheckboxLayerTests: XCTestCase {
         XCTAssertEqual(LoomCheckboxControl.imageSize(.zero), CGSize(width: 20, height: 20))
         XCTAssertEqual(LoomCheckboxControl.imageSize(CGSize(width: 14, height: 0)), CGSize(width: 14, height: 0))
     }
+
+    @available(macOS 14.0, *)
+    func testDirectPagePaintsBothPaymentChoicesAndChangesThemIndependently() throws {
+        let doc = try LoomCompiler.compile("""
+            state shipping = true
+            state payment = true
+            VStack(spacing: 10) {
+                Image("icon.chatToggleUnselected").checkmark("check").selected(shipping).accessibility(role: "checkBox")
+                Image("icon.chatToggleUnselected").checkmark("check").selected(payment).accessibility(role: "checkBox")
+            }
+            """)
+        let circle = try picture(40), tick = try picture(24)
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        context.theme.images = { $0 == "icon.chatToggleUnselected" ? circle : $0 == "check" ? tick : nil }
+        context.platform.directPage = "choices"
+        let app = LoomApplicationPage(id: "choices", document: doc, context: context, initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 320, height: 120), trust: .app)
+        app.startSources()
+        let root = try XCTUnwrap(app.platformView.layer)
+        for (shipping, payment) in [(true, true), (false, true), (false, false), (true, false), (true, true)] {
+            app.set(["shipping": .bool(shipping), "payment": .bool(payment)])
+            app.platformView.layoutSubtreeIfNeeded()
+            var layers = [root], boxes = [CALayer]()
+            while let layer = layers.popLast() {
+                if layer.contents as AnyObject? === circle { boxes.append(layer) }
+                layers += layer.sublayers ?? []
+            }
+            XCTAssertEqual(boxes.count, 2)
+            boxes.sort { $0.convert($0.bounds, to: root).minY < $1.convert($1.bounds, to: root).minY }
+            for (box, selected) in zip(boxes, [shipping, payment]) {
+                let mark = try XCTUnwrap(LoomMacKeptPaint(box) as? CALayer)
+                XCTAssertTrue(mark.contents as AnyObject? === tick)
+                XCTAssertEqual(mark.opacity, selected ? 1 : 0)
+            }
+        }
+    }
 }

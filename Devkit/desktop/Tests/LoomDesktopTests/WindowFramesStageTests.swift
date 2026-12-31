@@ -118,7 +118,7 @@ final class WindowFramesStageTests: LayerWindowTestCase {
         let stage = try PaintStage("InfiniteProgress(nil).frame(width: 40, height: 40)")
         hold(RenderWindows.current, HostWindow(id: 42)) { RenderWindows.current = $0 }
         stage.painter.isActive = { !RenderWindows.current.isOccluded }
-        stage.painter.glass.keyWindow = stage.painter.isActive
+        stage.painter.keyWindow = stage.painter.isActive
         Desktop.isHidden = { $0 == 42 }
         XCTAssertNil(stage.frame(0))
         let page = try XCTUnwrap(stage.screen.hostedPage)

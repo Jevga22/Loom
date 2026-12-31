@@ -3171,7 +3171,10 @@ impl PageLayout {
         }
         let moving = motion.runs_besides_trim();
         let runs = moving || motion.trim_runs();
-        let mut wake = runs.then_some(FRAME);
+        let mut wake = runs.then(|| match motion.dress.as_deref() {
+            Some(dress) if !moving => dress.trim.next_step(track_time, &shown),
+            _ => FRAME,
+        });
         if moving {
             self.movers.fades |= motion.opacity.runs();
             if motion.fill.runs() {

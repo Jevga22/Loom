@@ -57,11 +57,11 @@ impl Rect {
         Self { start: from_fn(|axis| self.start[axis].max(other.start[axis])), end: from_fn(|axis| self.end[axis].min(other.end[axis])) }
     }
 
-    fn sides(self) -> [f64; 2] {
+    pub fn sides(self) -> [f64; 2] {
         from_fn(|axis| pixels(self.start[axis], self.end[axis]).max(0.))
     }
 
-    fn area(self) -> f64 {
+    pub fn area(self) -> f64 {
         self.sides().into_iter().product()
     }
 

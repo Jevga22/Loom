@@ -76,7 +76,7 @@ Tests: `type("search", "uma")` filters; `swipe("row-2", "delete")` runs the swip
 Also written `Scroll`.
 
 A scroll container, vertical by default. The offset, `.loadMore` and lazy rows follow every frame of a fling.
-- `ScrollView(anchor: .bottom)` is a chat-like scroll view: it opens at the bottom, puts short content at the bottom, and stays pinned to the bottom while the user is there, also when rows are appended or grow. A user scroll that leaves the bottom unpins it.
+- `ScrollView(anchor: .bottom)` is a chat-like scroll view: it opens at the bottom, puts short content there, and stays pinned while the user is there, also when rows are appended or grow. A user scroll that leaves the bottom unpins it.
 - `ScrollView(.horizontal)` lays its children out left to right; `reveal: "id"` keeps that child visible (the `metrics` topic, Horizontal scroll views). When the content overflows, the accessibility scroll area can page left or right. A scroll area has no label of its own unless `.accessibility("…")` sets one; its children keep theirs.
 - `.elastic("top")` picks the edges that rubber-band: `"both"` (default), `"top"`, `"bottom"`, `"none"`. A stretched edge is a real offset (negative above the top), so a pull-to-refresh can read it.
 - `.scrollIndicators(false)` hides the vertical indicator: no knob is drawn and the 12 pt scroller strip at the trailing edge takes no hover, click or drag. `.scrollIndicators()` is the default; a bool state toggles it. Scrolling, `.elastic` and `.loadMore` are unaffected.
@@ -112,7 +112,7 @@ A state machine on the scroll position, such as a header that collapses at 60% o
 | `scroll.by("feed", -50)` | by 50 pt up from where it is (Page Up/Down style keys) |
 | `scroll.reveal("row-42", 16)` | the view to 16 pt under the top content inset (a header), and only when part of it is hidden behind an inset or an edge |
 
-They animate unless the third argument is `false`, and run after the action's changes are laid out, so a row the action appends can be the target; a lazy row that is not created yet is created first. `scroll.to(id, "bottom")` on a `ScrollView(anchor: .bottom)` pins it again.
+They animate unless the third argument is `false`, and run after the action's changes are laid out, so an appended row can be the target; a lazy row is created first. `scroll.to(id, "bottom")` on a `ScrollView(anchor: .bottom)` pins it again.
 
 Horizontal scroll actions use the strip's reveal spring. Passing `false` sets the position immediately, including when a reveal is already in progress.
 
@@ -297,9 +297,10 @@ Before an update, every vertical scroll view picks an anchor and keeps it where 
 
 `.loadMore(id: "items", threshold: 1500, hasMore: data.hasMore, loading: data.loading, token: count(data.rows))` on a `ScrollView`, or on a `List`, `VStack`, `HStack` or `LazyGrid` inside one
 
-When the end of the scroll view comes within `threshold` pt (default 1500), the screen's `on loadMore(id) { … }` runs once. It runs again after the page lands: `token` changes or `loading` goes back to false. No call while `loading` or without `hasMore`; `enabled: false` turns it off.
-Lists without an `id` in the same scroll view page together: one call with the id `list` for all of them, again when any of their tokens changes. In separate scroll views each pages on its own.
-A hidden target also suppresses requests, including when a parent view is hidden. By default it pages at the end. Pass `startId: hasPrevious ? "earlier" : nil` for a window that can also grow at the start. With `startId` the distance must be strictly below the threshold at either end. The nearer eligible end supplies the handler id, with the start winning a tie. `hasMore` controls the end, and `loading` pauses both directions. Change the token when either boundary changes. On a `ScrollView(.horizontal)`, or on an `HStack` or `List(.horizontal)` inside it, that is the trailing end; a `List`, `VStack` or `LazyGrid` follows the vertical scroll view around it, or the horizontal one when there is no vertical one. Tests call `handle("loadMore", args: ["items"])`.
+When the end of the scroll view comes within `threshold` pt (default 1500), the screen's `on loadMore(id) { … }` runs once, and again after the page lands: `token` changes or `loading` ends. No call while `loading` or without `hasMore`; `enabled: false` turns it off.
+Lists without an `id` in the same scroll view share one call with the id `list`, again when any token changes. In separate scroll views each pages on its own.
+A hidden target or parent view suppresses requests. `startId: hasPrevious ? "earlier" : nil` also pages at the start. Then the distance must be strictly below the threshold, the nearer eligible end supplies the handler id, and the start wins a tie. `hasMore` controls only the end; `loading` pauses both. Change the token when either boundary changes.
+In a `ScrollView(.horizontal)` the end is the trailing end. A `List`, `VStack` or `LazyGrid` follows the vertical scroll view around it, or the horizontal one. Tests call `handle("loadMore", args: ["items"])`.
 
 ### reveal
 

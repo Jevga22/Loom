@@ -1655,6 +1655,71 @@ fn inspection_tools_follow_the_user_component_into_the_host_prelude() {
 }
 
 #[test]
+fn a_changed_screen_keeps_its_bundled_modules_in_every_tool() {
+    let repo = Repo::new("changed-modules");
+    let folder = repo.0.join("packages/Shop/Sources/ShopUI/Loom");
+    let overrides = repo.0.join("overrides");
+    let page = "import parts from \"./shop.parts.loom\"\nVStack { parts.Row(title: \"Tea\") }\n";
+    let parts = "import \"./shop.label.loom\"\ncomponent Row(title) { Label(title: title) }\n";
+    let label = "component Label(title) { Text(title) }\n";
+    fs::write(folder.join("shop.home.loom"), page).unwrap();
+    fs::write(folder.join("shop.parts.loom"), parts).unwrap();
+    fs::write(folder.join("shop.label.loom"), label).unwrap();
+    let texts = || {
+        let tree = repo.tool("tree", r#"{"screen":"shop.home"}"#);
+        assert_eq!(tree.field("ok"), &Value::Bool(true), "{tree:?}");
+        let rows = tree.field("elements").as_list().unwrap().to_vec();
+        rows.iter()
+            .filter_map(|row| row.string("text").map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(), ["Tea"]);
+
+    let edit = |old: &str, new: &str| {
+        let args = format!(r#"{{"id":"shop.home","edits":[{{"old":"{old}","new":"{new}"}}]}}"#);
+        let edited = repo.tool("edit_screen", &args);
+        assert_eq!(edited.field("ok"), &Value::Bool(true), "{edited:?}");
+    };
+    edit("Tea", "Milk");
+    assert_eq!(texts(), ["Milk"]);
+    for (name, args) in [
+        ("budget", r#"{"screen":"shop.home"}"#),
+        ("query", r#"{"screen":"shop.home","selector":"kind=text"}"#),
+        (
+            "why",
+            r#"{"screen":"shop.home","element":"@0","question":"position"}"#,
+        ),
+        (
+            "task",
+            r#"{"screen":"shop.home","goal":"fix spacing","budget":1}"#,
+        ),
+        ("record_start", r#"{"screen":"shop.home"}"#),
+        ("replay", r#"{"screen":"shop.home"}"#),
+        ("graph", r#"{"query":"shop.home"}"#),
+    ] {
+        let result = repo.tool(name, args);
+        assert_eq!(result.field("ok"), &Value::Bool(true), "{name} {result:?}");
+    }
+
+    edit("Milk", "Coffee");
+    let changes = |args: &str| {
+        let result = repo.tool("diff", args);
+        let changes = result.field("changes").as_list();
+        changes.unwrap_or_else(|| panic!("{result:?}"))[0]
+            .field("text")
+            .clone()
+    };
+    let bundled = changes(r#"{"id":"shop.home","version":0}"#);
+    assert_eq!(bundled, list(["Tea", "Coffee"].into_iter()));
+    let earlier = changes(r#"{"id":"shop.home","version":1}"#);
+    assert_eq!(earlier, list(["Milk", "Coffee"].into_iter()));
+
+    let local = "component Label(title) { Text(\"Local\") }\n";
+    fs::write(overrides.join("shop.label.loom"), local).unwrap();
+    assert_eq!(texts(), ["Local"]);
+}
+
+#[test]
 fn inspection_reports_invalid_components_after_checking_arguments() {
     let repo = Repo::new("inspect-broken");
     fs::write(
@@ -1815,6 +1880,21 @@ fn diff_resolves_components_before_comparing_both_versions() {
         fs::read_to_string(overrides.join("shop.empty.loom")).unwrap(),
         source
     );
+}
+
+#[test]
+fn diff_compares_the_versions_at_the_width_it_was_asked_for() {
+    let repo = Repo::new("diff-width");
+    for (folder, height) in [("packages/Shop/Sources/ShopUI/Loom", 20), ("overrides", 30)] {
+        let page = format!("VStack {{ HStack {{ Spacer() }}.frame(height: {height}).id(\"bar\") }}");
+        fs::write(repo.0.join(folder).join("shop.empty.loom"), page).unwrap();
+    }
+    for (width, expected) in [("", 400), (r#","width":120"#, 120), (r#","width":99999"#, 4096)] {
+        let result = repo.tool("diff", &format!(r#"{{"id":"shop.empty","version":0{width}}}"#));
+        let change = &result.field("changes").as_list().unwrap()[0];
+        let sizes = json::parse(&format!("[[{expected},20],[{expected},30]]")).unwrap();
+        assert_eq!(change.field("resized"), &sizes, "{result:?}");
+    }
 }
 
 #[test]

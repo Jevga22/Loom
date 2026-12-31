@@ -21,7 +21,7 @@ final class LoomMacPageView: NSView, LoomRuntimeDelegate {
     private var composition: LoomApp.Value?
 
     init(page: Page, document: Document, context: LoomUIContext, values: [String: LoomApp.Value], frame: CGRect, images: LoomImageSource?,
-         media: LoomNativeControlFactory? = nil, mediaMeasure: LoomNativeControlMeasure? = nil) {
+         media: LoomNativeControlFactory? = nil, mediaMeasure: LoomNativeControlMeasure? = nil, layers: LoomHostedLayerFactory? = nil) {
         self.page = page
         self.media = document.has(.media) ? media ?? context.makeNativeControl : nil
         let environment = ContextEnvironment(context)
@@ -34,6 +34,7 @@ final class LoomMacPageView: NSView, LoomRuntimeDelegate {
                                   maximumElements: context.maximumElements, profiler: context.profiler,
                                   spanTextLayout: environment, text: text, pageRules: context.pageRules, mode: .direct)
         display = LoomMacDisplay(root: content, enabled: true)
+        display.providesTextFields = context.makeNativeControl != nil && context.nativeControls.contains(.textField)
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
@@ -56,20 +57,36 @@ final class LoomMacPageView: NSView, LoomRuntimeDelegate {
             else if let image = theme.images?(name) { use(image) }
             return nil
         }
-        display.resourceLayer = { [weak self] resource, _, instance, name, frame in
+        display.resourceLayer = { [weak self] resource, identity, instance, name, frame, checkmark in
             guard let self else { return nil }
-            if resource == .text {
-                let label = CATextLayer()
+            if resource == .text || checkmark {
                 var unused: UInt8 = 0
-                guard let page = session.handle,
-                      let bytes = try? loom_page_element_into(page.id, instance, &unused, 0).bytes() else { return label }
+                guard let page = session.handle, let bytes = try? loom_page_element_into(page.id, instance, &unused, 0).bytes() else { return nil }
                 var reader = LoomRustReader(bytes)
+                if checkmark {
+                    var style = Style()
+                    guard let leaf = reader.readLeaf(into: &style) else { return nil }
+                    return ImageLayer.checkboxPaint(style, leaf.font, leaf.foreground, frame.size, text.theme, text.scale)
+                }
+                let label = CATextLayer()
                 guard let leaf = reader.hostedLeaf() else { return label }
                 let runs = leaf.textRuns
                 guard !runs.hasSpoiler else { return label }
                 label.string = LoomSpanShaper.attributed(runs.rich, font: leaf.style.font, color: leaf.style.foreground,
                                                         theme: text.theme, resolvesInk: true)?.text
                 return label
+            }
+            if resource == .media, let element = slots.mounts[identity]?.element {
+                let previous = element.renderObject as? LoomHostedLayer
+                if let hosted = previous ?? (name.hasPrefix("frames:") ? LoomFramesLayer() : layers?(element)) {
+                    if previous == nil {
+                        element.renderObject = hosted
+                        hosted.mount(in: self)
+                    }
+                    LoomHostedLayersPlan.syncLayer(hosted, element: element, bounds: CGRect(origin: .zero, size: frame.size),
+                        previousSize: previous?.layer.bounds.size, scale: text.scale, space: LoomRasterSpace.of(window), theme: text.theme)
+                    return hosted.layer
+                }
             }
             let layer = CALayer()
             if resource == .media, self.media != nil { return layer }
@@ -81,6 +98,16 @@ final class LoomMacPageView: NSView, LoomRuntimeDelegate {
                     if image == nil { layer?.setValue(nil, forKey: "loomMediaRequest") }
                 }
                 layer.setValue(request, forKey: "loomMediaRequest")
+            } else if resource == .picture, ImageLayer.isSymbolName(name), let page = session.handle {
+                var unused: UInt8 = 0
+                guard let bytes = try? loom_page_element_into(page.id, instance, &unused, 0).bytes() else { return layer }
+                var reader = LoomRustReader(bytes), style = Style()
+                guard let leaf = reader.readLeaf(into: &style) else { return layer }
+                let theme = text.theme
+                let fallback = LoomSymbolStyle.fallback(style.leafImage.symbol, name: name)
+                layer.contentsGravity = ImageLayer.gravity(style.leafImage.mode)
+                layer.contents = ImageLayer.resolvePlain(style, font: leaf.font, foreground: leaf.foreground, name: fallback ?? name,
+                    symbolFallback: fallback, size: frame.size, scale: text.scale, theme: theme, space: nil, tint: ImageLayer.ownTint(style, theme: theme))?.image
             } else {
                 layer.contents = text.theme.images?(name)
             }
@@ -126,6 +153,16 @@ final class LoomMacPageView: NSView, LoomRuntimeDelegate {
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); needsLayout = true; if let window { onWindowChange?(.backingProperties(window)) } }
     override func layout() { super.layout(); present() }
 
+    func reveal(id: String, animated: Bool, flash: Bool) -> Bool {
+        guard !id.isEmpty, page?.closed == false, let handle = session.handle else { return false }
+        let name = Array(id.utf8)
+        guard loom_scroll_enqueue(handle.id, name, name.count, 4, [], 0, text.scale, animated && !reducedMotion, true).taken else { return false }
+        present()
+        guard session.handle === handle, let frame = pageRect(id: id, skipHidden: true) else { return false }
+        if flash { _ = LoomRevealMotion.flash(frame: frame, color: LoomRevealRuntimePlan.lightColor(text.theme), delay: 0, in: content) }
+        return true
+    }
+
     private var scrollInsets: (top: CGFloat, bottom: CGFloat)?
     func setScrollInsets(top: CGFloat, bottom: CGFloat) { scrollInsets = (top, bottom); needsLayout = true }
 
@@ -149,17 +186,35 @@ final class LoomMacPageView: NSView, LoomRuntimeDelegate {
         }
         let changed = session.hasPendingChanges
         session.deferFlushForRust()
-        let theme = text.theme
+        var theme = text.theme
         let applied = session.render(surface, [], theme: appearance ? (LoomRustSession.colors(theme), LoomWallpaperMode.packet((theme.wallpaper, theme.wallpaperPhase))) : nil)
         guard applied, session.handle === handle else { session.onPagePresentation?(false); return }
-        let shown = display.present(page: handle.id, scale: text.scale) != .fallback
+        if let provider = theme.wallpaperProvider, session.document.uses(.gradient), handle.observe([.string("needsWallpaper")])?.firstFlag == true {
+            let wallpaper = provider()
+            (theme.wallpaper, theme.wallpaperPhase, theme.wallpaperProvider) = (wallpaper.mode, wallpaper.phase, nil)
+            text.theme = theme
+            guard session.render(surface, [], theme: (LoomRustSession.colors(theme), LoomWallpaperMode.packet(wallpaper))), session.handle === handle else {
+                session.onPagePresentation?(false)
+                return
+            }
+        }
+        let changedSlots = session.document.has(.media) ? slots.update(handle, [.int(Int(NodeKind.media.rawValue))], session.document, [:],
+            follows: { _ in true }, remove: Self.releaseSlot) : false
+        let shown = changedSlots != nil && display.present(page: handle.id, scale: text.scale) != .fallback
         if !shown { releaseSlots() }
-        let mounted = shown && mountSlots()
+        let mounted = shown && (changedSlots != true || mountSlots())
         session.onPagePresentation?(mounted)
         if mounted && changed && page?.closed == false { onUpdate?(LoomMetrics()) }
     }
 
     private static func releaseSlot(_ element: Element) {
+        if let hosted = element.renderObject as? LoomHostedLayer {
+            element.renderObject = nil
+            hosted.setPlayable(false)
+            hosted.mount(in: nil)
+            hosted.layer.removeFromSuperlayer()
+            return
+        }
         guard let control = element.renderObject as? LoomNativeControl else { return }
         element.renderObject = nil
         (control as? LoomNativePlaybackControl)?.setPlayable(false)
@@ -172,15 +227,16 @@ final class LoomMacPageView: NSView, LoomRuntimeDelegate {
     }
 
     private func mountSlots() -> Bool {
-        guard let media, let handle = session.handle else { return true }
-        guard let changed = slots.update(handle, [.int(Int(NodeKind.media.rawValue))], session.document, [:],
-                                         follows: { _ in true }, remove: Self.releaseSlot) else { releaseSlots(); return false }
-        guard changed else { return true }
         let now = CACurrentMediaTime()
         var hosted: [(rank: Int, view: LoomPlatformView)] = []
         for mount in slots.mounts.values {
             let element = mount.element
             guard page?.closed == false else { return false }
+            if let artwork = element.renderObject as? LoomHostedLayer {
+                if artwork.playsMedia { artwork.setPlayable(LoomHostedPlayback.shows(element, in: bounds) { $0.frame }) }
+                continue
+            }
+            guard let media else { continue }
             let existing = element.renderObject as? LoomNativeControl
             guard let control = existing ?? media(element, { [weak self, weak element] value in
                 guard let self, let element, element.renderObject != nil, let change = element.style.onChange else { return }
@@ -293,6 +349,16 @@ final class LoomMacPageView: NSView, LoomRuntimeDelegate {
 
 extension LoomMacPageView: LoomPageView, NSTextInputClient, WindowTextEditor, NSUserInterfaceValidations {
     var isEditable: Bool { editing != nil }
+    private var firstEditor: UInt64? {
+        guard page?.closed == false, NodeKind.pageEditors.contains(where: session.document.has),
+              var reply = session.handle?.observe([.string("firstEditor")]) else { return nil }
+        return reply.integer(8)
+    }
+    var hasTextInput: Bool { firstEditor != nil }
+    func firstTextInputResponder() -> LoomPlatformResponder? {
+        guard let id = firstEditor else { return nil }
+        return isEditable || send([.int(16), .int(Int(truncatingIfNeeded: id)), .int(0)]) ? self : nil
+    }
 
     @discardableResult func send(_ event: [LoomApp.Value], editor: LoomApp.Value? = nil) -> Bool {
         guard page?.closed == false, var reply = session.input(event, surface: surface, editor: editor),

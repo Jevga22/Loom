@@ -19,9 +19,10 @@ use crate::{
     runner::{ast, budget, contracts::test as contract_test, drive, graph},
 };
 use loom_compiler::{
-    CompileError, Compiled, Document, Options, Prelude, Trust, libraries::Libraries,
+    CompileError, Compiled, Document, ModuleSource, Options, Prelude, Trust, libraries::Libraries,
 };
 use std::{
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
@@ -330,6 +331,55 @@ impl Host {
         Some((source_id, resolve))
     }
 
+    fn changed_screen_modules(&self, id: &str, file: &Path) -> Option<BTreeMap<String, String>> {
+        let env = &self.config.env;
+        let changed = self.overrides.join(format!("{id}.loom"));
+        let origin = self.bundled.get(id).unwrap_or(&changed);
+        if origin == file {
+            return None;
+        }
+        let source = read_screen(file).filter(|source| may_import_modules(source))?;
+        let (source_id, modules) = self.screen_modules(origin)?;
+        let folder = source_id.strip_suffix(&format!("{id}.loom"))?;
+        let root = files::module_root(file);
+        let found = RefCell::new(BTreeMap::<String, ModuleSource>::new());
+        let usable = Cell::new(true);
+        let missing = Cell::new(false);
+        let resolve = |name: &str, from: Option<&str>| {
+            if !name.starts_with('.') || env.modules.contains_key(name) {
+                return env.resolve(root, name, from);
+            }
+            let module = modules(name, from)?;
+            let relative = module.id.strip_prefix(folder).unwrap_or(&module.id);
+            missing.set(missing.get() || !root.join(relative).exists());
+            let previous = found.borrow_mut().insert(name.to_owned(), module.clone());
+            if previous.is_some_and(|previous| previous.id != module.id) {
+                usable.set(false);
+            }
+            Ok(module)
+        };
+        let options = Options {
+            libraries: &env.libraries,
+            trust: env.trust,
+            prelude: env.prelude.as_ref(),
+            resolver: Some(&resolve),
+            source_id: Some(&source_id),
+            lints: false,
+            pixels: false,
+        };
+        let _ = loom_compiler::compile(&source, &options);
+        (usable.get() && missing.get()).then(|| {
+            let found = found.into_inner().into_iter();
+            found.map(|(name, module)| (name, module.text)).collect()
+        })
+    }
+
+    fn use_screen_modules(&mut self, id: &str, file: &Path) {
+        if let Some(modules) = self.changed_screen_modules(id, file) {
+            self.config.env.modules.extend(modules);
+        }
+    }
+
     fn library_violation(&self, document: &Document, trust: Trust) -> Option<String> {
         if trust == Trust::App {
             return None;
@@ -632,6 +682,9 @@ impl Host {
         let query = required(args, "query")?;
         let offset = count(args, "offset", 0)?;
         let limit = count(args, "limit", 40)?.min(40);
+        if let Some(file) = self.changes.get(query).cloned() {
+            self.use_screen_modules(query, &file);
+        }
         let mut files = std::mem::take(&mut self.bundled);
         files.append(&mut self.changes);
         files.retain(|_, p| !p.is_symlink());
@@ -672,8 +725,10 @@ impl Host {
 
     fn inspect(mut self, name: &str, args: &Value) -> Result<Value> {
         let file = self.file(args)?.to_owned();
+        let id = required(args, "screen")?;
         if name == "loom_budget" {
             self.use_screen_components().map_err(|e| e.to_string())?;
+            self.use_screen_modules(id, &file);
             let measured = budget::measure(&file, &self.config.env, "default")?;
             return Ok(Value::Record(measured.0));
         }
@@ -696,13 +751,9 @@ impl Host {
             Ok(present) => present,
             Err(error) => return errors(error),
         };
+        self.use_screen_modules(id, &file);
         let env = &self.config.env;
-        let width = match args.field("width") {
-            Value::Int(n) => Some(*n as f64),
-            Value::Double(n) if n.is_finite() => Some(*n),
-            _ => None,
-        }
-        .map(|n| n.round().clamp(1., 4096.));
+        let width = Self::width(args);
         let tokens = args.integer("tokens");
         let result = if let Some(selector) = selector {
             drive::inspect_query(&file, env, selector, tokens, width).map(Value::Record)
@@ -714,6 +765,15 @@ impl Host {
             Err(drive::InspectionError::Compile(error)) if has_components => errors(error),
             other => other.map_err(String::from),
         }
+    }
+
+    fn width(args: &Value) -> Option<f64> {
+        let width = match args.field("width") {
+            Value::Int(n) => *n as f64,
+            Value::Double(n) if n.is_finite() => *n,
+            _ => return None,
+        };
+        Some(width.round().clamp(1., 4096.))
     }
 
     fn number(args: &Value, key: &str) -> Result<Option<f64>> {
@@ -764,12 +824,16 @@ impl Host {
         id: &str,
         before: &Path,
         after: &Path,
+        width: f64,
     ) -> Result<(Vec<Value>, Vec<Value>)> {
         let unavailable = || format!("Cannot preview {id}");
         let has_components = self.use_screen_components().map_err(|_| unavailable())?;
-        let rows = |file: &Path| -> Result<Vec<Value>> {
+        let profile = self.config.env.modules.clone();
+        let mut rows = |file: &Path| -> Result<Vec<Value>> {
+            self.config.env.modules.clone_from(&profile);
+            self.use_screen_modules(id, file);
             let query = drive::Query::new(None, None, 64000);
-            match drive::inspect_tree(file, &self.config.env, query, Some(400.)) {
+            match drive::inspect_tree(file, &self.config.env, query, Some(width)) {
                 Ok(value) => Ok(value.as_list().unwrap_or_default().to_vec()),
                 Err(drive::InspectionError::Compile(_)) if has_components => Err(unavailable()),
                 Err(error) => Err(error.into()),
@@ -793,8 +857,9 @@ impl Host {
         };
         let points = Self::number(args, "points")?.unwrap_or(0.);
         let color = Self::number(args, "color")?.unwrap_or(0.) as i64;
+        let width = Self::width(args).unwrap_or(400.);
         let rows = after.and_then(|after| {
-            let found = self.diff_rows(id, &before.0, &after.0);
+            let found = self.diff_rows(id, &before.0, &after.0, width);
             Self::done(&after);
             found
         });
@@ -1086,6 +1151,7 @@ impl Host {
             let case = args.string("scenario").unwrap_or("default");
             let scenario_file = self.bundled.get(id).cloned();
             self.use_screen_components().map_err(|e| e.to_string())?;
+            self.use_screen_modules(id, &file);
             let saved = drive::SavedRecording::record_scenario(
                 &file,
                 scenario_file.as_deref(),
@@ -1112,6 +1178,7 @@ impl Host {
             return Ok(Value::Record(result));
         }
         self.use_screen_components().map_err(|e| e.to_string())?;
+        self.use_screen_modules(id, &file);
         let index = if name == "loom_step" {
             None
         } else if args.contains("step") && !matches!(args.field("step"), Value::Null) {
@@ -1251,6 +1318,7 @@ impl Host {
                 let file = self.file(args)?.to_owned();
                 let id = required(args, "screen")?;
                 let error = self.use_screen_components().err();
+                self.use_screen_modules(id, &file);
                 let (mut result, accepted) =
                     task::tool_with_source(id, &file, &self.config.env, args, error)?;
                 if let Some((original, best)) = accepted

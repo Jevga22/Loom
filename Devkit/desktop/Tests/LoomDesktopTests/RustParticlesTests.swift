@@ -18,7 +18,7 @@ final class RustParticlesTests: RustPageTestCase {
                 frame = index + 1
                 steps[index]?(screen)
             }
-        }, step: 0.05, prepare: { ($0.painter.isActive, $0.painter.glass.keyWindow) = (Screen.isWindowActive, { GlassHost.capturing || Screen.isWindowActive() }) }, staysInRust: false) { screen in
+        }, step: 0.05, prepare: { ($0.painter.isActive, $0.painter.keyWindow) = (Screen.isWindowActive, { GlassHost.capturing || Screen.isWindowActive() }) }, staysInRust: false) { screen in
             XCTAssertEqual(screen.drawsRustPage, engine != .swift, "\(engine) \(source)")
         }
         return try XCTUnwrap(TestPNG.decode(data))

@@ -1,5 +1,6 @@
 #if DEBUG && os(macOS)
 import AppKit
+import LoomCompiler
 import LoomCore
 @testable import LoomUI
 import XCTest
@@ -7,6 +8,38 @@ import XCTest
 final class RustWallpaperLayerTests: RustPageTestCase {
     private let source = "Rect().fillWidth().fillHeight().gradient(type: \"wallpaper\")"
     private let colors = [0x7FA381, 0xFFF5C5, 0x336F55, 0xFBE37D].map { LoomTheme.rgb($0) }
+
+    @available(macOS 14.0, *)
+    func testDirectPageRequestsTheThemePatternWhenWallpaperAppears() throws {
+        let document = try LoomCompiler.compile("""
+            state show = false
+            VStack { if show { \(source) } }
+            """)
+        let pattern = try dots(every: 12)
+        var calls = 0
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        context.platform.directPage = "wallpaper"
+        context.theme.wallpaperProvider = { [colors] in
+            calls += 1
+            return (.pattern(pattern, size: CGSize(width: 40, height: 200), colors: colors, intensity: 60, rotation: 0), 2)
+        }
+        let app = LoomApplicationPage(id: "wallpaper", document: document, context: context, initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 280, height: 180), trust: .app)
+        app.startSources()
+        XCTAssertEqual(calls, 0)
+        app.set(["show": .bool(true)])
+        app.platformView.layoutSubtreeIfNeeded()
+        app.platformView.needsLayout = true
+        app.platformView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(calls, 1)
+        var layers = [try XCTUnwrap(app.platformView.layer)]
+        while let layer = layers.popLast() {
+            if layer.contents as AnyObject? === pattern { return }
+            if let mask = layer.mask { layers.append(mask) }
+            layers += layer.sublayers ?? []
+        }
+        XCTFail("Missing supplied wallpaper")
+    }
 
     private struct Parts {
         let tiles: [CALayer], picture: CALayer, image: CGImage

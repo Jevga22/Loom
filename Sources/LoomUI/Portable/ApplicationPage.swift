@@ -124,7 +124,10 @@ public protocol LoomPageView: AnyObject where Self: LoomPlatformView {
     var onUpdate: ((LoomMetrics) -> Void)? { get set }
     var onWindowChange: ((LoomWindowChange) -> Void)? { get set }
     var windowAttachment: UInt64 { get }
+    var hasTextInput: Bool { get }
+    func firstTextInputResponder() -> LoomPlatformResponder?
     func setScrollInsets(top: CGFloat, bottom: CGFloat)
+    @discardableResult func reveal(id: String, animated: Bool, flash: Bool) -> Bool
 }
 
 public final class LoomApplicationPage: PageEvents {
@@ -142,9 +145,7 @@ public final class LoomApplicationPage: PageEvents {
     public init(id: String?, document: Document, context: LoomUIContext, initialState: [String: LoomApp.Value], frame: CGRect,
                 images: LoomImageSource? = nil, media: LoomNativeControlFactory? = nil, mediaMeasure: LoomNativeControlMeasure? = nil,
                 layers: LoomHostedLayerFactory? = nil, trust: LoomTrust, hostTextRegistry: LoomHostText? = nil, events: PageEvents? = nil) {
-        self.id = id ?? "embedded"
-        requests = events
-        base = context
+        (self.id, requests, base) = (id ?? "embedded", events, context)
         #if os(macOS) && !LOOM_PORTABLE
         if #available(macOS 14.0, *), let id, context.platform.directPage == id, trust == .app {
             self.images = images
@@ -153,7 +154,7 @@ public final class LoomApplicationPage: PageEvents {
                 let source = images.map { images in PageImages(page) { name in
                     images.handles(name) ? UInt64(bitPattern: Int64(images.contentIdentity(name).hashValue)) : nil
                 } }
-                let host = LoomMacPageView(page: page, document: document, context: base, values: values, frame: frame, images: source, media: media, mediaMeasure: mediaMeasure)
+                let host = LoomMacPageView(page: page, document: document, context: base, values: values, frame: frame, images: source, media: media, mediaMeasure: mediaMeasure, layers: layers)
                 platformView = host
                 try page.attach(host.session) { [weak self] environment in
                     host.apply(environment, context: self?.base.applying(environment))
@@ -169,9 +170,7 @@ public final class LoomApplicationPage: PageEvents {
     }
 
     public init(id: String?, view: LoomView, context: LoomUIContext, events: PageEvents? = nil) {
-        self.id = id ?? "embedded"
-        requests = events
-        base = context
+        (self.id, requests, base) = (id ?? "embedded", events, context)
         connect(view)
     }
 
@@ -206,12 +205,12 @@ public final class LoomApplicationPage: PageEvents {
         #endif
     }
 
-    @discardableResult public func handle(_ name: String, _ arguments: [LoomApp.Value] = []) -> Bool {
-        view?.handle(name, arguments) ?? page?.session?.handle(name, arguments) ?? false
-    }
+    @discardableResult public func handle(_ name: String, _ arguments: [LoomApp.Value] = []) -> Bool { view?.handle(name, arguments) ?? page?.session?.handle(name, arguments) ?? false }
+    public func value(of slot: String) -> LoomApp.Value? { (view?.runtime ?? page?.session)?.value(of: slot) }
 
-    public func value(of slot: String) -> LoomApp.Value? {
-        view?.value(of: slot) ?? page?.session?.value(of: slot)
+    public func listHeight(measureOutside: LoomApp.Value?) -> CGFloat {
+        var reply = page?.session?.handle?.observe([.string("listHeight"), measureOutside ?? .null, .bool(measureOutside?.isTruthy == true)])
+        return CGFloat(reply?.double() ?? 0)
     }
 
     public func update(context: LoomUIContext, themeOnly: Bool = false) {
@@ -219,9 +218,7 @@ public final class LoomApplicationPage: PageEvents {
             if themeOnly { base.theme = context.theme }
             else {
                 var next = context
-                if requests != nil, let page, let session = page.session {
-                    try next.bind(page, document: session.document, trust: session.trust)
-                }
+                if requests != nil, let page, let session = page.session { try next.bind(page, document: session.document, trust: session.trust) }
                 base = next
             }
             #if os(macOS) && !LOOM_PORTABLE

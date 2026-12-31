@@ -194,9 +194,6 @@ final class GlassContentTests: ScreenTestCase {
         defer { Desktop.pause = nil }
         let middle = try capture(animated, ["--wait", "1", "--wait", "0.5"])
         XCTAssertEqual(middle, expected)
-        let renderer = animated.painter.glass
-        XCTAssertGreaterThanOrEqual(renderer.contentBuilds, 2)
-        XCTAssertGreaterThan(renderer.contentCaptures, renderer.contentBuilds)
     }
 
     func testTheChildScrollsWithItsGlass() throws {
@@ -241,10 +238,7 @@ final class GlassContentTests: ScreenTestCase {
             let document = try make("""
             ZStack { Text("Foreground") }.frame(width: 200, height: 48).glass(radius: 24, contentLensing: \(lensing))
             """)
-            let result = try capture(document, ["--wait", "0.5"])
-            XCTAssertEqual(document.painter.glass.contentCaptures, 0)
-            XCTAssertEqual(document.painter.glass.contentBuilds, 0)
-            return result
+            return try capture(document, ["--wait", "0.5"])
         }
         GlassSetting.requested = .gpui
         _ = try render(false)

@@ -1,13 +1,11 @@
-use super::super::displays;
+use super::super::{displays, screen_sources::ANSWER};
 use super::{Camera, Instant, LoomCameraFrame, LoomScreenShare, REMOVED, WAIT, windows::planar};
 use loom_win32_shell::{
     Picture, nv12,
     screen_share::{Area, answers, in_physical_pixels, is_open, screen_picture, window_area, window_picture},
 };
-use safer_ffi::prelude::*;
 use std::{thread, time::Duration};
 
-const ANSWER: u32 = 50;
 const LONGEST_EDGE: u32 = 2048;
 const SHORTEST_PAUSE: Duration = Duration::from_millis(16);
 const LONGEST_PAUSE: Duration = Duration::from_secs(10);
@@ -69,16 +67,12 @@ impl LoomScreenShare {
     }
 }
 
-#[ffi_export]
-pub fn loom_screen_share_answers(window: u64, milliseconds: u32) -> bool {
-    answers(window, milliseconds)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::super::processes;
     use super::super::{loom_camera_stop, loom_screen_share_start};
     use super::*;
+    use safer_ffi::prelude::c_slice;
     use std::{
         collections::BTreeMap,
         sync::{Mutex, mpsc},
@@ -148,7 +142,7 @@ mod tests {
     fn close((window, owner): (u64, thread::JoinHandle<()>)) {
         processes::find(window).unwrap().EnableWindow(false);
         owner.join().unwrap();
-        assert!(share(window).picture(None).is_none() && !loom_screen_share_answers(window, 10));
+        assert!(share(window).picture(None).is_none() && !answers(window, 10));
     }
 
     fn share(window: u64) -> LoomScreenShare {
@@ -193,7 +187,7 @@ mod tests {
     #[test]
     fn a_hidden_window_sends_no_picture_until_it_closes() {
         let (window, owner) = open(co::SW::HIDE);
-        wait(|| loom_screen_share_answers(window, 1000));
+        wait(|| answers(window, 1000));
         assert!(share(window).picture(None).unwrap().is_none());
         assert!(loom_screen_share_start(1, share(window), receive, finish));
         thread::sleep(Duration::from_millis(200));
@@ -262,7 +256,7 @@ mod tests {
         assert!(share(0).picture(Some("no such display")).is_none());
         assert!(share(u64::MAX).picture(None).is_none());
         assert!(share(u64::MAX).is_closed() && !share(0).is_closed());
-        assert!(!loom_screen_share_answers(0xFFFF, 10) && !loom_screen_share_answers(0, 10));
+        assert!(!answers(0xFFFF, 10) && !answers(0, 10));
         assert!(loom_screen_share_start(5, share(0), receive, finish));
         wait(|| events(5, |events| !events.is_empty()));
         assert_eq!(events(5, std::mem::take), [Event::Finish(REMOVED)]);

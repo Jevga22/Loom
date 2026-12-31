@@ -132,7 +132,7 @@ extension Screen {
             if result.pending { painter.again(1.0 / 60) }
             if result.changed { _ = page.tick() }
         }
-        if let field = painter.field, field.edit.selection.isEmpty, painter.glass.keyWindow(),
+        if let field = painter.field, field.edit.selection.isEmpty, painter.keyWindow(),
            var reply = page.observe([.string("fieldWake"), .double(field.since)]), let delay = reply.double() { painter.again(delay) }
         if let wake = painter.wake { RenderWindows.current.wake(after: wake, reason: 106) }
     }

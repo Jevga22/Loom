@@ -74,7 +74,6 @@ public final class Painter {
     let texts = FieldTexts()
     var hoveredChart: Element?
     var chartPointer = CGPoint.zero
-    var art: ((String, Canvas, CGRect) -> Bool)?
     var menu: EditMenu? { didSet { if menu == nil, oldValue?.isReady == true { closingMenu = oldValue } } }
     var closingMenu: EditMenu?
     weak var leftPress: Element?
@@ -89,7 +88,6 @@ public final class Painter {
     let rowPins: RowPins?
     let scrollPaths: ScrollPaths?
     private(set) var wake: Double?
-    private(set) var paced: Double?
     private var stands: [String: Stand] = [:]
     var reducesMotion = false
     var isFixture = false
@@ -100,7 +98,7 @@ public final class Painter {
     var followsPointer = false
     var nativeControls: Set<NodeKind> = []
     private(set) var turn = 0
-    let glass = GlassRenderer()
+    var keyWindow: () -> Bool = { GlassHost.capturing || RenderWindows.current.isActive }
     var externalGlassPresses: [ObjectIdentifier: ExternalGlassPress] = [:]
     var glassPressesChanged = false
     let clock: Clock
@@ -119,7 +117,7 @@ public final class Painter {
         scrollPaths = document.uses(.scrollPath) ? ScrollPaths() : nil
     }
 
-    func resetWake() { (wake, paced) = (nil, nil) }
+    func resetWake() { wake = nil }
 
     func again(_ seconds: Double) {
         wake = min(wake ?? seconds, seconds)
@@ -140,7 +138,7 @@ public final class Painter {
         if let known = (kept as? Look), known.stamp == e.styleStamp, known.palette == type.looks {
             return known
         }
-        let made = Look(e, palette, type.looks)
+        let made = Look(e, type.looks)
         if kept == nil || kept is Look { e.renderObject = made }
         if e.kind == .tokenField { made.fieldContent = (kept as? Look)?.fieldContent }
         return made
@@ -253,7 +251,7 @@ public final class Painter {
     }
 
     func selectionInk(of e: Element) -> Ink {
-        glass.keyWindow() ? selectionInk?(e) ?? palette.colors["selection"] ?? palette.ink(.token("accent"), "accent").faded(0.3) : Ink(rgb: 0xaaaaaa)
+        keyWindow() ? selectionInk?(e) ?? palette.colors["selection"] ?? palette.ink(.token("accent"), "accent").faded(0.3) : Ink(rgb: 0xaaaaaa)
     }
 
     private static let pairs: [(UInt32, UInt32)] = [(0xff885e, 0xff516a), (0xffcd6a, 0xffa85c), (0x82b1ff, 0x665fff), (0xa0de7e, 0x54cb68), (0x53edd6, 0x28c9b7), (0x72d5fd, 0x2a9ef1), (0xe0a2f3, 0xd669ed)]

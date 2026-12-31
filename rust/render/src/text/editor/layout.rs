@@ -705,7 +705,29 @@ impl Layout {
             .collect();
         items
             .into_iter()
-            .map(|at| (at, self.line(at).rect, self.glyph(at)))
+            .map(|at| {
+                let Some(place) = self.place(at) else {
+                    return (at, self.last_empty_line(), Point::default());
+                };
+                let line = place.line();
+                let rect = place.lowered(&line.rect);
+                let local = at - place.start;
+                let glyph = match line.cell(local) {
+                    Some(cell) => {
+                        let x = if cell.start == local || cell.rtl {
+                            cell.min
+                        } else {
+                            cell.max
+                        };
+                        Point {
+                            x: x - line.rect.x,
+                            y: line.baseline + place.window().drop(local),
+                        }
+                    }
+                    None => Point::default(),
+                };
+                (at, rect, glyph)
+            })
             .collect()
     }
 

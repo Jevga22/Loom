@@ -184,7 +184,7 @@ final class RustHostedPageTests: XCTestCase {
             var words: [[String?]] = []
             try compare("\(content), \(scale)x, step \(count)") { _ in
                 let screen = try open("state count = 0\nVStack(alignment: .leading, spacing: 0) { \(content); Spacer() }.padding(12).frame(width: 400, height: 240)", size)
-                screen.painter.glass.keyWindow = { active }
+                screen.painter.keyWindow = { active }
                 var marked: [String?] = []
                 let picture = try film(screen, size, scale, steps: count + 1) { index in
                     if index > 0 {

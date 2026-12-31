@@ -1045,11 +1045,26 @@ impl ExitGroups {
             });
         }
         let known = self.active.len();
-        let lifted = if changed { self.lift(page) } else { Vec::new() };
+        let lifted = if changed { self.lift(page) } else { crate::hashing::Set::default() };
+        let mut active_ids = crate::hashing::Set::default();
+        if changed && !self.active.is_empty() {
+            active_ids.reserve(self.active.len());
+            active_ids.extend(self.active.iter().map(|entry| entry.exit.id()));
+        }
+        let mut sunk_index = crate::hashing::Map::default();
+        if changed && self.sunk.len() > 8 {
+            sunk_index.reserve(self.sunk.len());
+            for (index, sunk) in self.sunk.iter().enumerate() {
+                sunk_index.entry(sunk.0).or_insert(index);
+            }
+        }
+        let mut taken_part_keys = crate::hashing::Set::default();
+        let mut taken_part_indexed = false;
+        let mut around_set = crate::hashing::Set::default();
         for source in self.memory.former.iter_mut().filter(|_| changed) {
             let moved = page.row_moves.leaving(source.id);
             if let Some(((over, id), origin)) = source.over
-                && source.parent.is_some_and(|(parent, key)| !page.present(parent, key) && !self.active.iter().any(|entry| entry.exit.id() == key))
+                && source.parent.is_some_and(|(parent, key)| !page.present(parent, key) && !active_ids.contains(&key))
                 && page.present(over, id)
             {
                 source.parent = Some((over, id));
@@ -1059,7 +1074,7 @@ impl ExitGroups {
             }
             if self.active.len() >= LIMIT
                 || moved.is_none() && page.present(source.element, source.id)
-                || self.active.iter().any(|entry| entry.exit.id() == source.id)
+                || active_ids.contains(&source.id)
             {
                 continue;
             }
@@ -1116,7 +1131,12 @@ impl ExitGroups {
             };
             if let Some(exit) = HostedExit::start(departure, data, now) {
                 let parent = source.parent.filter(|_| !lifts || is_lifted);
-                let sunk = self.sunk.iter().find(|sunk| sunk.0 == source.id).map(|(_, views, depth)| (views.clone(), (*depth, 0)));
+                let sunk_entry = if !sunk_index.is_empty() {
+                    sunk_index.get(&source.id).map(|&index| &self.sunk[index])
+                } else {
+                    self.sunk.iter().find(|sunk| sunk.0 == source.id)
+                };
+                let sunk = sunk_entry.map(|(_, views, depth)| (views.clone(), (*depth, 0)));
                 let former = parent.and_then(|host| match is_lifted {
                     true => Some((partings::above(page, host.0, source.depth), (source.depth, usize::MAX))),
                     false => orders.after(page, source.id, host),
@@ -1127,8 +1147,17 @@ impl ExitGroups {
                     (Some((views, _)), _) => Trail { views, over: Arc::default(), parent, is_sunk },
                     (None, Some((views, _))) => {
                         let around = std::iter::successors(parent.map(|(host, _)| host), |&e| Some(page.layout.tree.n(e).parent).filter(|&e| e != NIL)).collect::<Vec<_>>();
-                        let above = places.iter().filter(|place| place.start >= source.end && around.contains(&place.element)).take(TRAIL);
-                        Trail { views, over: above.map(|place| (place.element, place.id, place.run.len())).collect(), parent, is_sunk }
+                        let from = places.partition_point(|place| place.start < source.end);
+                        let over = if around.len() > 8 {
+                            around_set.clear();
+                            around_set.extend(around.iter().copied());
+                            places[from..].iter().filter(|place| around_set.contains(&place.element)).take(TRAIL)
+                                .map(|place| (place.element, place.id, place.run.len())).collect()
+                        } else {
+                            places[from..].iter().filter(|place| around.contains(&place.element)).take(TRAIL)
+                                .map(|place| (place.element, place.id, place.run.len())).collect()
+                        };
+                        Trail { views, over, parent, is_sunk }
                     }
                     (None, None) => Trail { views: later(&places, source).map(|place| (place.element, place.id)).collect(), over: Arc::default(), parent: None, is_sunk },
                 };
@@ -1136,18 +1165,25 @@ impl ExitGroups {
                     (Some(rank), _) => (source.start, rank),
                     _ if lifts => (usize::MAX, (f64::INFINITY, usize::MAX)),
                     (_, Some((owner, _))) => {
-                        let earlier = places.iter().take_while(|place| place.start < source.start);
+                        let before = places.partition_point(|place| place.start < source.start);
+                        let earlier = places[..before].iter();
                         (source.start, (0., earlier.filter(|place| place.scope == source.scope && place.parent == owner).count()))
                     }
                     _ => (source.start, (0., 0)),
                 };
                 let order = Order { painted: self.active.len(), parent: source.parent, depth, rank, is_sunk, under: None };
                 let under = moved.and_then(|moved| moved.under).map(|under| (under.element, under.id.0));
+                let exit_id = exit.id();
                 self.active.push(OrderedExit { exit, carried: [0.; 2], since: now, is_front: front.is_some(), under, trail, place: (start, true), order });
+                active_ids.insert(exit_id);
                 self.taken.extend(page.matching.taker(source.element).map(|new| (source.id, new)));
+                if !source.matched.is_empty() && !taken_part_indexed {
+                    taken_part_keys.extend(self.taken_parts.iter().map(|&(id, m, _)| (id, m)));
+                    taken_part_indexed = true;
+                }
                 for &(_, matched) in &source.matched {
                     if let Some(new) = page.matching.taker(matched)
-                        && !self.taken_parts.iter().any(|&(id, m, _)| id == source.id && m == matched)
+                        && taken_part_keys.insert((source.id, matched))
                     {
                         self.taken_parts.push((source.id, matched, Some(new)));
                     }
@@ -1165,6 +1201,16 @@ impl ExitGroups {
             let mut leaving = std::mem::take(&mut self.leaving);
             leaving.clear();
             leaving.extend(self.active.iter().map(|entry| (entry.exit.id(), entry.since)));
+            let mut leaving_latest = crate::hashing::Map::default();
+            if leaving.len() > 8 {
+                leaving_latest.reserve(leaving.len());
+                for &(other, began) in &leaving {
+                    leaving_latest
+                        .entry(other)
+                        .and_modify(|latest: &mut f64| *latest = latest.max(began))
+                        .or_insert(began);
+                }
+            }
             self.active.retain_mut(|OrderedExit { exit, carried, since, .. }| {
                 let id = exit.id();
                 let mut gone = true;
@@ -1172,7 +1218,15 @@ impl ExitGroups {
                     now,
                     |active, mut pose| {
                         let inside = active.host.or(active.parent)
-                            .filter(|&(parent, key)| key != id && !page.present(parent, key) && leaving.iter().any(|&(other, began)| other == key && began > *since))
+                            .filter(|&(parent, key)| {
+                                key != id
+                                    && !page.present(parent, key)
+                                    && if !leaving_latest.is_empty() {
+                                        leaving_latest.get(&key).is_some_and(|&began| began > *since)
+                                    } else {
+                                        leaving.iter().any(|&(other, began)| other == key && began > *since)
+                                    }
+                            })
                             .map(|(_, key)| key);
                         let kept = |host: Host| host.is_none_or(|(parent, key)| page.present(parent, key) || inside == Some(key));
                         gone = (active.is_moved || !page.present(active.element, id)) && kept(active.parent) && kept(active.host);
@@ -1225,7 +1279,14 @@ impl ExitGroups {
             self.leaving = leaving;
         }
         if !self.taken_parts.is_empty() {
-            self.taken_parts.retain(|&(id, _, _)| self.active.iter().any(|entry| entry.exit.id() == id));
+            if self.taken_parts.len() > 4 && self.active.len() > 4 {
+                let mut alive = crate::hashing::Set::default();
+                alive.reserve(self.active.len());
+                alive.extend(self.active.iter().map(|entry| entry.exit.id()));
+                self.taken_parts.retain(|&(id, _, _)| alive.contains(&id));
+            } else {
+                self.taken_parts.retain(|&(id, _, _)| self.active.iter().any(|entry| entry.exit.id() == id));
+            }
         }
         for entry in &self.active {
             if page.entrances.hosted && let Some((_, [_, end])) = entry.playback() {
@@ -1569,19 +1630,60 @@ impl ExitGroups {
                 self.dresses.dedup();
             }
         }
-        for &(id, new) in &self.taken {
-            let arrival = commands.iter().position(|command| command.element == new).unwrap_or(commands.len());
-            self.samples.retain(|sample| sample.id != id || sample.painted_at(commands) <= arrival);
-        }
-        for &(id, matched, arrival) in &self.taken_parts {
-            let skip = match arrival {
-                None => true,
-                Some(new) => {
-                    let arrival = commands.iter().position(|command| command.element == new).unwrap_or(commands.len());
-                    self.samples.iter().any(|sample| sample.id == id && sample.painted_at(commands) > arrival)
+        if !self.taken.is_empty() || self.taken_parts.iter().any(|p| p.2.is_some()) {
+            let mut arrivals: crate::hashing::Map<u32, usize> = crate::hashing::Map::default();
+            for &(_, new) in &self.taken {
+                arrivals.insert(new, commands.len());
+            }
+            for &(_, _, arrival) in &self.taken_parts {
+                if let Some(new) = arrival {
+                    arrivals.insert(new, commands.len());
                 }
-            };
-            if skip {
+            }
+            let mut remaining = arrivals.len();
+            if remaining > 0 {
+                for (index, command) in commands.iter().enumerate() {
+                    if let Some(slot) = arrivals.get_mut(&command.element)
+                        && *slot == commands.len()
+                    {
+                        *slot = index;
+                        remaining -= 1;
+                        if remaining == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+            for &(id, new) in &self.taken {
+                let arrival = arrivals.get(&new).copied().unwrap_or(commands.len());
+                self.samples.retain(|sample| sample.id != id || sample.painted_at(commands) <= arrival);
+            }
+            let mut max_painted: crate::hashing::Map<u64, usize> = crate::hashing::Map::default();
+            if self.samples.len() > 8 && self.taken_parts.len() > 1 {
+                max_painted.reserve(self.samples.len());
+                for sample in &self.samples {
+                    let at = sample.painted_at(commands);
+                    max_painted.entry(sample.id).and_modify(|max| *max = (*max).max(at)).or_insert(at);
+                }
+            }
+            for &(id, matched, arrival) in &self.taken_parts {
+                let skip = match arrival {
+                    None => true,
+                    Some(new) => {
+                        let arrival = arrivals.get(&new).copied().unwrap_or(commands.len());
+                        if !max_painted.is_empty() {
+                            max_painted.get(&id).is_some_and(|&at| at > arrival)
+                        } else {
+                            self.samples.iter().any(|sample| sample.id == id && sample.painted_at(commands) > arrival)
+                        }
+                    }
+                };
+                if skip {
+                    self.skipped.push((id, matched));
+                }
+            }
+        } else {
+            for &(id, matched, _) in &self.taken_parts {
                 self.skipped.push((id, matched));
             }
         }
@@ -1615,10 +1717,10 @@ impl ExitGroups {
         }
     }
 
-    fn lift(&mut self, page: &PageLayout) -> Vec<u64> {
-        let (former, mut lifted) = (&mut self.memory.former, Vec::new());
-        let concealed: Vec<_> = if page.concealed.sources.is_empty() {
-            Vec::new()
+    fn lift(&mut self, page: &PageLayout) -> crate::hashing::Set<u64> {
+        let (former, mut lifted) = (&mut self.memory.former, crate::hashing::Set::default());
+        let concealed: crate::hashing::Set<_> = if page.concealed.sources.is_empty() {
+            crate::hashing::Set::default()
         } else {
             former.iter().filter(|outer| !outer.lifted.is_empty() && page.concealed.sources.iter().any(|key| key.0 == outer.id))
                 .flat_map(|outer| outer.lifted.iter().map(|lift| lift.index)).collect()
@@ -1646,7 +1748,7 @@ impl ExitGroups {
                 }
                 (view.host, view.parent, view.carrier, view.carrier_origin) = (host, parent, carrier, origin);
                 view.lift_zoom = lift.zoom;
-                lifted.push(view.id);
+                lifted.insert(view.id);
                 self.taken_parts.push((id, view.element, None));
             }
         }
@@ -1729,11 +1831,17 @@ impl ExitGroups {
         }
         self.beyond.clear();
         let samples = &self.samples;
-        let ghosts: Vec<_> = if self.active.iter().any(|entry| entry.trail.is_sunk) {
-            let ghosts = self.active.iter().filter(|entry| !entry.trail.is_sunk && entry.under.is_none()).map(|entry| entry.exit.id());
-            ghosts.filter(|&id| samples.iter().any(|sample| sample.id == id)).collect()
+        let ghosts: crate::hashing::Set<_> = if self.active.iter().any(|entry| entry.trail.is_sunk) {
+            let mut sample_ids = crate::hashing::Set::default();
+            sample_ids.reserve(samples.len());
+            sample_ids.extend(samples.iter().map(|sample| sample.id));
+            self.active.iter()
+                .filter(|entry| !entry.trail.is_sunk && entry.under.is_none())
+                .map(|entry| entry.exit.id())
+                .filter(|id| sample_ids.contains(id))
+                .collect()
         } else {
-            Vec::new()
+            crate::hashing::Set::default()
         };
         let mut active = self.active.iter_mut();
         let mut last_under: Option<(u32, Option<usize>, Option<usize>)> = None;
@@ -1800,13 +1908,25 @@ impl ExitGroups {
             (sample.before, sample.scope) = before.unzip();
             entry.place = (sample.before.unwrap_or(usize::MAX), false);
         }
-        for index in 0..self.samples.len() {
-            let Some(ghost) = self.orders[index].under.and_then(|ghost| self.samples.iter().find(|sample| sample.id == ghost)) else { continue };
-            let (host, before, scope) = (ghost.host, ghost.before, ghost.scope);
-            let sample = &mut self.samples[index];
-            (sample.host, sample.before, sample.scope) = (host, before, scope);
-            if let Some(entry) = self.active.iter_mut().find(|entry| entry.exit.id() == sample.id) {
-                entry.place = (before.unwrap_or(usize::MAX), false);
+        if self.orders.iter().any(|order| order.under.is_some()) {
+            let mut sample_by_id = crate::hashing::Map::default();
+            sample_by_id.reserve(self.samples.len());
+            for (index, sample) in self.samples.iter().enumerate() {
+                sample_by_id.entry(sample.id).or_insert(index);
+            }
+            let mut active_by_id = crate::hashing::Map::default();
+            active_by_id.reserve(self.active.len());
+            for (index, entry) in self.active.iter().enumerate() {
+                active_by_id.entry(entry.exit.id()).or_insert(index);
+            }
+            for index in 0..self.samples.len() {
+                let Some(ghost_idx) = self.orders[index].under.and_then(|ghost| sample_by_id.get(&ghost).copied()) else { continue };
+                let (host, before, scope) = (self.samples[ghost_idx].host, self.samples[ghost_idx].before, self.samples[ghost_idx].scope);
+                let sample = &mut self.samples[index];
+                (sample.host, sample.before, sample.scope) = (host, before, scope);
+                if let Some(&active_idx) = active_by_id.get(&sample.id) {
+                    self.active[active_idx].place = (before.unwrap_or(usize::MAX), false);
+                }
             }
         }
         for sample in self.samples.iter_mut().filter(|sample| sample.inside.is_some()) {
@@ -2236,7 +2356,8 @@ fn arrange(samples: &mut [Sample], orders: &[Order], order: &mut Vec<usize>, sor
 
 fn later<'a>(places: &'a [Place], source: &Source) -> impl Iterator<Item = &'a Place> + use<'a> {
     let (host, end) = (source.host.map(|(e, _)| e), source.end);
-    places.iter().filter(move |place| place.host == host && place.start >= end).take(TRAIL)
+    let from = places.partition_point(|place| place.start < end);
+    places[from..].iter().filter(move |place| place.host == host).take(TRAIL)
 }
 
 #[cfg(test)]

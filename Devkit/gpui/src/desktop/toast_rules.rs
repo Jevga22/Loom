@@ -722,6 +722,20 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_name_that_is_not_a_file_plays_the_message_sound_of_windows() {
+        let mut center = center();
+        for unrestricted in [true, false] {
+            center.host.unrestricted = unrestricted;
+            for sound in ["", "Default", "ms-appx:///private.wav", "ms-winsoundevent:Notification.private"] {
+                center.post(&Request { sound: Some(sound), ..request("m1") });
+                let xml = &center.last().xml;
+                assert!(xml.contains(r#"<audio src="ms-winsoundevent:Notification.IM"/>"#) && !xml.contains("private"), "{sound:?}");
+            }
+        }
+        assert!(center.host.played.is_empty());
+    }
+
+    #[test]
     fn ten_quick_notifications_play_the_tone_once() {
         let mut center = center();
         for identifier in 0..10 {

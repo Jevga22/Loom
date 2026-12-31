@@ -160,7 +160,6 @@ enum {
     LOOM_CURSOR_DRAG_LINK,
 };
 
-typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomGlassProgram;
 typedef struct {
     int32_t x, y;
     uint32_t width, height;
@@ -168,12 +167,8 @@ typedef struct {
 } LoomLabelMask;
 bool loom_glass_supported(void);
 bool loom_renderer_is_software(void);
-bool loom_glass(LoomGlassProgram program);
 LoomLabelMask loom_label_mask(const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, float scale, float x, float y, bool light, const char *_Nonnull tags);
 bool loom_label_mask_read(LoomMaskBuffer pixels);
-static inline bool loom_glass_paint(const uint8_t *_Nonnull data, size_t length) {
-    return length >= 32 && loom_glass((LoomGlassProgram){data, length});
-}
 static inline bool loom_label_mask_copy(uint8_t *_Nonnull data, size_t length) {
     return length > 0 && loom_label_mask_read((LoomMaskBuffer){data, length});
 }
@@ -495,7 +490,13 @@ typedef struct {
 } LoomScreenShare;
 bool loom_screen_share_start(uint32_t id, LoomScreenShare share, void (*_Nonnull frame)(uint32_t, LoomCameraFrame, LoomVideoPixels), void (*_Nonnull finish)(uint32_t, uint32_t));
 #ifdef _WIN32
-bool loom_screen_share_answers(uint64_t window, uint32_t milliseconds);
+typedef enum : uint32_t { LoomScreenShareScreen, LoomScreenShareWindow } __attribute__((enum_extensibility(closed))) LoomScreenShareKind;
+typedef struct {
+    int64_t number;
+    LoomScreenShareKind kind;
+    uint32_t width, height;
+} LoomScreenShareSource;
+void loom_screen_share_list(void (*_Nonnull found)(LoomScreenShareSource source, const char *_Nonnull title));
 #else
 ptrdiff_t loom_screen_share_sources(LoomMaskBuffer out);
 static inline ptrdiff_t loom_screen_share_copy(uint8_t *_Nonnull data, size_t length) {
@@ -578,12 +579,6 @@ void loom_host_run_main_queue(void);
 bool loom_host_watch_main_queue(void (*_Nonnull filled)(void));
 void loom_host_hold_main_queue(bool held);
 typedef struct {
-    int32_t left, top, right, bottom;
-    int32_t work_left, work_top, work_right, work_bottom;
-    uint32_t dpi, refresh;
-    bool primary;
-} LoomDisplay;
-typedef struct {
     double x, y, width, height;
     double work_x, work_y, work_width, work_height;
     double scale;
@@ -597,12 +592,6 @@ typedef struct {
 } LoomPlace;
 typedef struct { uint32_t accent; bool dark, animations, transparency, known; } LoomAppearance;
 typedef struct { uint32_t width, height; } LoomShellPicture;
-typedef struct {
-    uint64_t handle;
-    uint32_t process;
-    int32_t left, top, right, bottom;
-    bool enabled, visible, cloaked, tool, topmost, top_level, minimized, last_active, owned, app;
-} LoomProcessWindow;
 typedef struct { double x, y, width, height; int32_t process, layer; } LoomScreenWindow;
 typedef struct { int64_t started; uint64_t window; uint32_t process; } LoomProcess;
 typedef struct { double seconds; uint64_t memory; bool timed, measured; } LoomProcessUsage;
@@ -636,7 +625,6 @@ void loom_keyboard_observe(void (*_Nonnull changed)(void));
 void loom_keyboard_languages(void (*_Nonnull found)(const char *_Nonnull language, bool selected));
 void loom_displays_observe(void (*_Nonnull changed)(void));
 void loom_displays_screens(void (*_Nonnull screen)(LoomScreen screen));
-void loom_displays_list(void (*_Nonnull display)(const char *_Nullable path, LoomDisplay display));
 bool loom_dialog_show(uint32_t id, bool save, uint64_t owner, bool files, bool folders, bool multiple,
                       const char *_Nonnull title, const char *_Nonnull button, const char *_Nonnull folder, const char *_Nonnull name,
                       const char *_Nullable extensions, const char *_Nonnull types,
@@ -664,9 +652,7 @@ void loom_process_app(LoomProcess process, void (*_Nonnull found)(const char *_N
 bool loom_process_can_activate(LoomProcess process);
 void loom_process_activate(LoomProcess process);
 LoomProcessUsage loom_process_usage(void);
-void loom_process_visible_windows(void (*_Nonnull found)(LoomProcessWindow window, const char *_Nonnull className));
 void loom_process_screen_window(uint64_t window, void (*_Nonnull found)(LoomScreenWindow window, const char *_Nullable name, const char *_Nullable title));
-void loom_process_window_title(uint64_t window, void (*_Nonnull found)(const char *_Nonnull title));
 bool loom_shield_window(uint64_t window, uint32_t affinity);
 int64_t loom_protection_run(bool opens, LoomClipboardBytes data, LoomClipboardBytes entropy);
 bool loom_protection_take(LoomClipboardBuffer bytes);

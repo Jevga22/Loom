@@ -22,7 +22,7 @@ final class RustHostedSpoilersTests: DesktopTextTestCase {
         defer { RustHostedPage.isOn = wasOn }
         let screen = try make(page)
         screen.clock.uptime = { [unowned self] in time }
-        screen.painter.glass.keyWindow = { false }
+        screen.painter.keyWindow = { false }
         return try captureData(size, frame: { [unowned self] scale in
             RustHostedPage.isOn = inRust(time)
             window.perform { screen.frame(size, scale: scale, time: time) }

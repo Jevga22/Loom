@@ -1,6 +1,7 @@
-use super::{Blended, Motion, Pace, Shown, Track};
+use super::{Blended, FRAME, Motion, Pace, Shown, Track};
 use crate::display::{Loop, LoopPart, finite::Tracks};
 use crate::layout::tree::Kind;
+use loom_motion::{CurveKind, Preset};
 
 #[derive(Default)]
 pub(in crate::display) struct Playback {
@@ -23,6 +24,15 @@ impl<T: Copy + Blended> Track<T> {
 }
 
 impl Track<[f64; 2]> {
+    pub(super) fn next_step(&self, now: f64, shown: &Shown) -> f64 {
+        let Some((from, Pace { start, curve })) = self.start.as_deref() else { return FRAME };
+        if curve.kind != CurveKind::Preset(Preset::Linear) { return FRAME; }
+        let edge = 2. * (shown.frame.width + shown.frame.height + 2. * shown.border);
+        let way = edge * (self.target[0] - from[0]).abs().max((self.target[1] - from[1]).abs());
+        let begins = start + curve.delay - now;
+        (begins.max(0.) + 0.125 * curve.duration / way).min(begins + curve.duration).max(FRAME)
+    }
+
     pub(super) fn sampled_trim(&self) -> Option<Loop> {
         let mut tracks = Tracks::default();
         self.samples(&mut tracks, 7, 2048., |v| [v[0].clamp(0., 1.)]);

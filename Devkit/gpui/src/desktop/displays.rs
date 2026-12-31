@@ -22,23 +22,6 @@ thread_local! {
     static BURST: Cell<u64> = const { Cell::new(0) };
 }
 
-#[derive_ReprC]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LoomDisplay {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-    work_left: i32,
-    work_top: i32,
-    work_right: i32,
-    work_bottom: i32,
-    dpi: u32,
-    refresh: u32,
-    primary: bool,
-}
-
 fn path(device: &str) -> String {
     EnumDisplayDevices(Some(device), Some(co::EDD::GET_DEVICE_INTERFACE_NAME))
         .map_while(Result::ok)
@@ -64,7 +47,7 @@ fn dpi(bounds: RECT) -> u32 {
     DisplayInfo::from_point(center.0, center.1).map_or(0, |info| (info.scale_factor * 96.).round() as u32)
 }
 
-fn rect(area: RECT) -> Rect {
+pub(super) fn rect(area: RECT) -> Rect {
     Rect { start: [area.left, area.top], end: [area.right, area.bottom] }
 }
 
@@ -104,7 +87,7 @@ fn displays() -> Vec<Monitor> {
     monitors().iter().filter_map(|monitor| monitor.GetMonitorInfo().ok().map(|info| describe(&info, monitor.ptr() as u64))).collect()
 }
 
-fn arranged<T>(read: impl FnOnce(&Arrangement) -> T) -> T {
+pub(super) fn arranged<T>(read: impl FnOnce(&Arrangement) -> T) -> T {
     let mut arrangement = ARRANGED.lock().unwrap_or_else(PoisonError::into_inner);
     read(arrangement.get_or_insert_with(|| Arrangement::new(displays())))
 }
@@ -185,41 +168,12 @@ pub fn loom_displays_screens(screen: extern "C" fn(LoomScreen)) {
     }
 }
 
-fn by_device(monitors: Vec<Monitor>) -> Vec<Option<Monitor>> {
-    let mut devices = Vec::new();
-    for monitor in monitors {
-        if let Some(index) = monitor.device {
-            devices.resize_with(devices.len().max(index + 1), || None);
-            devices[index] = Some(monitor);
-        }
-    }
-    devices
-}
-
-#[ffi_export]
-pub fn loom_displays_list(display: extern "C" fn(Option<char_p::Raw>, LoomDisplay)) {
-    for monitor in by_device(displays()) {
-        let Some(Monitor { path, bounds, work, dpi, refresh, primary, .. }) = monitor else {
-            display(None, LoomDisplay::default());
-            continue;
-        };
-        let ([left, top], [right, bottom]) = (bounds.start, bounds.end);
-        let ([work_left, work_top], [work_right, work_bottom]) = (work.start, work.end);
-        if let Ok(path) = char_p::Box::try_from(path) {
-            display(
-                Some(path.as_ref().into()),
-                LoomDisplay { left, top, right, bottom, work_left, work_top, work_right, work_bottom, dpi, refresh, primary },
-            );
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::desktop::{place::LoomWindowPlace, window::screen_view};
     use gpui::TestAppContext;
-    use std::{cell::RefCell, sync::mpsc, thread};
+    use std::{cell::RefCell, collections::HashSet, sync::mpsc, thread};
     use winsafe::SetLastError;
 
     fn monitor(id: u64, [x, y, width, height]: [i32; 4], taskbar: i32, dpi: u32) -> Monitor {
@@ -302,22 +256,12 @@ mod tests {
     }
 
     #[test]
-    fn display_devices_keep_gaps_and_the_last_monitor_at_each_number() {
-        let monitor = |path: &str, device| Monitor { path: path.into(), device, ..Default::default() };
-        let unnumbered = monitor("WinDisc", None);
-        assert!(by_device(vec![unnumbered.clone()]).is_empty());
-        let devices = by_device(vec![monitor("old", Some(2)), unnumbered, monitor("first", Some(0)), monitor("last", Some(2))]);
-        assert_eq!(devices, [Some(monitor("first", Some(0))), None, Some(monitor("last", Some(2)))]);
-    }
-
-    #[test]
     fn every_monitor_has_the_number_of_its_display_device() {
         let monitors = displays();
-        let count = monitors.iter().filter(|monitor| monitor.path != "WinDisc").count();
-        let devices = by_device(monitors);
-        assert_eq!(devices.iter().flatten().count(), count);
-        for (index, monitor) in devices.into_iter().enumerate() {
-            let Some(Monitor { path, .. }) = monitor else { continue };
+        let numbers: HashSet<_> = monitors.iter().filter_map(|monitor| monitor.device).collect();
+        assert_eq!(numbers.len(), monitors.iter().filter(|monitor| monitor.path != "WinDisc").count());
+        for Monitor { path, device, .. } in monitors {
+            let Some(index) = device else { continue };
             let device = EnumDisplayDevices(None, None).nth(index).unwrap().unwrap();
             assert!(device.StateFlags.has(co::DISPLAY_DEVICE::ATTACHED_TO_DESKTOP));
             let name = device.DeviceName();

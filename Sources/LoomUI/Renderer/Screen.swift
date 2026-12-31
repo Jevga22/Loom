@@ -2589,8 +2589,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return true
     }
 
-    func draw(_ art: @escaping (String, Canvas, CGRect) -> Bool) { painter.art = art }
-
     private func settle(_ field: Field) { if field.edit.marked != nil { edited(field) { $0.unmark() } } }
 
     private func token(_ e: Element, at local: CGPoint) -> TokenList.Hit? { e.kind == .tokenField && !e.style.disabled ? type.tokens(e).hit(local, in: e) : nil }

@@ -7,11 +7,6 @@ import XCTest
 enum SwapPicture {
     static let size = CGSize(width: 120, height: 80)
 
-    static func art(_ name: String, _ canvas: Canvas, _ rect: CGRect) -> Bool {
-        canvas.fill(rect.insetBy(dx: name == "old" ? 0 : 10, dy: 0), Radii(), name == "old" ? Ink(0, 0, 1, 1) : Ink(1, 0, 0, 0.5))
-        return true
-    }
-
     static func taken(of view: String, _ steps: Options.Step...) throws -> TestPNG.Picture {
         let screen = try Screen(document: LoomCompiler.compile("state on = false\non turn() { on = true }\nZStack { \(view) }.fillWidth().fillHeight().background(\"#ffffff\")"), title: "", size: size, state: [:])
         screen.images.wear(icons: nil, pictures: { name in

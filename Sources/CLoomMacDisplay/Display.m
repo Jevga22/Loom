@@ -2384,8 +2384,15 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
                 name = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
                 BOOL picture = !display.resourceContent && (resource == LoomMacResourcePicture || resource == LoomMacResourceMedia);
                 BOOL rich = !display.resourceContent && resource == LoomMacResourceText && (s->flags & 64);
-                content = (picture || rich || (resource == LoomMacResourcePicture && instance == UINT32_MAX && [name hasPrefix:@"swipe:"])) && display.resourceLayer
-                    ? display.resourceLayer(resource,identity,instance,name,frame) : nil;
+                if ((picture || rich || (resource == LoomMacResourcePicture && instance == UINT32_MAX && [name hasPrefix:@"swipe:"])) && display.resourceLayer) {
+                    BOOL checkmark = resource == LoomMacResourcePicture && (s->flags & 128);
+                    prepared = display.resourceLayer(resource,identity,instance,name,frame,checkmark);
+                    if (checkmark && prepared) {
+                        setObj(display->_prepared, identifier, prepared);
+                        return true;
+                    }
+                    content = prepared;
+                }
                 if (!content && (mask || s->kind == LoomMacResourcePicture) && display.decodedPicture) {
                     content = decodedLayer(display.decodedPicture(name),mask ? display->_presentingPage : 0,(uint32_t)s->args[0],s->args[1]);
                 }

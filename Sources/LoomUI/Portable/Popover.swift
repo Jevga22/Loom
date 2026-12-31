@@ -3,6 +3,17 @@ import LoomBridge
 import LoomCore
 
 extension LoomPageView {
+    public func pageRect(id: String, skipHidden: Bool = false) -> CGRect? { pageRect(id, skipHidden: skipHidden, layoutOnly: false) }
+    internal func pageRect(_ id: String, skipHidden: Bool, layoutOnly: Bool) -> CGRect? {
+        #if os(macOS) && !LOOM_PORTABLE
+        if let direct = self as? LoomMacPageView { return direct.session.handle?.pageRect(id, skipHidden, layoutOnly) }
+        guard let view = self as? LoomView, let page = view.rustPage, page.isLive else { return nil }
+        return (layoutOnly ? page.frame(of: id) : page.rect(of: id, skipHidden: skipHidden)).map(view.viewRect(fromProjection:))
+        #else
+        return (self as? LoomView)?.presentedPage?.pageRect(id, skipHidden, layoutOnly)
+        #endif
+    }
+
     public func visiblePopoverAnchor(_ id: String) -> CGRect? { try? popoverTarget(id).rect }
 
     public func popoverLocation(_ id: String) -> (() -> CGRect?)? { try? requiredPopoverLocation(id) }

@@ -20,6 +20,28 @@ private final class PointerWindow: NSWindow {
 }
 
 final class HostedArtworkTests: XCTestCase {
+    @available(macOS 14.0, *)
+    func testDirectPageMountsAndReleasesTheLayerAtItsMediaSlot() throws {
+        let artwork = RecordingArtwork()
+        let doc = try LoomCompiler.compile("""
+            state shown = true
+            VStack(spacing: 0) { if shown { Media("art").frame(width: 24, height: 16) } }
+            """)
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        context.platform.directPage = "artwork"
+        let app = LoomApplicationPage(id: "artwork", document: doc, context: context, initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 100, height: 60), layers: { _ in artwork }, trust: .app)
+        app.startSources()
+        XCTAssertTrue(artwork.host === app.platformView)
+        XCTAssertNotNil(artwork.layer.superlayer)
+        XCTAssertEqual(artwork.sizes.last, CGSize(width: 24, height: 16))
+        app.set(["shown": .bool(false)])
+        app.platformView.layoutSubtreeIfNeeded()
+        XCTAssertNil(artwork.layer.superlayer)
+        XCTAssertNil(artwork.host)
+        XCTAssertFalse(artwork.isPlayable)
+    }
+
     func testArtworkFollowsItsElementHostAndPlayback() throws {
         let artwork = RecordingArtwork()
         let doc = try Document(data: LoomCompiler.compile("state shown = true\nVStack(spacing: 0) { if shown { Media(\"art\").frame(width: 24, height: 16) } }").encoded())

@@ -290,7 +290,7 @@ struct LoomPageSlots {
             if document.hasScrollPaths { style.apply(.scrollPath, .null) }
             if flags & 16 != 0 { style.disabled = true }
             var former = mounts[id]?.element
-            if kind == .media, let old = former, old.style.image != style.image, children[old.style.image] != nil || children[style.image] != nil {
+            if kind == .media, let old = former, old.style.image != style.image, old.renderObject is LoomHostedLayer || children[old.style.image] != nil || children[style.image] != nil {
                 remove(old); former = nil
             }
             style.opacity = former.map(follows) == true ? level : still

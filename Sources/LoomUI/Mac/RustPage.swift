@@ -5,6 +5,14 @@ import LoomApp; import LoomBridge
 import LoomCore
 import LoomCoreAnimation
 
+extension ImageLayer {
+    static func checkboxPaint(_ style: borrowing Style, _ font: FontSpec, _ foreground: ColorRef?, _ size: CGSize, _ theme: LoomTheme, _ scale: CGFloat) -> Any {
+        let base = checkboxImage(style.image, style, font, foreground, size: size, theme: theme, scale: scale)
+        let mark = checkboxImage(style.leafImage.checkmark, style, font, foreground, size: size, theme: theme, scale: base.1)
+        return LoomMacPaintPair(base.0, base.1, mark.0, mark.1)
+    }
+}
+
 extension LoomSlotTrack {
     static let trackKeys = ["transform", "position", "bounds", "path", "opacity"].map(trackKey)
     private static func trackKey(_ path: String) -> String { path == "opacity" ? LoomNativeFollow.keyPrefix + "slot.opacity" : "loom.slot." + path }
@@ -636,7 +644,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
             LoomGlassMemberPress.apply(to: pane, in: tier, transform: transform, spring: .pressScale)
         }
         display.resourceContent = { [weak self] kind, identity, instance, frame, textFlags in self?.resource(kind, identity, instance, frame, textFlags) }
-        display.resourceLayer = { [weak self] _, _, _, name, _ in self?.view.rowIcons[name]?.holder ?? CALayer() }
+        display.resourceLayer = { [weak self] _, _, _, name, _, _ in self?.view.rowIcons[name]?.holder ?? CALayer() }
         display.mediaOpacity = { [weak self] layer, own, shown, sampled in
             guard let self, let field = layer as? FieldLayer, field.hosted == nil, let element = field.owner,
                   field.mediaLevel != shown || element.style.opacity != own || sampled != own else { return }
@@ -817,11 +825,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         }
         guard kind == .picture, s.isPlainLeaf else { return nil }
         let img = s.leafImage
-        if !img.checkmark.isEmpty {
-            let base = ImageLayer.checkboxImage(s.image, s, font, foreground, size: size, theme: theme, scale: scale)
-            let mark = ImageLayer.checkboxImage(img.checkmark, s, font, foreground, size: size, theme: theme, scale: base.1)
-            return LoomMacPaintPair(base.0, base.1, mark.0, mark.1)
-        }
+        if !img.checkmark.isEmpty { return ImageLayer.checkboxPaint(s, font, foreground, size, theme, scale) }
         if s.image.hasPrefix(LoomFlights.ghostPrefix) { return LoomMacPaintImage(LoomFlights.ghost(named: s.image), scale, .resize, false, ImageLayer.fullCenter, false) }
         let mode = img.mode, clips = ImageLayer.clips(mode) || s.clip
         if let source = text.images, source.handles(s.image) {

@@ -1369,7 +1369,77 @@ impl Codegen<'_> {
         let result = self.emit(body, &s, code);
         self.inlining.remove(symbol);
         self.inline_depth -= 1;
-        result.map(|_| true)
+        result?;
+        args.iter().try_for_each(|a| self.check_names(a, scope))?;
+        Ok(true)
+    }
+
+    pub(super) fn check_names(&self, e: &Ast, scope: &Scope) -> Result<()> {
+        if self.completing {
+            return Ok(());
+        }
+        let all = |parts: &[Ast]| parts.iter().try_for_each(|part| self.check_names(part, scope));
+        match e {
+            Ast::Literal(_) | Ast::EnumCase(_) | Ast::Binding(..) => Ok(()),
+            Ast::Ident(name, l) => {
+                if scope.declares(name) || self.declares_name(name, scope.module()) {
+                    return Ok(());
+                }
+                Err(error(format!("unknown name {name}"), Some(*l)))
+            }
+            Ast::Field(base, name, _) => match &**base {
+                Ast::Ident(prefix, _) if self.declares_name(&format!("{prefix}.{name}"), scope.module()) => Ok(()),
+                _ => self.check_names(base, scope),
+            },
+            Ast::Lambda(parameters, body, _) => {
+                let inner = scope.child();
+                parameters.iter().for_each(|name| inner.set_local(name, 0));
+                self.check_names(body, &inner)
+            }
+            Ast::Call(name, args, _) if name == "jsonDecode" => all(&args[..args.len().min(1)]),
+            Ast::List(parts) | Ast::Interpolation(parts) | Ast::Call(_, parts, _) => all(parts),
+            Ast::Record(fields) => fields.iter().try_for_each(|(_, value)| self.check_names(value, scope)),
+            Ast::Await { args, timeout, .. } => {
+                all(args)?;
+                timeout.as_ref().map_or(Ok(()), |value| self.check_names(value, scope))
+            }
+            Ast::Unary(_, value) => self.check_names(value, scope),
+            Ast::Binary(_, a, b) | Ast::Index(a, b) => {
+                self.check_names(a, scope)?;
+                self.check_names(b, scope)
+            }
+            Ast::Ternary(a, b, c) => {
+                self.check_names(a, scope)?;
+                self.check_names(b, scope)?;
+                self.check_names(c, scope)
+            }
+        }
+    }
+
+    fn declares_name(&self, name: &str, module: i32) -> bool {
+        let file = &self.file;
+        if module == 0
+            && (self.slots.contains_key(name)
+                || self.pixel_lets.contains_key(name)
+                || file.constant_names.contains(name)
+                || file.action_functions.contains_key(name)
+                || file.action_readings.contains_key(name))
+        {
+            return true;
+        }
+        let symbol = self.symbol(name, module);
+        let ty = self.modules.as_ref().map_or_else(|| name.to_owned(), |m| m.type_symbol(name, module));
+        matches!(name, "lifted" | "focusedField")
+            || self.modules.as_ref().is_some_and(|m| m.constant(&symbol).is_some() || m.origins.contains_key(&symbol))
+            || self.pure_declaration(&symbol).is_some()
+            || file.components.contains_key(&symbol)
+            || file.types.contains_key(&ty)
+            || self.is_module_alias(name, module)
+            || self.imports_library(name, module)
+            || file.shaders.iter().any(|shader| shader.name == name)
+            || file.voxels.iter().chain(&file.game_assets).any(|asset| asset.name == name)
+            || Builtin::named(name).is_some()
+            || EachOp::named(name).is_some()
     }
 
     pub(super) fn emit_module_constant(&mut self, name: &str, scope: &Scope, code: &mut Vec<Instr>) -> Result<bool> {

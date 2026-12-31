@@ -58,6 +58,27 @@ final class SymbolImageTests: XCTestCase {
         return contents as! CGImage
     }
 
+    @available(macOS 14.0, *)
+    func testDirectPageTintsTheSystemSymbolAtItsDeclaredPointSize() throws {
+        let source = #"VStack { Image("eye.slash.fill").symbol(size: 16, weight: .semibold).frame(width: 24, height: 24).tint(.accent).id("eye") }"#
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        context.platform.directPage = "tile"
+        let app = LoomApplicationPage(id: "tile", document: try LoomCompiler.compile(source), context: context, initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 120, height: 120), trust: .app)
+        app.startSources()
+        var layers = [try XCTUnwrap(app.platformView.layer)]
+        while let layer = layers.popLast() {
+            if let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID {
+                let color = try XCTUnwrap(NSColor(cgColor: LoomTheme.light.color(nil, default: "accent")))
+                let original = try XCTUnwrap(telegramTintedSymbol("eye.slash.fill", pointSize: 16, side: 24, scale: layer.contentsScale, fit: true, color: color))
+                assertSame(contents as! CGImage, original, "direct symbol")
+                return
+            }
+            layers += layer.sublayers ?? []
+        }
+        XCTFail("Missing system symbol")
+    }
+
     func testSymbolModifierCompilesToOneRecordProperty() throws {
         let document = try LoomCompiler.compile(#"Image("lock.fill").symbol(size: 18, weight: .semibold, fallback: "icon.optionLock").frame(width: 24, height: 24)"#)
         let props = document.nodes.flatMap(\.props).filter { $0.key == .symbol }

@@ -27,7 +27,7 @@ final class FieldSpellingTests: DesktopTextTestCase {
         Screen.speller = try speller ?? checker()
         let source = "state text = \"\"\nVStack { TextField(\"Message\", text: $text).id(\"name\")\(modifiers).frame(\(width)height: 90); TextField(\"Other\").id(\"other\") }"
         let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: size, state: [:])
-        screen.painter.glass.keyWindow = { true }
+        screen.painter.keyWindow = { true }
         draw(screen)
         XCTAssertTrue(screen.focus(on: "name"))
         draw(screen)
@@ -195,7 +195,7 @@ final class FieldSpellingTests: DesktopTextTestCase {
             Screen.speller = try checker({ asked = true })
             let source = "state text = \"\"\nVStack { TextField(\"Message\"\(arguments)).id(\"name\")\(modifier).lineLimit(5).frame(width: 400, height: 90) }"
             let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: size, state: [:])
-            screen.painter.glass.keyWindow = { true }
+            screen.painter.keyWindow = { true }
             draw(screen)
             XCTAssertTrue(screen.focus(on: "name"))
             draw(screen)

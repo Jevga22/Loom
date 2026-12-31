@@ -41,9 +41,8 @@ extension Painter {
     func pin(around parent: Element) -> PinnedRow? { parent.mayHoldHeader ? PinnedRow.around(parent) : nil }
 
     func paints(_ e: Element, at p: CGPoint, in row: Element) -> Bool {
-        let look = look(e)
-        let covered = covers(e, look, at: p)
-        guard covered || look.draws else { return false }
+        let covered = covers(e, at: p)
+        guard covered || look(e).draws else { return false }
         var node: Element? = e
         while let x = node, x !== row {
             if x.style.opacity <= 0.001 { return false }
@@ -52,24 +51,13 @@ extension Painter {
         return covered || e.kind != .text || type.placed(e).covers(p)
     }
 
-    private func covers(_ e: Element, _ look: Look, at p: CGPoint) -> Bool {
-        let size = e.frame.size
-        func onEdge(_ width: CGFloat) -> Bool {
-            width > 0 && (p.x < width || p.y < width || p.x >= size.width - width || p.y >= size.height - width)
-        }
-        switch look.surface {
-        case .none where !look.hasStateColor: return false
-        case let .plain(ink, border, edge) where !look.hasStateColor:
-            if (ink?.a ?? 0) > 0 { return true }
-            return edge.a > 0 && onEdge(CGFloat(border))
-        default:
-            let s = e.style
-            if !s.pathData.isEmpty || s.gradient != .null || s.backdrop != .null || s.mask != .null || s.shader != .null { return true }
-            if (ink(e)?.a ?? 0) > 0 { return true }
-            guard palette.ink(s.borderColor, "separator").a > 0 else { return false }
-            if s.borderSides.fields != nil { return Insets(borderSides: s.borderSides).borderRects(in: size).contains { $0.contains(p) } }
-            return onEdge(s.borderWidth)
-        }
+    private func covers(_ e: Element, at p: CGPoint) -> Bool {
+        let size = e.frame.size, s = e.style
+        if !s.pathData.isEmpty || s.gradient != .null || s.backdrop != .null || (!s.mask.isNull && s.mask.asString?.isEmpty != true) || s.shader != .null { return true }
+        if (ink(e)?.a ?? 0) > 0 { return true }
+        guard palette.ink(s.borderColor, "separator").a > 0 else { return false }
+        if s.borderSides.fields != nil { return Insets(borderSides: s.borderSides).borderRects(in: size).contains { $0.contains(p) } }
+        return s.borderWidth > 0 && (p.x < s.borderWidth || p.y < s.borderWidth || p.x >= size.width - s.borderWidth || p.y >= size.height - s.borderWidth)
     }
 }
 

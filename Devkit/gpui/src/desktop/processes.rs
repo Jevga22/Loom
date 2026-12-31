@@ -8,26 +8,21 @@ const FRAME: &str = "ApplicationFrameWindow";
 const TICKS_IN_A_SECOND: f64 = 10_000_000.0;
 const FLOATING: i32 = 3;
 
-#[derive_ReprC]
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct LoomProcessWindow {
-    handle: u64,
-    process: u32,
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-    enabled: bool,
-    visible: bool,
-    cloaked: bool,
-    tool: bool,
-    topmost: bool,
-    top_level: bool,
-    minimized: bool,
-    last_active: bool,
-    owned: bool,
-    app: bool,
+pub struct ProcessWindow {
+    pub handle: u64,
+    pub process: u32,
+    pub bounds: Rect,
+    pub enabled: bool,
+    pub visible: bool,
+    pub cloaked: bool,
+    pub tool: bool,
+    pub topmost: bool,
+    pub top_level: bool,
+    pub minimized: bool,
+    pub last_active: bool,
+    pub owned: bool,
+    pub app: bool,
 }
 
 #[derive_ReprC]
@@ -65,19 +60,16 @@ pub(super) fn handle(window: &HWND) -> u64 {
     window.ptr() as u64
 }
 
-fn describe(window: &HWND) -> LoomProcessWindow {
+fn describe(window: &HWND) -> ProcessWindow {
     let last = window.GetAncestor(co::GA::ROOTOWNER).and_then(|owner| owner.GetLastActivePopup());
     let frame = match window.DwmGetWindowAttribute(co::DWMWA::EXTENDED_FRAME_BOUNDS) {
         Ok(DwmAttr::ExtendedFrameBounds(frame)) => frame,
         _ => RECT::default(),
     };
-    LoomProcessWindow {
+    ProcessWindow {
         handle: handle(window),
         process: window.GetWindowThreadProcessId().1,
-        left: frame.left,
-        top: frame.top,
-        right: frame.right,
-        bottom: frame.bottom,
+        bounds: displays::rect(frame),
         enabled: window.IsWindowEnabled(),
         visible: window.IsWindowVisible(),
         cloaked: matches!(window.DwmGetWindowAttribute(co::DWMWA::CLOAKED), Ok(DwmAttr::Cloaked(state)) if state.raw() != 0),
@@ -165,35 +157,35 @@ fn program_app(program: LoomProcess) -> Option<String> {
     framed.or_else(|| loom_win32_shell::process_app(running(program)?.ptr() as u64))
 }
 
-fn on_screen(window: &LoomProcessWindow, frame: impl FnOnce(Rect) -> Option<[f64; 4]>) -> Option<LoomScreenWindow> {
+fn on_screen(window: &ProcessWindow, frame: impl FnOnce(Rect) -> Option<[f64; 4]>) -> Option<LoomScreenWindow> {
     let process = i32::try_from(window.process).ok().filter(|process| *process > 0)?;
     if !window.visible || !window.top_level || window.cloaked || window.minimized {
         return None;
     }
-    let [x, y, width, height] = frame(Rect { start: [window.left, window.top], end: [window.right, window.bottom] })?;
+    let [x, y, width, height] = frame(window.bounds)?;
     Some(LoomScreenWindow { x, y, width, height, process, layer: if window.topmost || window.tool { FLOATING } else { 0 } })
 }
 
-fn owner_name(window: &LoomProcessWindow) -> Option<String> {
+fn owner_name(window: &ProcessWindow) -> Option<String> {
     frame_title(window.handle).or_else(|| program_name(program(window.process, 0)?))
 }
 
-fn takes_focus(window: &&LoomProcessWindow) -> bool {
+fn takes_focus(window: &&ProcessWindow) -> bool {
     window.handle != 0 && window.process != 0 && window.enabled && window.visible && !window.cloaked && !window.tool && window.top_level
 }
 
-fn activation_window(windows: &[LoomProcessWindow], front: u64) -> Option<LoomProcessWindow> {
+fn activation_window(windows: &[ProcessWindow], front: u64) -> Option<ProcessWindow> {
     let able = || windows.iter().filter(takes_focus);
     let ready = || able().filter(|window| !window.minimized);
     let chosen = ready().find(|window| window.handle == front).or_else(|| ready().find(|window| window.last_active)).or_else(|| ready().next());
     chosen.or_else(|| able().find(|window| window.last_active)).or_else(|| able().next()).copied()
 }
 
-fn activate(window: LoomProcessWindow, restore: impl FnOnce(u64) -> bool, focus: impl FnOnce(u64) -> bool) -> bool {
+fn activate(window: ProcessWindow, restore: impl FnOnce(u64) -> bool, focus: impl FnOnce(u64) -> bool) -> bool {
     (!window.minimized || restore(window.handle)) && focus(window.handle)
 }
 
-fn activation(program: LoomProcess) -> Option<LoomProcessWindow> {
+fn activation(program: LoomProcess) -> Option<ProcessWindow> {
     running(program)?;
     activation_window(&list(|window| window.GetWindowThreadProcessId().1 == program.process, describe), program.window)
 }
@@ -247,17 +239,15 @@ fn seconds(kernel: &FILETIME, user: &FILETIME) -> f64 {
     (ticks(kernel) as f64 + ticks(user) as f64) / TICKS_IN_A_SECOND
 }
 
-#[ffi_export]
-pub fn loom_process_usage() -> LoomProcessUsage {
-    let process = HPROCESS::GetCurrentProcess();
+fn usage(process: &HPROCESS) -> LoomProcessUsage {
     let time = process.GetProcessTimes().ok().map(|(_, _, kernel, user)| seconds(&kernel, &user));
     let memory = process.GetProcessMemoryInfo().ok().map(|memory| memory.PrivateUsage as u64);
-    LoomProcessUsage {
-        seconds: time.unwrap_or_default(),
-        memory: memory.unwrap_or_default(),
-        timed: time.is_some(),
-        measured: memory.is_some(),
-    }
+    LoomProcessUsage { seconds: time.unwrap_or_default(), memory: memory.unwrap_or_default(), timed: time.is_some(), measured: memory.is_some() }
+}
+
+#[ffi_export]
+pub fn loom_process_usage() -> LoomProcessUsage {
+    usage(&HPROCESS::GetCurrentProcess())
 }
 
 fn list<T>(is_wanted: impl Fn(&HWND) -> bool, read: impl Fn(&HWND) -> T) -> Vec<T> {
@@ -271,17 +261,8 @@ fn list<T>(is_wanted: impl Fn(&HWND) -> bool, read: impl Fn(&HWND) -> T) -> Vec<
     windows
 }
 
-fn visible() -> Vec<(LoomProcessWindow, String)> {
+pub(super) fn visible() -> Vec<(ProcessWindow, String)> {
     list(HWND::IsWindowVisible, |window| (describe(window), window.GetClassName().unwrap_or_default()))
-}
-
-#[ffi_export]
-pub fn loom_process_visible_windows(found: extern "C" fn(LoomProcessWindow, char_p::Raw)) {
-    for (window, class) in visible() {
-        if let Ok(class) = char_p::Box::try_from(class) {
-            found(window, class.as_ref().into());
-        }
-    }
 }
 
 #[ffi_export]
@@ -290,11 +271,6 @@ pub fn loom_process_screen_window(window: u64, found: extern "C" fn(LoomScreenWi
     let Some(shown) = on_screen(&window, displays::frame) else { return };
     let (name, title) = (written(owner_name(&window)), written(Some(loom_win32_shell::window_title(window.handle))));
     found(shown, name.as_ref().map(|name| name.as_ref().into()), title.as_ref().map(|title| title.as_ref().into()));
-}
-
-#[ffi_export]
-pub fn loom_process_window_title(window: u64, found: extern "C" fn(char_p::Raw)) {
-    tell(Some(loom_win32_shell::window_title(window)), found);
 }
 
 #[cfg(test)]
@@ -312,11 +288,11 @@ mod tests {
         prelude::*,
     };
 
-    fn window(handle: u64) -> LoomProcessWindow {
-        LoomProcessWindow { handle, process: 42, enabled: true, visible: true, top_level: true, ..Default::default() }
+    fn window(handle: u64) -> ProcessWindow {
+        ProcessWindow { handle, process: 42, enabled: true, visible: true, top_level: true, ..Default::default() }
     }
 
-    fn activated(windows: &[LoomProcessWindow], restores: bool, focuses: bool) -> (Vec<u64>, Vec<u64>) {
+    fn activated(windows: &[ProcessWindow], restores: bool, focuses: bool) -> (Vec<u64>, Vec<u64>) {
         let (mut restored, mut focused) = (Vec::new(), Vec::new());
         let restore = |window| {
             restored.push(window);
@@ -328,6 +304,33 @@ mod tests {
         };
         assert_eq!(activate(activation_window(windows, 0).unwrap(), restore, focus), restores && focuses);
         (restored, focused)
+    }
+
+    fn with_hidden_window<T>(class_name: &'static str, title: &'static str, read: impl FnOnce(u64) -> T) -> T {
+        let (opened, windows) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let owner = thread::spawn(move || {
+            let window = WindowMain::new(WindowMainOpts {
+                class_name,
+                title,
+                style: co::WS::POPUP,
+                ex_style: co::WS_EX::TOOLWINDOW,
+                size: (300, 200),
+                ..Default::default()
+            });
+            let created = window.clone();
+            window.on().wm_create(move |_| {
+                opened.send(handle(created.hwnd())).unwrap();
+                _ = released.recv();
+                PostQuitMessage(0);
+                Ok(0)
+            });
+            window.run_main(Some(co::SW::HIDE)).unwrap();
+        });
+        let found = read(windows.recv().unwrap());
+        drop(release);
+        owner.join().unwrap();
+        found
     }
 
     #[test]
@@ -356,13 +359,13 @@ mod tests {
     #[test]
     fn activation_skips_windows_that_cannot_take_focus() {
         let windows = [
-            LoomProcessWindow { enabled: false, ..window(1) },
-            LoomProcessWindow { visible: false, ..window(2) },
-            LoomProcessWindow { cloaked: true, ..window(3) },
-            LoomProcessWindow { tool: true, ..window(4) },
-            LoomProcessWindow { top_level: false, ..window(5) },
+            ProcessWindow { enabled: false, ..window(1) },
+            ProcessWindow { visible: false, ..window(2) },
+            ProcessWindow { cloaked: true, ..window(3) },
+            ProcessWindow { tool: true, ..window(4) },
+            ProcessWindow { top_level: false, ..window(5) },
             window(0),
-            LoomProcessWindow { process: 0, ..window(6) },
+            ProcessWindow { process: 0, ..window(6) },
             window(7),
         ];
         assert_eq!(activated(&windows, true, true), (vec![], vec![7]));
@@ -371,25 +374,25 @@ mod tests {
 
     #[test]
     fn activation_prefers_a_visible_window_then_the_last_active_one() {
-        let hidden = LoomProcessWindow { minimized: true, last_active: true, ..window(1) };
-        let windows = [hidden, window(2), LoomProcessWindow { last_active: true, ..window(3) }, LoomProcessWindow { last_active: true, ..window(4) }];
-        let chosen = |windows: &[LoomProcessWindow], front| activation_window(windows, front).map(|window| window.handle);
+        let hidden = ProcessWindow { minimized: true, last_active: true, ..window(1) };
+        let windows = [hidden, window(2), ProcessWindow { last_active: true, ..window(3) }, ProcessWindow { last_active: true, ..window(4) }];
+        let chosen = |windows: &[ProcessWindow], front| activation_window(windows, front).map(|window| window.handle);
         assert_eq!(chosen(&windows, 0), Some(3));
         assert_eq!((chosen(&windows, 2), chosen(&windows, 1), chosen(&windows, 9)), (Some(2), Some(3), Some(3)));
         assert_eq!((chosen(&windows[..2], 0), chosen(&windows[..1], 0)), (Some(2), Some(1)));
-        assert_eq!(chosen(&[LoomProcessWindow { minimized: true, ..window(5) }, hidden], 0), Some(1));
+        assert_eq!(chosen(&[ProcessWindow { minimized: true, ..window(5) }, hidden], 0), Some(1));
     }
 
     #[test]
     fn a_minimized_window_is_restored_before_focus() {
-        let windows = [LoomProcessWindow { minimized: true, ..window(4) }];
+        let windows = [ProcessWindow { minimized: true, ..window(4) }];
         assert_eq!(activated(&windows, true, true), (vec![4], vec![4]));
         assert_eq!(activated(&windows, false, true), (vec![4], vec![]));
     }
 
     #[test]
     fn denied_focus_does_not_try_another_window() {
-        let windows = [LoomProcessWindow { last_active: true, ..window(2) }, window(3)];
+        let windows = [ProcessWindow { last_active: true, ..window(2) }, window(3)];
         assert_eq!(activated(&windows, true, false), (vec![], vec![2]));
     }
 
@@ -401,6 +404,23 @@ mod tests {
         let (first, later) = (loom_process_usage(), loom_process_usage());
         assert!(first.timed && first.measured && first.memory > 0);
         assert!(later.seconds >= first.seconds);
+    }
+
+    #[test]
+    fn a_process_that_windows_does_not_measure_has_no_time_or_memory() {
+        let unknown = usage(&HPROCESS::NULL);
+        assert!(!unknown.timed && !unknown.measured);
+        assert_eq!((unknown.seconds, unknown.memory), (0.0, 0));
+    }
+
+    #[test]
+    fn programs_in_one_frame_host_keep_their_own_names() {
+        let own = loom_process_find(process::id());
+        let named = |window| program_name(LoomProcess { window, ..own });
+        let (mail, photos) = with_hidden_window(FRAME, "Mail", |mail| with_hidden_window(FRAME, "Photos", |photos| (named(mail), named(photos))));
+        assert_eq!((mail.as_deref(), photos.as_deref()), (Some("Mail"), Some("Photos")));
+        assert!(named(0).is_some_and(|host| host != "Mail" && host != "Photos"));
+        assert_eq!(program_app(own), None);
     }
 
     #[test]
@@ -424,22 +444,22 @@ mod tests {
     #[test]
     fn only_a_window_that_can_be_seen_is_on_a_screen() {
         let bounds = Rect { start: [2120, 200], end: [3720, 1400] };
-        let seen = LoomProcessWindow { left: 2120, top: 200, right: 3720, bottom: 1400, ..window(1) };
-        let shown = |window: LoomProcessWindow| on_screen(&window, |rect| (rect == bounds).then_some([2020., 380., 800., 600.]));
+        let seen = ProcessWindow { bounds, ..window(1) };
+        let shown = |window: ProcessWindow| on_screen(&window, |rect| (rect == bounds).then_some([2020., 380., 800., 600.]));
         let expected = LoomScreenWindow { x: 2020., y: 380., width: 800., height: 600., process: 42, layer: 0 };
         assert_eq!(shown(seen), Some(expected));
-        assert_eq!(shown(LoomProcessWindow { enabled: false, last_active: false, owned: true, ..seen }), Some(expected));
-        for floating in [LoomProcessWindow { topmost: true, ..seen }, LoomProcessWindow { tool: true, ..seen }] {
+        assert_eq!(shown(ProcessWindow { enabled: false, last_active: false, owned: true, ..seen }), Some(expected));
+        for floating in [ProcessWindow { topmost: true, ..seen }, ProcessWindow { tool: true, ..seen }] {
             assert_eq!(shown(floating), Some(LoomScreenWindow { layer: 3, ..expected }));
         }
         let unseen = [
-            LoomProcessWindow { visible: false, ..seen },
-            LoomProcessWindow { cloaked: true, ..seen },
-            LoomProcessWindow { minimized: true, ..seen },
-            LoomProcessWindow { top_level: false, ..seen },
-            LoomProcessWindow { process: 0, ..seen },
-            LoomProcessWindow { process: u32::MAX, ..seen },
-            LoomProcessWindow { left: 2121, ..seen },
+            ProcessWindow { visible: false, ..seen },
+            ProcessWindow { cloaked: true, ..seen },
+            ProcessWindow { minimized: true, ..seen },
+            ProcessWindow { top_level: false, ..seen },
+            ProcessWindow { process: 0, ..seen },
+            ProcessWindow { process: u32::MAX, ..seen },
+            ProcessWindow { bounds: Rect { start: [2121, 200], ..bounds }, ..seen },
         ];
         assert!(unseen.into_iter().all(|window| shown(window).is_none()));
     }
@@ -458,30 +478,10 @@ mod tests {
 
     #[test]
     fn a_window_that_hangs_is_described_at_once() {
-        let (opened, windows) = mpsc::channel();
-        let (release, released) = mpsc::channel::<()>();
-        let owner = thread::spawn(move || {
-            let window = WindowMain::new(WindowMainOpts {
-                title: "Loom 👋",
-                style: co::WS::POPUP,
-                ex_style: co::WS_EX::TOOLWINDOW,
-                size: (300, 200),
-                ..Default::default()
-            });
-            let created = window.clone();
-            window.on().wm_create(move |_| {
-                opened.send(handle(created.hwnd())).unwrap();
-                _ = released.recv();
-                PostQuitMessage(0);
-                Ok(0)
-            });
-            window.run_main(Some(co::SW::HIDE)).unwrap();
+        let (window, found, texts) = with_hidden_window("", "Loom 👋", |window| {
+            let texts = (loom_win32_shell::window_title(window), loom_win32_shell::window_app(window).unwrap());
+            (window, describe(&find(window).unwrap()), texts)
         });
-        let window = windows.recv().unwrap();
-        let found = describe(&find(window).unwrap());
-        let texts = (loom_win32_shell::window_title(window), loom_win32_shell::window_app(window).unwrap());
-        drop(release);
-        owner.join().unwrap();
         assert_eq!((found.handle, found.process), (window, process::id()));
         assert!(found.top_level && found.tool && !found.visible && !found.topmost);
         assert_eq!(texts, ("Loom 👋".into(), String::new()));

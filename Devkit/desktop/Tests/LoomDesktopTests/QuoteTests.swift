@@ -7,17 +7,45 @@ import XCTest
 final class QuoteTests: XCTestCase {
     private let code = "[\"text\": \"site\", \"quote\": [\"id\": \"c\", \"code\": true, \"header\": \"Swift\", \"link\": \"copy\"]]"
 
+    private func box(in picture: TestPNG.Picture, matching: (Int, Int, Int) -> Bool) -> CGRect? {
+        var minX = picture.width, maxX = -1, minY = picture.height, maxY = -1
+        for y in 0..<picture.height {
+            for x in 0..<picture.width {
+                let c = picture.rgb(x, y)
+                if matching(c.r, c.g, c.b) {
+                    minX = min(minX, x); maxX = max(maxX, x)
+                    minY = min(minY, y); maxY = max(maxY, y)
+                }
+            }
+        }
+        return maxX >= minX ? CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1) : nil
+    }
+
     private func run(_ source: String, _ steps: [String] = [], drawn: @escaping (Screen) -> Void = { _ in }) throws -> (screen: Screen, pictures: [String: CGRect], events: [String]) {
         let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: CGSize(width: 200, height: 200), state: [:])
         var pictures: [String: CGRect] = [:], events: [String] = []
-        screen.draw { [unowned screen] name, _, rect in
-            pictures[name] = rect
-            drawn(screen)
-            return true
-        }
+        screen.images.wear(icons: nil, pictures: { name in
+            let pixel: [UInt8]
+            switch name {
+            case "a": pixel = [0, 0, 255, 255]
+            case "b": pixel = [0, 255, 0, 255]
+            case "c": pixel = [255, 0, 255, 255]
+            case "d": pixel = [255, 255, 0, 255]
+            default: return nil
+            }
+            return (Array(repeating: pixel, count: 16).flatMap { $0 }, 4, 1)
+        })
         screen.emitted = { events.append(([$0] + $1.map(\.text)).joined(separator: " ")); return true }
         let shot = temporaryFile(".png")
-        XCTAssertTrue(try Desktop.run(screen, Options(["quote.loom"] + steps + ["--shot", shot.path])))
+        XCTAssertTrue(try Desktop.run(screen, Options(["quote.loom", "--scale", "1"] + steps + ["--shot", shot.path])))
+        drawn(screen)
+        screen.hostedPage?.presentedArt()?.forEach { pictures[$0.name] = $0.place.bounds(CGRect(origin: .zero, size: $0.size)) }
+        if let png = try? TestPNG.decode(Data(contentsOf: shot)) {
+            if let r = box(in: png, matching: { $0 > 200 && $1 < 40 && $2 < 40 }) { pictures["a"] = r }
+            if let r = box(in: png, matching: { $0 < 40 && $1 > 200 && $2 < 40 }) { pictures["b"] = r }
+            if let r = box(in: png, matching: { $0 > 200 && $1 < 40 && $2 > 200 }) { pictures["c"] = r }
+            if let r = box(in: png, matching: { $0 < 40 && $1 > 200 && $2 > 200 }) { pictures["d"] = r }
+        }
         return (screen, pictures, events)
     }
 
@@ -248,20 +276,18 @@ final class QuoteTests: XCTestCase {
 
     func testAnIconSitsInTheCornerOfAQuoteOrInItsHeader() throws {
         let folder = try temporaryFolder(), page = folder.appendingPathComponent("quote.loom")
-        try "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"6\"><path d=\"M0 0h10v6H0z\"/></svg>".write(to: folder.appendingPathComponent("glyph.svg"), atomically: true, encoding: .utf8)
+        try "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"6\"><path fill=\"#00ff00\" d=\"M0 0h10v6H0z\"/></svg>".write(to: folder.appendingPathComponent("glyph.svg"), atomically: true, encoding: .utf8)
         func place(_ quote: String) throws -> CGPoint? {
+            let shot = folder.appendingPathComponent("quote.png")
             try "ZStack { Text(spans: [[\"text\": \"site\", \"quote\": [\"id\": \"q\", \(quote)]]]).font(size: 13).fillWidth() }".write(to: page, atomically: true, encoding: .utf8)
-            let options = try Options([page.path, "--icons", folder.path, "--size", "200x200", "--shot", folder.appendingPathComponent("quote.png").path])
+            let options = try Options([page.path, "--icons", folder.path, "--scale", "1", "--size", "200x200", "--shot", shot.path])
             let screen = try Screen(options)
-            var place: CGPoint?
-            screen.draw { [unowned screen] _, _, rect in
-                guard let text = screen.hit(CGPoint(x: 100, y: 100), { $0.kind == .text })?.element else { return false }
-                let placed = screen.type.placed(text)
-                place = placed.block.quotes.first.map { CGPoint(x: placed.corner.x + $0.frame.maxX - rect.maxX, y: rect.minY - placed.corner.y - $0.frame.minY) }
-                return true
-            }
             XCTAssertTrue(try Desktop.run(screen, options))
-            return place
+            let png = try XCTUnwrap(TestPNG.decode(Data(contentsOf: shot)))
+            guard let rect = box(in: png, matching: { $0 < 40 && $1 > 200 && $2 < 40 }),
+                  let text = screen.hit(CGPoint(x: 100, y: 100), { $0.kind == .text })?.element else { return nil }
+            let placed = screen.type.placed(text)
+            return placed.block.quotes.first.map { CGPoint(x: placed.corner.x + $0.frame.maxX - rect.maxX, y: rect.minY - placed.corner.y - $0.frame.minY) }
         }
         XCTAssertEqual(try place("\"icon\": \"glyph\""), CGPoint(x: 4, y: 4))
         XCTAssertEqual(try place("\"code\": true, \"header\": \"A title\", \"icon\": \"glyph\""), CGPoint(x: 3, y: 8))

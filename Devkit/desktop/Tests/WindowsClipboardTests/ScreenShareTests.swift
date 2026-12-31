@@ -2,109 +2,76 @@
 import Foundation
 import HostInput
 import PlatformServices
-import PlatformWindows
 import WinSDK
 import XCTest
 @testable import WindowsClipboard
 
 final class ScreenShareTests: XCTestCase {
-    private let host = HostScreenShare()
     private let settings = PlatformSharePreviewSettings(maximumWidth: 100, maximumHeight: 100, framesPerSecond: 20, showsCursor: false)
 
-    private func open(owner: OwnWindow? = nil, extended: Int32 = 0) throws -> OwnWindow {
-        let window = try XCTUnwrap(OwnWindow(owner: owner?.handle, extended: extended))
-        addTeardownBlock { window.close() }
-        return window
-    }
-
-    private func openVisible(owner: OwnWindow? = nil, extended: Int32 = 0) throws -> OwnWindow {
-        let window = try open(owner: owner, extended: extended)
-        try XCTSkipUnless(IsWindowVisible(window.handle), "needs a visible desktop")
-        return window
-    }
-
-    private func listed(_ window: OwnWindow) -> WindowsShareWindow? {
-        host.windowsFromFrontToBack().first { $0.window.handle == window.number }
+    private func show(_ content: AnyObject, _ surface: PlatformVideoSurface) {
+        let former = WindowsPlatform.makeSharePreview
+        addTeardownBlock { WindowsPlatform.makeSharePreview = former }
+        WindowsPlatform.makeSharePreview = { (content, surface) }
     }
 
     func testAShareIsPreviewedInWhatTheProgramMakes() {
-        let former = WindowsPlatform.makeSharePreview, content = NSObject()
-        defer { WindowsPlatform.makeSharePreview = former }
-        WindowsPlatform.makeSharePreview = { (content, CameraRecording.makeLayer()) }
-        XCTAssertTrue(WindowsPlatform(FakeOwner()).screenSharing?.preview(of: "desktop_capturer_window_1", settings)?.content === content)
+        let content = NSObject()
+        show(content, CameraRecording.makeLayer())
+        let sharing = WindowsPlatform(FakeOwner()).screenSharing
+        XCTAssertTrue(sharing?.preview(of: "desktop_capturer_window_1", settings)?.content === content)
+        for id in ["desktop_capturer_window_0", "desktop_capturer_screen_-1"] { XCTAssertNil(sharing?.preview(of: id, settings)) }
     }
 
-    func testAWindowHasATitleAndAnswersUntilItCloses() throws {
-        let window = try open()
-        XCTAssertEqual(host.title(of: window.number), "Loom preview")
-        XCTAssertTrue(host.answers(window.number, withinMilliseconds: 1000))
-        window.close()
-        XCTAssertEqual(host.title(of: window.number), "")
-        XCTAssertFalse(host.answers(window.number, withinMilliseconds: 10))
-        XCTAssertNil(listed(window))
-    }
-
-    func testAVisibleWindowIsListedAsItIs() throws {
-        let plain = try openVisible()
-        let window = try XCTUnwrap(listed(plain))
-        XCTAssertEqual(window.className.uppercased(), "STATIC")
-        XCTAssertEqual(window.window.processIdentifier, host.currentProcessIdentifier)
-        XCTAssertFalse(window.hasOwner || window.isAppWindow)
-        XCTAssertTrue(try XCTUnwrap(listed(openVisible(owner: plain))).hasOwner)
-        XCTAssertTrue(try XCTUnwrap(listed(openVisible(extended: WS_EX_APPWINDOW))).isAppWindow)
-        ShowWindow(plain.handle, SW_HIDE)
-        XCTAssertNil(listed(plain))
-    }
-
-    func testAPreviewEndsWhenItsWindowCloses() throws {
-        let window = try open()
-        let closed = expectation(description: "The preview has ended")
-        let observation = host.capture(.window(window.number), settings) { event in
-            guard case let .failed(failure) = event else { return }
-            XCTAssertEqual(failure, .deviceRemoved)
-            closed.fulfill()
+    func testEverySourceHasItsKindNumberAndSize() {
+        let current = HostScreenShare().currentSources()
+        for (sources, kind) in [(current.screens, .screen), (current.windows, .window)] as [([PlatformShareSource], PlatformShareSource.Kind)] {
+            XCTAssertTrue(sources.allSatisfy { $0.kind == kind && PlatformShareSource.target(of: $0.id)?.kind == kind })
+            XCTAssertTrue(sources.allSatisfy { !$0.title.isEmpty && (1...100_000).contains($0.pixelWidth) && (1...100_000).contains($0.pixelHeight) })
         }
-        XCTAssertNotNil(observation)
-        window.close()
-        wait(for: [closed], timeout: 10)
-        observation?.cancel()
     }
 
-    func testAPreviewShowsAVisibleWindow() throws {
-        let window = try openVisible()
+    func testAPreviewShowsAVisibleWindowUntilItCloses() throws {
+        let window = try XCTUnwrap(OwnWindow()), surface = Surface()
+        addTeardownBlock { window.close() }
+        try XCTSkipUnless(IsWindowVisible(window.handle), "needs a visible desktop")
+        show(surface, surface)
         let shown = expectation(description: "The window is shown")
         shown.assertForOverFulfill = false
         let closed = expectation(description: "The preview has ended")
-        let observation = host.capture(.window(window.number), settings) { event in
-            switch event {
-            case let .frame(frame, _):
-                XCTAssertEqual([frame.width, frame.height], [100, 50])
-                if frame.planes.prefix(100 * 50).allSatisfy({ $0 == 235 }) { shown.fulfill() }
-            case let .failed(failure):
-                XCTAssertEqual(failure, .deviceRemoved)
-                closed.fulfill()
-            }
+        surface.shown = { frame in
+            XCTAssertEqual([frame.width, frame.height], [100, 50])
+            if frame.planes.prefix(100 * 50).allSatisfy({ $0 == 235 }) { shown.fulfill() }
         }
+        surface.cleared = { closed.fulfill() }
+        let preview = try XCTUnwrap(HostScreenShare().preview(of: "desktop_capturer_window_\(Int(bitPattern: window.handle))", settings))
+        preview.setRunning(true)
         wait(for: [shown], timeout: 10)
         window.close()
         wait(for: [closed], timeout: 10)
-        observation?.cancel()
     }
+}
+
+private final class Surface: PlatformVideoSurface {
+    let isShown = true
+    var shown: (PlatformVideoFrame) -> Void = { _ in }
+    var cleared: () -> Void = {}
+
+    func show(_ frame: PlatformVideoFrame) { shown(frame) }
+    func clear() { cleared() }
 }
 
 private final class OwnWindow {
     private(set) var handle: HWND?
-    private let owner: HWND?
     private let closed = DispatchSemaphore(value: 0)
     private var isOpen = true
 
-    init?(owner: HWND?, extended: Int32) {
-        self.owner = owner
+    init?() {
         let opened = DispatchSemaphore(value: 0)
         Thread.detachNewThread { [self] in
             let style = DWORD(WS_POPUP) | DWORD(WS_VISIBLE) | DWORD(SS_WHITERECT)
-            handle = CreateWindowExW(DWORD(extended | WS_EX_NOACTIVATE), Array("STATIC".utf16) + [0], Array("Loom preview".utf16) + [0], style,
-                                     -4000, -4000, 200, 100, self.owner, nil, nil, nil)
+            handle = CreateWindowExW(DWORD(WS_EX_NOACTIVATE), Array("STATIC".utf16) + [0], Array("Loom preview".utf16) + [0], style,
+                                     -4000, -4000, 200, 100, nil, nil, nil, nil)
             opened.signal()
             var message = MSG()
             while IsWindow(handle), GetMessageW(&message, nil, 0, 0) {
@@ -116,8 +83,6 @@ private final class OwnWindow {
         opened.wait()
         if handle == nil { return nil }
     }
-
-    var number: UInt { UInt(bitPattern: handle) }
 
     func close() {
         guard isOpen else { return }

@@ -75,7 +75,7 @@ pub(super) fn check_keys(s: &Value) -> Result<(), String> {
             }
         }
     }
-    for key in ["palette", "wallpaper", "presentations"] {
+    for key in ["palette", "accents", "wallpaper", "presentations"] {
         if !matches!(s.field(key), Value::Null | Value::Record(_)) {
             return Err(INVALID.into());
         }
@@ -98,9 +98,17 @@ pub(super) fn check_keys(s: &Value) -> Result<(), String> {
         }
     }
 
+    if entries(s.field("accents")).any(|(_, colors)| {
+        colors
+            .as_list()
+            .is_none_or(|list| list.iter().any(|v| v.as_str().is_none()))
+    }) {
+        return Err(INVALID.into());
+    }
+
     keys(
         s,
-        "tokens day night palette glass sidebar folders foldersWidth sidebarWidth bubbles bubbleTail settingsOrder titlebar fontFamily presentations motion chatHeader composer menu scrollbar wallpaper tabBar chatListButtons modal toast",
+        "tokens day night palette accents glass sidebar folders foldersWidth sidebarWidth bubbles bubbleTail settingsOrder titlebar fontFamily presentations motion chatHeader composer menu scrollbar wallpaper tabBar chatListButtons modal toast",
     )?;
     for (key, allowed) in [
         ("chatHeader", "layout avatar panels"),
@@ -117,6 +125,7 @@ pub(super) fn check_keys(s: &Value) -> Result<(), String> {
         ),
         ("toast", "fadeIn fadeOut duration"),
         ("palette", "day night"),
+        ("accents", "day night"),
         ("titlebar", "style color text unread"),
     ] {
         keys(s.field(key), allowed)?
@@ -326,6 +335,15 @@ fn chrome(s: &Value, catalog: &Value) -> Result<(), String> {
             "Use toast.fadeIn 0–1000 ms, toast.fadeOut 0–2000 ms and toast.duration 1000–10000 ms."
                 .into(),
         );
+    }
+    for side in ["day", "night"] {
+        let colors = strings(s.field("accents"), side);
+        if has(s.field("accents"), side)
+            && (!(1..=12).contains(&colors.len())
+                || colors.iter().any(|s| s.len() != 7 || !color(s)))
+        {
+            return Err("Use accents.day or accents.night with 1–12 #RRGGBB colors, the skin's own accent first.".into());
+        }
     }
     for side in ["day", "night"] {
         let wallpaper = s.field("wallpaper").field(side);

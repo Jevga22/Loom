@@ -8,7 +8,7 @@ extension LoomBridgeObject {
         return takes == 1
     }
     func pageRect(_ id: String, _ skipHidden: Bool, _ layoutOnly: Bool, slide: (Value, Double) = (.null, 0)) -> CGRect? {
-        readFrame(layoutOnly ? [.string("frame"), .string(id)] : [.string("rect"), .string(id), .bool(skipHidden), slide.0, .double(slide.1)])
+        id.isEmpty ? nil : readFrame(layoutOnly ? [.string("frame"), .string(id)] : [.string("rect"), .string(id), .bool(skipHidden), slide.0, .double(slide.1)])
     }
     func readFrame(_ request: [Value]) -> CGRect? {
         guard var reply = observe(request), let frame = reply.rect(), reply.isAtEnd else { return nil }
@@ -85,17 +85,6 @@ public extension LoomView {
         }
         #endif
         return layer(of: element)
-    }
-
-    func pageRect(id: String, skipHidden: Bool = false) -> CGRect? { pageRect(id, skipHidden: skipHidden, layoutOnly: false) }
-    internal func pageRect(_ id: String, skipHidden: Bool, layoutOnly: Bool) -> CGRect? {
-        guard !id.isEmpty else { return nil }
-        #if os(macOS) && !LOOM_PORTABLE
-        guard let page = rustPage, page.isLive else { return nil }
-        return (layoutOnly ? page.frame(of: id) : page.rect(of: id, skipHidden: skipHidden)).map(viewRect(fromProjection:))
-        #else
-        return presentedPage?.pageRect(id, skipHidden, layoutOnly)
-        #endif
     }
 
     func hasDrawing(in element: Element) -> Bool {

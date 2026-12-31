@@ -118,3 +118,15 @@ fn dashed_and_shaped_border_keyframes_move_across_frames() {
         assert_ne!(first, third);
     }
 }
+
+#[test]
+fn dashed_and_clipped_borders_draw_above_children() {
+    let clipped = shot(r##"VStack(spacing: 0) { Rect().fill("#3388ff").fillWidth().fillHeight() }.frame(width: 120, height: 50).cornerRadius(10).clip().border("#ff0000", 4)"##);
+    let dashed = shot(r##"ZStack(alignment: .topLeading) { HStack { Rect().fill("#3388ff").fillWidth().fillHeight() }.frame(width: 60, height: 40).cornerRadius(16).border("#000000", 4, dash: [6, 4]) }.frame(width: 120, height: 50)"##);
+    let at = |picture: &Picture, x: usize, y: usize| picture.pixels[y * picture.width + x];
+    assert_eq!(at(&clipped, 60, 1), [0, 0, 255, 255]);
+    assert_eq!(at(&clipped, 60, 25), [255, 136, 51, 255]);
+    let black = (16..44).filter(|&x| at(&dashed, x, 1) == [0, 0, 0, 255]).count();
+    let blue = (16..44).filter(|&x| at(&dashed, x, 1) == [255, 136, 51, 255]).count();
+    assert!(black > 0 && blue > 0, "{black} {blue}");
+}

@@ -340,6 +340,8 @@ final class MacPageTests: XCTestCase, PageEvents {
         host.onUpdate = { [weak app] _ in enabled = app?.value(of: "enabled") }
         app.startSources()
         host.setScrollInsets(top: 50, bottom: 12)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(app.listHeight(measureOutside: nil), 370)
         for label in ["Notifications", "Search"] {
             host.layoutSubtreeIfNeeded()
             var items = host.accessibilityChildren() as? [LoomAccessibilityElement] ?? []
@@ -404,6 +406,43 @@ final class MacPageTests: XCTestCase, PageEvents {
         XCTAssertEqual(field.session.value(of: "name"), .string("testing"))
         field.redo(nil)
         XCTAssertEqual(field.session.value(of: "name"), .string("testin"))
+    }
+
+    @available(macOS 14.0, *)
+    func testFirstPageEditorSkipsDisabledFieldsAndKeepsTheActiveSelection() throws {
+        let document = try LoomCompiler.compile("""
+            state name = ""
+            state other = ""
+            VStack {
+                TextField("Disabled", text: $other).disabled(true)
+                TextField("Name", text: $name).background("#FF0000").id("name")
+                TextField("Other", text: $other).id("other")
+            }
+            """)
+        var context = LoomUIContext(theme: .light, localize: { $0 }, nativeControls: [.textField], makeNativeControl: { _, _ in nil })
+        context.platform.directPage = "fields"
+        let app = LoomApplicationPage(id: "fields", document: document, context: context, initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 320, height: 240), trust: .app)
+        app.startSources()
+        let host = try XCTUnwrap(app.platformView as? LoomMacPageView)
+        XCTAssertTrue(app.platformView.hasTextInput)
+        XCTAssertFalse(host.isEditable)
+        XCTAssertTrue(app.platformView.firstTextInputResponder() === host)
+        let current = NSRange(location: NSNotFound, length: 0)
+        host.insertText("abc", replacementRange: current)
+        XCTAssertEqual(app.value(of: "name"), .string("abc"))
+        XCTAssertTrue(host.send([.int(16), .string("other"), .int(0)]))
+        host.setMarkedText("あ", selectedRange: NSRange(location: 1, length: 0), replacementRange: current)
+        XCTAssertTrue(app.platformView.firstTextInputResponder() === host)
+        XCTAssertTrue(host.hasMarkedText())
+        host.insertText("あ", replacementRange: current)
+        XCTAssertEqual(app.value(of: "other"), .string("あ"))
+        host.layoutSubtreeIfNeeded()
+        var layers = [try XCTUnwrap(host.layer)]
+        while let layer = layers.popLast() {
+            XCTAssertNotEqual(layer.backgroundColor?.components, [1, 0, 0, 1])
+            layers += layer.sublayers ?? []
+        }
     }
 
     @available(macOS 14.0, *)

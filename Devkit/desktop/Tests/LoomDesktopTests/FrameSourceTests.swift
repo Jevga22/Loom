@@ -26,7 +26,7 @@ final class FrameSourceTests: ScreenTestCase {
         let window = try make(parent), child = try make(parent)
         let leaf = try make(##"ZStack { Rect().fill("#008844").frame(width: 8, height: 8).offset(x: 500).keyframes(opacity: [1, 0.2], duration: 1, repeat: true) }.fillWidth().fillHeight()"##)
         for (host, page) in [(window, child), (child, leaf)] { host.embedded = { _ in page } }
-        leaf.painter.glass.keyWindow = { true }
+        leaf.painter.keyWindow = { true }
         for time in [1.0, 1.02, 2] {
             window.frame(size, scale: 1, time: time)
             XCTAssertNil(try XCTUnwrap(leaf.hostedPage).nextWake)

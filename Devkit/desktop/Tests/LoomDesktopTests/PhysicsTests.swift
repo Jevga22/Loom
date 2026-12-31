@@ -541,7 +541,7 @@ final class PhysicsTests: SteppedScreenTestCase {
 
     private func shattered(_ children: String, _ style: String) throws -> Data {
         try shot("Physics(gravity: [0, 1000]) { \(children) }.frame(width: 320, height: 480)\(style)") { screen in
-            screen.painter.glass.keyWindow = { true }
+            screen.painter.keyWindow = { true }
             run(screen, 2)
         }
     }
@@ -578,7 +578,7 @@ final class PhysicsTests: SteppedScreenTestCase {
         hold(RenderWindows.all, [window]) { RenderWindows.all = $0 }
         var isKey = false
         screen.painter.isActive = { true }
-        screen.painter.glass.keyWindow = { isKey }
+        screen.painter.keyWindow = { isKey }
         screen.clock.uptime = { 0 }
         view.updateNow()
         run(screen, 0.1)

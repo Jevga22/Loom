@@ -21,6 +21,44 @@ pub struct Host {
 pub static HOST: OnceLock<Host> = OnceLock::new();
 
 pub(super) fn estimated(text: &str, font: &Font, kern: f64) -> Vec<Letter> {
+    let bytes = text.as_bytes();
+    if text.is_ascii()
+        && bytes
+            .iter()
+            .all(|&b| (0x20..=0x7e).contains(&b) || b == b'\t' || b == b'\n')
+    {
+        let mut letters = Vec::with_capacity(bytes.len());
+        let mono = font.size * 0.62 + kern;
+        let space = font.size * 0.28 + kern;
+        let upper = font.size * 0.68 + kern;
+        let narrow = font.size * 0.29 + kern;
+        let plain = font.size * 0.56 + kern;
+        for (start, &b) in bytes.iter().enumerate() {
+            let advance = if b == b'\n' {
+                kern
+            } else if font.monospaced {
+                mono
+            } else if b == b' ' || b == b'\t' {
+                space
+            } else if b.is_ascii_uppercase() {
+                upper
+            } else if matches!(
+                b,
+                b'i' | b'j' | b'l' | b't' | b'.' | b',' | b':' | b';' | b'\'' | b'|' | b'!'
+            ) {
+                narrow
+            } else {
+                plain
+            };
+            letters.push(Letter {
+                start,
+                length: 1,
+                advance,
+                color: false,
+            });
+        }
+        return letters;
+    }
     let mut start = 0;
     characters(text)
         .map(|character| {
@@ -41,11 +79,16 @@ fn advance(character: &str, font: &Font) -> f64 {
     let Some(first) = character.chars().next() else {
         return 0.;
     };
-    if newline(first) || character.chars().all(ignorable) {
+    if newline(first) {
         return 0.;
     }
-    if presents_emoji(first) || wide(first) {
-        return font.size;
+    if !first.is_ascii() {
+        if character.chars().all(ignorable) {
+            return 0.;
+        }
+        if presents_emoji(first) || wide(first) {
+            return font.size;
+        }
     }
     font.size
         * if font.monospaced {

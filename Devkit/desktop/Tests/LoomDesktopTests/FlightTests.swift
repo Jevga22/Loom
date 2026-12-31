@@ -60,7 +60,7 @@ final class FlightTests: XCTestCase {
         }
 
         var due: Double? { window.flights?.next }
-        var painterWake: Double? { ([window] + Array(documents.values)).compactMap { $0.hostedPage?.nextWake ?? $0.painter.wake ?? $0.painter.paced }.min() }
+        var painterWake: Double? { ([window] + Array(documents.values)).compactMap { $0.hostedPage?.nextWake ?? $0.painter.wake }.min() }
         var isAtRest: Bool { due == nil && painterWake == nil && window.flights?.isIdle != false }
     }
 

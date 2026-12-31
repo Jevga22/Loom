@@ -137,7 +137,7 @@ final class FieldAffixTests: DesktopTextTestCase {
     func testAPasswordAndALineBreakKeepTheTextOnItsLine() throws {
         let secret = try open(#".prefix("@").suffix("bot").secure()"#, name: "news")
         XCTAssertEqual(secret.layout.block.end(0), "••••".utf8.count)
-        XCTAssertEqual(secret.layout.dots.count, 4)
+        XCTAssertTrue(Field.prefix(secret.element).isEmpty && Field.suffix(secret.element).isEmpty)
         let broken = try open(#".prefix("a\nb").suffix("c\nd")"#, name: "news")
         XCTAssertEqual(Double(broken.layout.block.size.width), width("a bnewsc d", in: broken), accuracy: 1)
     }

@@ -6122,6 +6122,7 @@ impl<'doc> Page<'doc> {
         } else {
             self.draw(surface)?;
         }
+        let drawn = self.session.revision();
         if let Some(events) = self
             .display
             .drawing_mut()
@@ -6146,6 +6147,7 @@ impl<'doc> Page<'doc> {
             }
         }
         self.session.report_tabs(&mut self.layout)?;
+        self.host_changed |= drawn != self.session.revision();
         self.layout.look_for_more(&self.session)?;
         if let (Some(state), Some(captured)) = (&mut self.interaction, captured) {
             let was_pressed = captured.pointed().pressed.is_some();

@@ -73,6 +73,7 @@ fn leaves_scrolls(values: Values<'_>, value: Value) -> bool {
 #[derive(Default)]
 pub struct Planes {
     routes: Vec<u64>,
+    route_index: Map<u64, usize>,
     known: Map<u32, (usize, Scrolls)>,
     raised: Raised,
     pub lifted: Set<u32>,
@@ -80,7 +81,14 @@ pub struct Planes {
 
 impl Planes {
     pub fn new(routes: Vec<u64>, raised: Raised) -> Self {
-        Self { routes, raised, ..Self::default() }
+        let mut route_index = Map::default();
+        if routes.len() > 4 {
+            route_index.reserve(routes.len());
+            for (index, &id) in routes.iter().enumerate() {
+                route_index.entry(id).or_insert(index);
+            }
+        }
+        Self { routes, route_index, raised, ..Self::default() }
     }
 
     pub fn of(&mut self, session: &Session<'_>, instance: u32, path: &mut Vec<u32>) -> usize {
@@ -97,7 +105,11 @@ impl Planes {
         }
         while let Some(index) = path.pop() {
             let item = &session.instances()[index as usize];
-            let route = self.routes.iter().position(|&identity| identity == item.identity.0);
+            let route = if !self.route_index.is_empty() {
+                self.route_index.get(&item.identity.0).copied()
+            } else {
+                self.routes.iter().position(|&identity| identity == item.identity.0)
+            };
             if plane < COUNT
                 && let Some(route) = route
             {
@@ -274,12 +286,31 @@ impl Runs {
         if !presented.is_empty() {
             targets.extend((0..scrolled.len()).map(|i| [scrolled_plane(i); 2]));
         }
-        for &(root, foreground, plane) in presented {
-            if let Some(index) = routes.iter().position(|id| *id == root) {
-                targets[index][usize::from(foreground)] = plane;
-            } else {
-                routes.push(root);
-                targets.push([if foreground { CONTENT } else { plane }, plane]);
+        if !presented.is_empty() {
+            let mut route_map = Map::default();
+            let indexed = routes.len() + presented.len() > 8;
+            if indexed {
+                route_map.reserve(routes.len() + presented.len());
+                for (index, &id) in routes.iter().enumerate() {
+                    route_map.entry(id).or_insert(index);
+                }
+            }
+            for &(root, foreground, plane) in presented {
+                let existing = if indexed {
+                    route_map.get(&root).copied()
+                } else {
+                    routes.iter().position(|id| *id == root)
+                };
+                if let Some(index) = existing {
+                    targets[index][usize::from(foreground)] = plane;
+                } else {
+                    let index = routes.len();
+                    routes.push(root);
+                    targets.push([if foreground { CONTENT } else { plane }, plane]);
+                    if indexed {
+                        route_map.insert(root, index);
+                    }
+                }
             }
         }
         let (mut planes, mut path) = (Planes::new(routes, Raised::default()), Vec::new());

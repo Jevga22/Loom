@@ -232,7 +232,7 @@ final class HostedTextMorphTests: DesktopStageTextTestCase {
             let v = LoomView(document: doc, context: LoomUIContext(theme: theme, localize: { $0 }), initialState: ["text": sp], frame: CGRect(origin: .zero, size: size), trust: .app, hostTextRegistry: reg)
             view = v
             let s = try XCTUnwrap(v.surface as? Screen)
-            s.painter.glass.keyWindow = { active }
+            s.painter.keyWindow = { active }
             let plain = try captureData(size, scale) { s.frame(self.size, scale: $0, time: 1) }
             if multi {
                 let a = CGPoint(x: o.x + 12, y: o.y + 8), b = CGPoint(x: o.x + 90, y: o.y + item.size.height - 6)

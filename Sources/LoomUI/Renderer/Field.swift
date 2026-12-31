@@ -205,15 +205,11 @@ public final class Field {
 }
 
 struct SecretDots {
-    let diameter: Double
     let kern: Double
-    let rise: Double
 
     init(_ face: Face) {
         let boldness = (face.weight - 400) / 300
-        diameter = face.size * (0.426 + 0.065 * boldness)
         kern = face.size * (0.159 + 0.03 * boldness)
-        rise = face.size * 0.3525
     }
 }
 
@@ -283,28 +279,6 @@ struct FieldLayout {
     var sizes: [CGSize] { [area.size, CGSize(width: textWidth, height: Double(block.size.height))] }
 
     func lead(_ line: Int) -> Double { left + hang + block.lead(line, width: Double(area.width), align: align) }
-
-    func secrets(_ line: Int) -> Range<Int> {
-        let lead = lead(line), start = block.start(line), end = block.end(line)
-        let edges = [clip.minX, clip.maxX].map { block.byte(line, Double($0) - lead) / 3 * 3 }
-        let first = max(start, min(edges[0], edges[1]) - 3), last = min(end, max(edges[0], edges[1]) + 6)
-        return first..<max(first, last)
-    }
-
-    var dots: [CGRect] {
-        guard secure, !edit.text.isEmpty else { return [] }
-        let dots = SecretDots(block.layout.face), size = CGFloat(dots.diameter)
-        return (0..<block.lines).flatMap { line -> [CGRect] in
-            let y = CGFloat(top + block.baselines[line] - dots.rise) - size / 2
-            guard y < clip.maxY, y + size > clip.minY else { return [] }
-            let lead = lead(line), shown = secrets(line)
-            return stride(from: shown.lowerBound, to: shown.upperBound, by: 3).compactMap { byte in
-                let x = lead + (block.x(line, byte) + block.x(line, byte + 3)) / 2
-                let dot = CGRect(x: CGFloat(x) - size / 2, y: y, width: size, height: size)
-                return dot.intersects(clip) ? dot : nil
-            }
-        }
-    }
 
     private enum Query: UInt32 { case spot = 1, beside, edge, vertical, character, caret, reveal, direction, selection, pull, holds, measured }
 

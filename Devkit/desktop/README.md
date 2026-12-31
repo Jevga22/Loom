@@ -761,7 +761,7 @@ Direct3D has no cache for compiled shaders, so LoomDesktop keeps those of the gl
 
 ## Windows screen sharing
 
-`Platform.current.screenSharing` lists the screens and windows that can be shared and makes small live previews of them. `WindowsScreenSharing` decides what belongs in the list. The host describes the windows and gives each monitor the number of its display device, because the call engine finds a screen by this number.
+`Platform.current.screenSharing` lists the screens and windows that can be shared and makes small live previews of them. `screen_sources.rs` in `Devkit/gpui` decides what belongs in the list: the screens in the order of `Platform.current.screens`, then the windows of the taskbar from front to back. A screen has the number of its display device, because the call engine finds a screen by this number.
 
 A running preview has a thread of its own. A window is drawn with `PrintWindow`, a screen is copied from the desktop, and both are scaled to the wanted size, at most 2048 px on the longest side. A window that is minimized or doesn't answer within 50 ms keeps its last picture. The preview ends when its window is closed or its screen is gone.
 

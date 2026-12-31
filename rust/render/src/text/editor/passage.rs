@@ -75,12 +75,11 @@ impl Shown {
         let levels = if self.levels.is_empty() {
             Vec::new()
         } else {
-            [
-                &self.levels[..clip.head],
-                &vec![clip.level; count],
-                &self.levels[clip.tail..],
-            ]
-            .concat()
+            let mut levels = Vec::with_capacity(clip.head + count + (self.levels.len() - clip.tail));
+            levels.extend_from_slice(&self.levels[..clip.head]);
+            levels.extend(std::iter::repeat_n(clip.level, count));
+            levels.extend_from_slice(&self.levels[clip.tail..]);
+            levels
         };
         Self::new(Cow::Owned(clusters), levels, self.rtl, None).unwrap_or(self)
     }
@@ -130,7 +129,7 @@ impl Passage {
                 .push((part.end - range.start + offset, style.clone()));
         }
         let string = String::from_utf16_lossy(&passage.units);
-        passage.clusters = passage.shape(0..passage.units.len());
+        passage.clusters = passage.shape(0..passage.units.len(), Some(&string));
         let (breaks, fallback, parts) = match HOST.get() {
             Some(host) => ((host.breaks)(&string), Vec::new(), (host.readings)(&string)),
             None => (Vec::new(), passage.scalars(), readings(&string)),
@@ -187,7 +186,7 @@ impl Passage {
             .collect()
     }
 
-    fn shape(&self, range: Range<usize>) -> Vec<Shaped> {
+    fn shape(&self, range: Range<usize>, whole: Option<&str>) -> Vec<Shaped> {
         let start_of = |run: usize| run.checked_sub(1).map_or(0, |before| self.runs[before].0);
         let mut clusters = Vec::with_capacity(range.len());
         let mut push = |place: Range<usize>, advance: f64, color: bool, style: usize| {
@@ -228,7 +227,10 @@ impl Passage {
                 last += 1;
             }
             let part = start..range.end.min(self.runs[last].0);
-            let text = String::from_utf16_lossy(&self.units[part.clone()]);
+            let text: Cow<'_, str> = match whole {
+                Some(text) if part == range => Cow::Borrowed(text),
+                _ => Cow::Owned(String::from_utf16_lossy(&self.units[part.clone()])),
+            };
             let letters = match HOST.get() {
                 Some(host) if !style.font.face.is_empty() => {
                     (host.letters)(&text, &style.font, style.kern)
@@ -272,7 +274,7 @@ impl Passage {
             index_at(&self.clusters, end as isize),
         );
         let clusters = if splits(&self.clusters, first) || splits(&self.clusters, last) {
-            Cow::Owned(self.shape(start..end))
+            Cow::Owned(self.shape(start..end, None))
         } else {
             Cow::Borrowed(&self.clusters[first..last.max(first)])
         };
@@ -335,9 +337,8 @@ impl Passage {
         let line = self.part(at + self.offset, count, from)?;
         let Some(width) = cut else { return Some(line) };
         let style = &self.runs[self.runs.partition_point(|run| run.0 <= at + self.offset)].1;
-        let mut mark = Text::default();
-        mark.replace(0..0, &[0x2026], [(1, Arc::new(style.letters()))]);
-        Some(line.cut(width, &Self::new(&mark, 0..1, true, false).part(0, 1, 0.)?))
+        let mark = ellipsis(style)?;
+        Some(line.cut(width, &mark))
     }
 
     pub fn count(&self, at: usize, width: f64, from: f64) -> usize {
@@ -375,6 +376,46 @@ impl Passage {
         });
         tab.map_or(count, |tab| least.max(tab - start))
     }
+}
+
+fn ellipsis(style: &Style) -> Option<Shown> {
+    const MARK: &str = "\u{2026}";
+    const UNITS: [u16; 1] = [0x2026];
+    let host = HOST.get();
+    let letters = match host {
+        Some(host) if !style.font.face.is_empty() => (host.letters)(MARK, &style.font, style.kern),
+        _ => estimated(MARK, &style.font, style.kern),
+    };
+    let mut clusters = Vec::with_capacity(letters.len());
+    for letter in letters {
+        let place = letter.start..letter.start + letter.length;
+        if place.is_empty() || place.end > 1 {
+            continue;
+        }
+        clusters.push(Shaped {
+            location: place.start as isize,
+            length: place.len() as isize,
+            style: 0,
+            advance: letter.advance,
+            color: letter.color.into(),
+            ..Shaped::default()
+        });
+    }
+    let mut levels = Vec::new();
+    let mut rtl = false;
+    if let Some(host) = host {
+        let breaks = (host.breaks)(MARK);
+        let parts = (host.readings)(MARK);
+        prepare(&mut clusters, 0, &UNITS, 0, &breaks, &[])?;
+        if !parts.is_empty() {
+            levels.resize(clusters.len(), 0);
+            if !Reading::levels(&parts, &clusters, &mut levels) {
+                levels.clear();
+            }
+            rtl = Reading::right_to_left(&parts, 0);
+        }
+    }
+    Shown::new(Cow::Owned(clusters), levels, rtl, None)
 }
 
 pub(super) fn is_space(unit: u16) -> bool {

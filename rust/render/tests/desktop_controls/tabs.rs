@@ -423,6 +423,29 @@ fn disabled_busy_and_hidden_groups_let_presses_through_and_end_a_drag() {
 }
 
 #[test]
+fn a_tab_that_joins_during_a_press_leaves_no_tab_marked() {
+    let rect = "Rect().frame(width: 98, height: 40).margin(leading: 4 + i * 98, top: 4)";
+    let image = "ZStack(alignment: .topLeading) { Image(tabs[i]).frame(width: 40, height: i == (preview >= 0 ? preview : group.selected) ? 30 : 20) }.frame(width: 78, height: 40).margin(leading: 4 + i * 78, top: 4)";
+    let source = swapped(BAR, rect, image);
+    let source = swapped(&source, "state shown = true", "state shown = true\nstate preview = -1");
+    let source = swapped(&source, "on tabPreview(index, animated) {", "on tabPreview(index, animated) { preview = index;");
+    let marked = |screen: &mut Screen, time: f64| -> String {
+        screen.drawn_tabs(time).into_iter().filter(|tab| tab.1.height > 26.).map(|tab| tab.0).collect()
+    };
+    let mut screen = flat(&source, wide());
+    assert_eq!(marked(&mut screen, 0.1), "a");
+    screen.down(item(2), 34.);
+    assert_eq!(marked(&mut screen, 0.2), "c");
+    let tabs = ["a", "b", "c", "d", "e"].map(Input::Text);
+    screen.set_at(0.3, "tabs", Input::List(&tabs));
+    let held = marked(&mut screen, 0.4);
+    screen.up(item(2), 34.);
+    let released = marked(&mut screen, 1.);
+    assert_eq!(screen.told_log(), "p2a;p-1;");
+    assert_eq!([held, released, marked(&mut screen, 2.)], ["a", "a", "a"]);
+}
+
+#[test]
 fn a_field_in_a_tab_takes_the_press_before_the_group() {
     let pressed = |content: &str, bar: &str| {
         let mut screen = flat(&swapped(bar, "Rect().frame(", &format!("ZStack {{ {content} }}.frame(")), wide());

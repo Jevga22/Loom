@@ -226,6 +226,12 @@ impl Codegen<'_> {
     }
 
     pub(super) fn component_views(&mut self, comp: &Component, scope: &Scope) -> Result<Vec<i32>> {
+        let views = self.component_body(comp, scope)?;
+        scope.0.params.borrow().values().try_for_each(|(value, origin)| self.check_names(value, origin))?;
+        Ok(views)
+    }
+
+    fn component_body(&mut self, comp: &Component, scope: &Scope) -> Result<Vec<i32>> {
         if self.notes.is_some() {
             return self.views(&comp.body, scope);
         }

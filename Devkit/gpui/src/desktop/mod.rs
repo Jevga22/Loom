@@ -143,6 +143,8 @@ mod protection;
 #[cfg(target_os = "windows")]
 mod resources;
 mod screen_reader;
+#[cfg(target_os = "windows")]
+mod screen_sources;
 mod scroll;
 #[cfg(target_os = "linux")]
 mod search;

@@ -4088,6 +4088,50 @@ fn a_gradient_that_changes_its_size_or_its_colours_stays_with_the_page() {
 }
 
 #[test]
+fn a_ring_that_moves_slowly_asks_for_a_frame_only_when_it_has_moved() {
+    use loom_runtime::{display::Step, model::SlotId, page::Page, session::{Event, Input}};
+
+    let open = |left: f64, motion: &str| {
+        let source = format!(r##"state left = 1.0
+            ZStack {{ Path("M50 0 C22.386 0 0 22.386 0 50 C0 77.614 22.386 100 50 100 C77.614 100 100 77.614 100 50 C100 22.386 77.614 0 50 0")
+                .border("#ff0000", 8).lineCap("butt").stroke(start: 0, end: left).frame(width: 8, height: 8){motion} }}"##);
+        let mut page = Page::open_bytes(compiled(&source).leak(), Trust::App, &[], &[], beat(0.9), &mut Room).unwrap();
+        page.step(&[], &[], beat(0.9), &mut Room).unwrap();
+        page.step(&[Event::Set(SlotId(0), Input::Double(left))], &[], beat(1.), &mut Room).unwrap();
+        page
+    };
+    let look = |page: &mut Page<'_>, now: f64| {
+        let shot = page.step(&[], &[], beat(now), &mut Room).unwrap();
+        let scene = shot.display.drawing().unwrap();
+        let end = scene.commands.iter().find_map(|command| match command.step {
+            Step::Path { stroke: Some(line), .. } => Some(line.trim.map_or(1., |[_, end]| end)),
+            _ => None,
+        });
+        (scene.next_wake(), end.unwrap())
+    };
+    for (left, seconds, expected) in [(0.9, 10., 51..=53), (0.9997, 1., 1..=2), (0.5, 1., 60..=62)] {
+        let mut page = open(left, &format!(".animation(duration: {seconds:?}, curve: \"linear\")"));
+        let (mut now, mut frames, mut last) = (1., 0, 1.);
+        while let (Some(wait), end) = look(&mut page, now) {
+            assert!((end - (1. - (1. - left) * (now - 1.) / seconds)).abs() < 1e-6, "{end} at {now}");
+            assert!((last - end) * 64. <= f64::max(0.125, (1. - left) * 64. / 60. / seconds) + 1e-6, "{last} {end} at {now}");
+            (now, frames, last) = (now + wait, frames + 1, end);
+        }
+        assert!((1. + seconds..1.04 + seconds).contains(&now), "{now}");
+        assert_eq!(look(&mut page, now), (None, left));
+        assert!(expected.contains(&frames), "{left} in {seconds} s: {frames}");
+    }
+    for motion in [
+        ".animation(duration: 10, curve: \"easeOut\")",
+        ".opacity(left).animation(duration: 10, curve: \"linear\")",
+    ] {
+        assert_eq!(look(&mut open(0.9, motion), 2.).0, Some(1. / 60.), "{motion}");
+    }
+    let (wait, end) = look(&mut open(0.9, ".animation(duration: 10, curve: \"linear\", delay: 3)"), 1.);
+    assert!((wait.unwrap() - 3. - 0.125 / 0.64).abs() < 1e-6 && end == 1., "{wait:?} {end}");
+}
+
+#[test]
 fn a_shimmer_draws_the_band_before_the_outside_and_rests_between_sweeps() {
     use loom_render::{
         list::{Command, PathStyle},

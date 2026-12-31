@@ -37,13 +37,12 @@ final class PinnedHeaderTests: XCTestCase {
 
     private func paint(_ screen: Screen, at offset: CGFloat = 0, time: Double = 0) -> [(name: String, y: Int)] {
         jump(screen, to: offset)
-        var drawn: [(name: String, y: Int)] = []
-        screen.draw { name, canvas, rect in
-            drawn.append((name, Int(canvas.t.bounds(rect).minY.rounded())))
-            return true
-        }
         screen.frame(size, scale: 1, time: time)
-        return drawn
+        let viewport = CGRect(origin: .zero, size: size)
+        return (screen.hostedPage?.presentedArt() ?? []).compactMap {
+            let bounds = $0.place.bounds(CGRect(origin: .zero, size: $0.size))
+            return bounds.intersects(viewport) ? ($0.name, Int(bounds.minY.rounded())) : nil
+        }
     }
 
     private func jump(_ screen: Screen, to offset: CGFloat) {

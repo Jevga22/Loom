@@ -20,7 +20,7 @@ final class MediaPlayerTests: XCTestCase {
         let options = try Options([folder.appendingPathComponent("wave.loom").path] + manifest + ["--size", "100x80"] + steps + ["--shot", picture.path])
         let screen = try Screen(options)
         if let emitted { screen.emitted = { emitted($1); return true } }
-        if let isActive { screen.painter.glass.keyWindow = { isActive(Desktop.ahead) } }
+        if let isActive { screen.painter.keyWindow = { isActive(Desktop.ahead) } }
         defer { Desktop.ahead = 0 }
         XCTAssertTrue(try Desktop.run(screen, options))
         return (try Data(contentsOf: picture), screen)

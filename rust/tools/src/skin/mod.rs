@@ -468,6 +468,33 @@ mod tests {
         )
     }
     #[test]
+    fn the_catalog_knows_the_contracts_of_the_official_skins() {
+        validate(r##"{"tokens":{"walletCardInset":40,"memberRowHeight":58},"accents":{"day":["#40A7E3","#45BCE7"],"night":["#5288C1"]}}"##).unwrap();
+        let thirteen = vec![r##""#40A7E3""##; 13].join(",");
+        for accents in [
+            r#"{"day":[]}"#.to_owned(),
+            format!(r#"{{"day":[{thirteen}]}}"#),
+            r##"{"night":["#40A7E3FF"]}"##.to_owned(),
+            r#"{"night":["blue"]}"#.to_owned(),
+            r#"{"night":[1]}"#.to_owned(),
+            r##"{"day":"#40A7E3"}"##.to_owned(),
+            r##"{"dusk":["#40A7E3"]}"##.to_owned(),
+        ] {
+            assert!(
+                validate(&format!(r#"{{"accents":{accents}}}"#)).is_err(),
+                "{accents}"
+            )
+        }
+        let skin = input(
+            r#"{"formatVersion":2,"manifest":{"name":"Desktop","id":"desktop-base","author":"Telegram","version":"1.0.0","minimumBuild":0,"maximumBuild":20,"minimumLoom":9,"maximumLoom":10,"contracts":{"AudioDurationPill":2,"StickerSearchStatus":1}},"components":{"AudioDurationPill":"component AudioDurationPill(a, v) { Text(\"0:01\") }","StickerSearchStatus":"component StickerSearchStatus(searchLoading, search, category, columns = 5, side = 60) { Text(search) }"}}"#,
+        );
+        let catalog = input(include_str!("../../resources/skin.json"));
+        assert_eq!(
+            sources::check(&[skin], &catalog, 12, false).unwrap(),
+            BTreeMap::new()
+        );
+    }
+    #[test]
     fn inheritance_deletes_nulls_and_replaces_lists() {
         let base = input(r#"{"a":{"b":1,"c":2},"d":[1,2]}"#);
         let result = merge(

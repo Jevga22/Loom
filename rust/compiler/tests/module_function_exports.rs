@@ -327,3 +327,71 @@ fn missing_module_constants_name_the_module_and_the_constant() {
         assert!(compile_with_modules(&source, &modules).is_ok(), "{source}");
     }
 }
+
+#[test]
+fn an_unknown_name_in_an_argument_that_nothing_reads_is_reported() {
+    let kit = "func first(a: int, b: int) -> int = a\ncomponent Row(title, note) { Text(title) }";
+    let modules = [("./kit.loom", kit)];
+    let c = "component C(a) { Text(\"x\") }\n";
+    let large = "component C(a) { VStack { Text(\"1\") Text(\"2\") Text(\"3\") Text(\"4\") } }\n";
+    for (source, line, column) in [
+        ("func f(a: int) -> int = 1\nText(str(f(missing)))".to_owned(), 2, 12),
+        ("func f(a: int) -> int = 1\nText(str(f(1 + missing)))".into(), 2, 16),
+        (format!("{c}C(a: missing)"), 2, 6),
+        (format!("{c}C(a: [1, missing])"), 2, 10),
+        (format!("{c}C(a: [title: \"t\", pick: missing])"), 2, 25),
+        (format!("{c}C(a: x => x + missing)"), 2, 15),
+        (format!("{c}C(a: missing.title)"), 2, 6),
+        ("component C(a = missing) { Text(\"x\") }\nC()".into(), 1, 17),
+        (format!("{c}component D(b) {{ C(a: b) }}\nD(b: missing)"), 3, 6),
+        (format!("{c}component D(b) {{ C(a: missing) }}\nD(b: 1)"), 2, 23),
+        (format!("{large}C(a: 1)\nC(a: missing)"), 3, 6),
+        ("import kit from \"./kit.loom\"\nText(str(kit.first(1, missing)))".into(), 2, 23),
+        ("import \"./kit.loom\"\nRow(title: \"a\", note: missing)".into(), 2, 23),
+    ] {
+        let error = compile_with_modules(&source, &modules).unwrap_err();
+        assert_eq!(error.message, "unknown name missing", "{source}");
+        assert_eq!((error.line, error.column), (line, column), "{source}");
+    }
+}
+
+#[test]
+fn a_known_name_in_an_argument_that_nothing_reads_is_accepted() {
+    let kit = "export let size = 4\nenum Tone { calm, loud(string) }\nfunc twice(x: int) -> int = x * 2\ncomponent Row(title, pick = twice, tone = Tone.calm, room = size) { Text(title) }\ncomponent Outer(pick) { Row(title: \"a\", pick: pick) }";
+    let modules = [("./kit.loom", kit)];
+    let c = "component C(a) { Text(\"x\") }\n";
+    let nested = "component D(b) { C(a: b) }\ncomponent E(c) { D(b: c) }\n";
+    let double = "func double(x: int) -> int = x * 2\n";
+    let import = "import K from \"./kit.loom\"\n";
+    for source in [
+        "state x = 0\nfunc f(a: int) -> int = 1\nText(str(f(x)))".to_owned(),
+        format!("state x = 0\n{c}C(a: $x)"),
+        format!("state x = 0\n{c}{nested}E(c: $x)"),
+        format!("{c}C(a: x => x + 1)"),
+        format!("{c}{nested}D(b: x => x + 1)"),
+        format!("{c}{nested}E(c: (x, y) => [x, y].map(z => z + x))"),
+        format!("{c}C(a: [pick: x => x + 1, list: [1, 2].map(y => y * 2)])"),
+        format!("{c}{nested}E(c: [x => x + 1, x => x + 2])"),
+        format!("{double}{c}C(a: double)"),
+        format!("{double}{c}{nested}E(c: double)"),
+        format!("{double}{c}{nested}E(c: [pick: double, all: [double, double]])"),
+        format!("state on = true\n{double}{c}{nested}E(c: on ? double : (x => x))"),
+        format!("{double}{c}C(a: [1, 2].map(double))"),
+        format!("{c}{nested}for i in [1, 2] {{ E(c: i) }}"),
+        format!("state rows = [1, 2]\n{c}component D() {{ C(a: i) }}\nfor i in rows {{ D() }}"),
+        format!("{double}component C(a, b = a, pick = double, last = [a, b]) {{ Text(\"x\") }}\nC(a: x => x)"),
+        "component A(a) { Text(\"x\") }\ncomponent B(a) { A(a: a) }\nB(a: x => x)".into(),
+        "component A(a, n) { if n > 0 { A(a: a, n: n - 1) } }\nA(a: x => x, n: 3)".into(),
+        "component A(a, b, n) { if n > 0 { A(a: b, b: a, n: n - 1) } }\nA(a: x => x, b: 1, n: 3)".into(),
+        format!("enum Kind {{ one, two(string) }}\nstate k: Kind = Kind.two(\"t\")\n{c}{nested}E(c: match(k, Kind.two, t => t, \"none\"))\nE(c: Kind.one)\nE(c: Kind.allCases)"),
+        format!("type Item {{ id: int }}\nstate text = \"{{}}\"\n{c}C(a: jsonDecode(text, Item))"),
+        format!("state x = 0\nfunc bump() {{ x += 1 }}\n{c}{nested}E(c: bump)"),
+        format!("let size = 4\n{c}{nested}E(c: size + 1)"),
+        format!("{c}C(a: focusedField)"),
+        format!("{import}{c}{nested}E(c: K.twice)\nE(c: K.size)\nE(c: K.Tone.calm)\nE(c: [K.twice, x => K.twice(x)])"),
+        "import \"./kit.loom\"\nRow(title: \"a\")\nRow(title: \"a\", pick: twice, tone: Tone.calm)\nOuter(pick: x => x)".into(),
+    ] {
+        let result = compile_with_modules(&source, &modules);
+        assert!(result.is_ok(), "{source}: {}", result.unwrap_err().message);
+    }
+}
