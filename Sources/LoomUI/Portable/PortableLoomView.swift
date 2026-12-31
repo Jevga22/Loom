@@ -1209,7 +1209,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
                     followOpacity(host, of: slot.element, pathOnly: control.followsAncestorOpacity ? nil : slot.pathOpacity ?? 1)
                 }
                 guard control.followsAncestorTransforms || control.followsAncestorMotion, let layer = host.layer as? LoomViewLayer else { continue }
-                layer.slotPose = host.superview === self && !onDetachedPage(slot.element) ? slot.pose : nil
+                layer.slotPose = host.superview === self && !slot.clips.contains { $0.kind == .detached } ? slot.pose : nil
             }
         }
         stackHostedViews()
@@ -1331,7 +1331,8 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     func followOpacity(_ view: LoomHostView, of element: Element, pathOnly: Double? = nil) {
         let id = ObjectIdentifier(view), known = followedOpacity[id].flatMap { $0.view === view ? $0.levels : nil }
-        let path = hostedPath(of: element), levels = pathOnly.map { [$0] } ?? path.map { Double(min(1, max(0, $0.style.opacity))) }
+        let path: [Element?] = [element, nil, presentation(of: element)?.element], shown: [CGFloat] = [element.style.opacity, pageSlots.mount(of: element)?.opacity ?? 1, path[2]?.style.opacity ?? 1]
+        let levels = pathOnly.map { [$0] } ?? shown.map { Double(min(1, max(0, $0))) }
         guard levels != known, pathOnly == nil || known != nil || levels.contains(where: { $0 != 1 }) else { return }
         followedOpacity[id] = FollowedOpacity(view: view, levels: levels)
         let level = levels.reduce(1, *), previous = known?.reduce(1, *)
@@ -1364,15 +1365,11 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         for view in subviews { view.layoutSubtreeIfNeeded() }
     }
 
-    private func onDetachedPage(_ element: Element) -> Bool {
-        runtime.hasPagers && sequence(first: element, next: \.layoutParent).contains { e in e.kind == .hscroll && e.style.hidden || e.layoutParent.map { $0.isPager && !$0.pageAttached(e) } == true }
-    }
-
     public var slotsLag: Bool {
         guard committed, slots != nil || hostedLayers != nil else { return false }
         return followedPageOffset != pageOffset || mountedHierarchy != hierarchy || pageSlots.mounts.values.contains { $0.flags & 4 != 0 }
-            || mounted.contains { slots?.isPlaced($0, at: place(of: $0)) == false || onDetachedPage($0) && slots?.host(of: $0)?.hostView?.viewport?.isNull != true }
-            || mountedLayers.contains { $0.isCurrent && ($0.posed != posedLayer(of: $0.element) || onDetachedPage($0.element) && $0.view.viewport?.isNull != true) }
+            || mounted.contains { slots?.isPlaced($0, at: place(of: $0)) == false }
+            || mountedLayers.contains { $0.isCurrent && $0.posed != posedLayer(of: $0.element) }
     }
 
     func followScrolling() {
@@ -1395,21 +1392,14 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         guard let host = slots?.host(of: element)?.hostView else { return }
         let frame = place(of: element), clips = hostedClips(of: element, at: frame, roundsItself: true, inStrips: slots?.clipsToScrollViewport(element) == true)
         host.viewport = clips.viewport
-        if onDetachedPage(element) { host.stopFollowing() }
         host.roundedClips = clips.rounded.filter { $0.radius(filling: frame) == nil }
         round(host, clips.rounded.compactMap { $0.radius(filling: frame) }.max() ?? 0)
-        if let shape = hostedPath(of: element).dropFirst().lazy.compactMap({ self.shape(of: $0, over: frame) }).first {
-            host.layer?.cut(by: shape, size: frame.size)
+        if let (outline, path) = pageSlots.mount(of: element)?.clips.lazy.compactMap({ clip in clip.outline.rect.isEmpty ? nil : clip.path.flatMap(LoomShapePath.init(data:)).map { (clip.outline, $0) } }).first {
+            let bounds = place(outline, beside: element).rect, size = outline.rect.size
+            host.layer?.cut(by: path.mapped { CGPoint(x: bounds.minX - frame.minX + $0.x * bounds.width / size.width, y: bounds.minY - frame.minY + $0.y * bounds.height / size.height) }, size: frame.size)
         } else if host.madeLayer?.shapeMask != nil {
             host.madeLayer?.mask = nil
         }
-    }
-
-    private func shape(of element: Element, over frame: CGRect) -> LoomShapePath? {
-        guard case let .record(spec) = element.style.mask, spec["stroke"] == nil, spec["outline"] == nil, let path = spec["path"]?.asString.flatMap(LoomShapePath.init(data:)) else { return nil }
-        let bounds = place(of: element), size = element.frame.size
-        guard size.width > 0, size.height > 0 else { return nil }
-        return path.mapped { CGPoint(x: bounds.minX - frame.minX + $0.x * bounds.width / size.width, y: bounds.minY - frame.minY + $0.y * bounds.height / size.height) }
     }
 
     func clips(of view: LoomHostView, slid: CGPoint) -> (viewport: CGRect?, rounded: [LoomRoundedClip])? {
@@ -1421,35 +1411,16 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     func hostedClips(of element: Element, at frame: CGRect, roundsItself: Bool, inStrips: Bool, slid: CGPoint = .zero) -> (viewport: CGRect?, rounded: [LoomRoundedClip]) {
         var slid = slid, viewport: CGRect?, rounded: [LoomRoundedClip] = []
-        func round(by owner: Element, _ bounds: CGRect) {
-            guard let clip = roundedClip(of: owner, bounds), clip.cuts(frame) else { return }
-            rounded.append(clip)
-        }
-        if element.kind == .media, roundsItself || element.style.clip { round(by: element, frame) }
-        var page = element
-        for ancestor in hostedPath(of: element).dropFirst() {
-            if ancestor.kind == .scroll { slid = .zero }
-            if ancestor.isPager && !ancestor.pageAttached(page) || ancestor.kind == .hscroll && ancestor.style.hidden { return (.null, []) }
-            let clip = HostedClipPlan.clip(of: ancestor, viewports: inStrips)
-            if ancestor.kind == .scroll || ancestor.isPager || clip != nil {
-                let bounds = place(of: ancestor).offsetBy(dx: slid.x, dy: slid.y)
-                viewport = viewport?.intersection(bounds) ?? bounds
-                if clip == .bounds { round(by: ancestor, bounds) }
-            }
-            if !ancestor.kind.isTransparent { page = ancestor }
+        for clip in pageSlots.mount(of: element)?.clips ?? [] {
+            if clip.kind == .detached { return (.null, []) }
+            if clip.kind == .scroll { slid = .zero }
+            guard inStrips || clip.kind != .strip, clip.kind != .own || roundsItself || element.style.clip else { continue }
+            let size = clip.outline.rect.size, isOwn = clip.kind == .own
+            let outline = isOwn ? clip.outline.placed(at: frame.origin, scale: CGSize(width: frame.width / size.width, height: frame.height / size.height)) : place(clip.outline, beside: element, slid: slid)
+            if !isOwn { viewport = viewport?.intersection(outline.rect) ?? outline.rect }
+            if outline.cuts(frame) { rounded.append(outline) }
         }
         return (viewport, rounded)
-    }
-
-    private func roundedClip(of element: Element, _ bounds: CGRect) -> LoomRoundedClip? {
-        let style = element.style, radius = style.cornerRadius
-        var curve: Value?
-        if case let .record(fields) = style.corners { curve = fields["curve"] }
-        let corners = LoomCornerGeometry(style.corners, fallback: radius) ?? LoomCornerGeometry(topLeading: radius, topTrailing: radius, bottomLeading: radius, bottomTrailing: radius)
-        guard max(corners.topLeading, corners.topTrailing, corners.bottomLeading, corners.bottomTrailing) > 0, element.frame.width > 0, element.frame.height > 0 else { return nil }
-        let scale = CGSize(width: bounds.width / element.frame.width, height: bounds.height / element.frame.height)
-        return LoomRoundedClip(CGRect(origin: .zero, size: element.frame.size), corners: corners.fitted(to: element.frame.size), isContinuous: curve?.asString == "continuous")
-            .placed(at: bounds.origin, scale: scale)
     }
 
     public override func frameSizeDidChange(from previous: CGSize) {
@@ -1624,8 +1595,8 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         let raisesAtRoot = { (element: Element) in self.raisedSpace(of: element).map { $0.host == nil } == true }
         let part = viewsInRaisedParts.first { hit.isDescendant(of: $0.view) }?.part
         lazy var ranks = HostedPaintOrder(from: runtime.root, hosts: raisesAtRoot, isDrawn: { _ in true }).ranks
-        return LoomStillPoses.foregroundHit(runtime.root, local, shape: inHitShape, isRaised: raisesAtRoot) { element in
-            guard part.map({ element !== $0 && !element.isDescendant(of: $0) }) != false else { return false }
+        return raisedContentHit(at: local) { element in
+            guard raisesAtRoot(element), part.map({ element !== $0 && !element.isDescendant(of: $0) }) != false else { return false }
             return part.map { ranks[ObjectIdentifier(element), default: 0] > ranks[ObjectIdentifier($0), default: -1] } ?? true
         }
     }
@@ -1681,12 +1652,10 @@ private extension LoomView {
     }
 }
 
-struct LoomStillPoses: LoomHitWalkHost, LoomPaintedHitHost {
+struct LoomStillPoses: LoomHitWalkHost {
     let surface: LoomViewSurface
 
     func hit(_ e: Element, _ p: CGPoint, _ match: (Element) -> Bool) -> (Element, CGPoint)? { surface.hit(p, match) }
-
-    static func inHitShape(_ e: Element, _ p: CGPoint) -> Bool { e.inHitShape(p) }
 
     static func isPosed(_ e: Element) -> Bool {
         let s = e.style

@@ -63,11 +63,9 @@ extension LoomView {
 
     func posedLayer(of element: Element) -> LoomPosedLayer { hosted.posedLayer(of: element, in: presentation(of: element)?.element) }
 
-    func hostedPath(of element: Element) -> [Element] {
-        let root = presentation(of: element)?.element
-        var path = [element]
-        while let last = path.last, last !== root, let parent = last.parent { path.append(parent) }
-        return path
+    func place(_ clip: LoomRoundedClip, beside slot: Element, slid: CGPoint = .zero) -> LoomRoundedClip {
+        let pose = presentation(of: slot)?.element.map { hosted.posedLayer(of: $0, in: $0) } ?? LoomPosedLayer(toView: .identity), origin = pose.frame.origin
+        return clip.placed(at: CGPoint(x: origin.x + slid.x, y: origin.y + slid.y), scale: pose.scale)
     }
 
     func isPresented(_ view: LoomHostView) -> Bool {

@@ -621,3 +621,34 @@ fn a_horizontal_move_off_screen_does_not_start_a_fade() {
 fn a_second_move_does_not_shift_a_row_already_fading() {
     check_leaving_row("clear", (12, 2), 200., 220., 0., true);
 }
+
+#[test]
+fn a_leaving_row_without_a_duration_is_gone_at_once() {
+    let bytes = page("list");
+    for (seconds, opacity) in [(0., None), (0.4, Some(1.))] {
+        let mut surface = surface(false, 1.);
+        let mut page = open(&bytes, "plain", surface);
+        play(&mut page, "wait 1", &mut surface);
+        let id = page
+            .snapshot()
+            .unwrap()
+            .session
+            .instances()
+            .iter()
+            .find(|row| row.row_key == Some(Value::Int(3)))
+            .unwrap()
+            .identity;
+        page.watch_leaving_row(id);
+        play(&mut page, "wait 0", &mut surface);
+        page.fade_leaving_row(id, [0., 60.], surface.now, seconds);
+        play(&mut page, "remove 3", &mut surface);
+        assert_eq!(
+            leaving(&page)
+                .into_iter()
+                .find(|leaving| leaving.0 == id.0)
+                .map(|leaving| leaving.1),
+            opacity,
+            "{seconds}"
+        );
+    }
+}

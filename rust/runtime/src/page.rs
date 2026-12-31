@@ -1850,6 +1850,18 @@ impl<'doc> Page<'doc> {
         (immediate, frame, due)
     }
 
+    pub fn spoken_box(
+        &mut self,
+        instance: u32,
+        identity: crate::identity::InstanceId,
+        slide: (u32, f64),
+    ) -> Result<Option<(crate::model::Frame, Option<crate::model::Frame>)>> {
+        self.sync_controls()?;
+        Ok(self.interaction.as_ref().and_then(|state| {
+            state.view.spoken_box(instance, identity, slide)
+        }))
+    }
+
     pub fn spoken_frame(
         &mut self,
         instance: u32,
@@ -3662,6 +3674,15 @@ impl<'doc> Page<'doc> {
             .interaction
             .as_mut()
             .is_some_and(|state| state.view.foreground_hit(point)))
+    }
+
+    /// Whether one of the `raised` views, or something in it, is painted at the point.
+    pub fn foreground_hit_among(&mut self, point: Point, raised: &crate::hashing::Set<u32>) -> Result<bool> {
+        self.sync_controls()?;
+        Ok(self
+            .interaction
+            .as_mut()
+            .is_some_and(|state| state.view.foreground_hit_where(point, |at| raised.contains(&at))))
     }
 
     pub fn presentation_hit(&mut self, owner: u32, local: Point) -> Result<Option<bool>> {

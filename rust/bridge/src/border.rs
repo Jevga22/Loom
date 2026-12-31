@@ -13,13 +13,15 @@ use crate::{
 };
 use loom_asset_values::document::{Limits, read as read_document};
 use loom_physics_2d::Kernels;
-use loom_spelling::Turn;
+#[cfg(target_os = "macos")]
+use crate::core_text;
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
 use std::{
     mem::forget,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::NonNull,
     slice,
-    time::Duration,
 };
 
 const LONGEST_INPUT: usize = 64 * 1024 * 1024;
@@ -498,40 +500,6 @@ extern "C" fn loom_mixer_render(source: usize, samples: *mut f32, count: usize) 
         lend_mut(samples, count, |samples| {
             samples.is_some_and(|samples| crate::sounds::render(source, samples))
         })
-    })
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn loom_spelling_check(
-    speller: u64,
-    text: *const u16,
-    length: usize,
-    start: usize,
-    end: usize,
-    caret: usize,
-    most: usize,
-    longest_ns: u64,
-    waits: bool,
-    place: u64,
-) -> LoomBridgeAnswer {
-    guard(FAILED_ANSWER, || {
-        let turn = Turn { range: start..end, caret, most, longest: Duration::from_nanos(longest_ns) };
-        if place != 0 {
-            let place = find::<std::sync::Arc<loom_render::text::editor::Place>>(place);
-            return spelling::check(speller, place.as_ref().map(|p| p.letters.as_slice()), &turn, waits);
-        }
-        lend(text, length, |text| spelling::check(speller, text, &turn, waits))
-    })
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn loom_spelling_suggestions(speller: u64, word: *const u16, length: usize, limit: usize, accepts: bool, keeps: bool, place: u64) -> LoomBridgeAnswer {
-    guard(FAILED_ANSWER, || {
-        if place != 0 {
-            let place = find::<std::sync::Arc<loom_render::text::editor::Place>>(place);
-            return spelling::spelling_word(speller, place.as_ref().map(|p| p.letters.as_slice()), limit, false, false);
-        }
-        lend(word, length, |word| spelling::spelling_word(speller, word, limit, accepts, keeps))
     })
 }
 
@@ -1444,33 +1412,6 @@ extern "C" fn loom_pixels_draw(
     )
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn loom_pixels_coverage(
-    program: *const f64,
-    count: usize,
-    mask: *const f32,
-    mask_count: usize,
-    values: *mut f32,
-    length: usize,
-) -> u32 {
-    fill_from_two(
-        (program, count),
-        (mask, mask_count),
-        (values, length),
-        pixels::coverage,
-    )
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn loom_pixels_bounds(
-    path: *const f64,
-    count: usize,
-    bounds: *mut f64,
-    length: usize,
-) -> u32 {
-    fill(path, count, bounds, length, pixels::bounds)
-}
-
 numbers!(pixels::LoomPixelBlur);
 
 #[unsafe(no_mangle)]
@@ -1681,6 +1622,356 @@ fn edit_from_two<I: Number, J: Number, O: Number>(
     change(first, second, (no_input(), 0), output, |a, b, _, out| {
         work(a, b, out)
     })
+}
+
+#[cfg(target_os = "macos")]
+numbers!(core_text::Found);
+
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn loom_label_stacked(
+    text: *const c_void,
+    ellipsis: *const c_void,
+    filler: *const c_void,
+    attributes: *const c_void,
+    font_key: *const c_void,
+    font: *const c_void,
+    token_key: *const c_void,
+    token_value: *const c_void,
+    colour_key: *const c_void,
+    colours: *const c_void,
+    starts: *const isize,
+    count: usize,
+    ask: core_text::Ask,
+    found: *mut core_text::Found,
+) -> *const c_void {
+    guard(std::ptr::null(), || {
+        if overlaps(starts, count, found, 1) {
+            return std::ptr::null();
+        }
+        fn held<'a, K>(object: &'a *const c_void) -> Option<&'a system::Object<K>> {
+            unsafe { system::Object::lent(object) }
+        }
+        lend(starts, count, |starts| {
+            lend_written(found, 1, |found| {
+                let colours = held(&colour_key).zip(held(&colours)).zip(starts);
+                let marks = core_text::Marks {
+                    ellipsis: held(&ellipsis)?,
+                    filler: held(&filler)?,
+                    attributes: held(&attributes)?,
+                    font: (held(&font_key)?, held(&font)?),
+                    styled: held(&token_key).zip(held(&token_value)),
+                    colours: colours.map(|((key, values), starts)| core_text::Colours {
+                        key,
+                        values,
+                        starts,
+                    }),
+                };
+                let (lines, answer) = core_text::stack(held(&text)?, &marks, ask)?;
+                *found?.first_mut()? = answer;
+                Some(lines.into_raw())
+            })
+        })
+        .unwrap_or(std::ptr::null())
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) mod system {
+    use std::{ffi::c_void, marker::PhantomData, ptr};
+
+    type Raw = *const c_void;
+    const FLOAT64: isize = 6;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Span {
+        location: isize,
+        length: isize,
+    }
+
+    #[repr(C)]
+    struct ArrayCallbacks {
+        version: isize,
+        retain: Raw,
+        release: Raw,
+        description: Raw,
+        equal: Raw,
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFTypeArrayCallBacks: ArrayCallbacks;
+        fn CFRetain(object: Raw) -> Raw;
+        fn CFRelease(object: Raw);
+        fn CFAttributedStringGetLength(text: Raw) -> isize;
+        fn CFAttributedStringGetString(text: Raw) -> Raw;
+        fn CFAttributedStringGetAttributes(text: Raw, at: isize, effective: *mut Span) -> Raw;
+        fn CFAttributedStringCreate(allocator: Raw, string: Raw, attributes: Raw) -> Raw;
+        fn CFAttributedStringCreateWithSubstring(allocator: Raw, text: Raw, span: Span) -> Raw;
+        fn CFAttributedStringCreateMutableCopy(allocator: Raw, longest: isize, text: Raw) -> Raw;
+        fn CFAttributedStringReplaceAttributedString(text: Raw, span: Span, replacement: Raw);
+        fn CFStringGetCharacters(string: Raw, span: Span, into: *mut u16);
+        fn CFStringGetLineBounds(
+            string: Raw,
+            span: Span,
+            begin: *mut isize,
+            end: *mut isize,
+            contents_end: *mut isize,
+        );
+        fn CFStringGetRangeOfComposedCharactersAtIndex(string: Raw, at: isize) -> Span;
+        fn CFDictionaryCreateMutableCopy(allocator: Raw, capacity: isize, source: Raw) -> Raw;
+        fn CFDictionarySetValue(dictionary: Raw, key: Raw, value: Raw);
+        fn CFNumberCreate(allocator: Raw, kind: isize, value: Raw) -> Raw;
+        fn CFArrayCreate(
+            allocator: Raw,
+            values: *const Raw,
+            count: isize,
+            callbacks: *const ArrayCallbacks,
+        ) -> Raw;
+        fn CFArrayGetCount(array: Raw) -> isize;
+        fn CFArrayGetValueAtIndex(array: Raw, at: isize) -> Raw;
+    }
+
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        static kCTKernAttributeName: Raw;
+        fn CTTypesetterCreateWithAttributedString(text: Raw) -> Raw;
+        fn CTTypesetterSuggestLineBreak(typesetter: Raw, start: isize, width: f64) -> isize;
+        fn CTTypesetterSuggestClusterBreak(typesetter: Raw, start: isize, width: f64) -> isize;
+        fn CTTypesetterCreateLineWithOffset(typesetter: Raw, span: Span, offset: f64) -> Raw;
+        fn CTLineCreateWithAttributedString(text: Raw) -> Raw;
+        fn CTLineCreateTruncatedLine(line: Raw, width: f64, kind: u32, token: Raw) -> Raw;
+        fn CTLineGetTypographicBounds(
+            line: Raw,
+            ascent: *mut f64,
+            descent: *mut f64,
+            leading: *mut f64,
+        ) -> f64;
+        fn CTLineGetTrailingWhitespaceWidth(line: Raw) -> f64;
+    }
+
+    pub enum Text {}
+    pub enum Chars {}
+    pub enum Attributes {}
+    pub enum Value {}
+    pub enum List {}
+    pub enum Typesetter {}
+    pub enum Line {}
+
+    #[repr(transparent)]
+    pub struct Object<K>(ptr::NonNull<c_void>, PhantomData<K>);
+
+    impl<K> Object<K> {
+        fn created(object: Raw) -> Option<Self> {
+            ptr::NonNull::new(object.cast_mut()).map(|held| Self(held, PhantomData))
+        }
+
+        pub(super) unsafe fn retained(object: Raw) -> Option<Self> {
+            (!object.is_null()).then(|| unsafe { CFRetain(object) }).and_then(Self::created)
+        }
+
+        pub(super) unsafe fn lent(object: &Raw) -> Option<&Self> {
+            (!object.is_null()).then(|| unsafe { &*ptr::from_ref(object).cast() })
+        }
+
+        fn raw(&self) -> Raw {
+            self.0.as_ptr()
+        }
+
+        pub(super) fn into_raw(self) -> Raw {
+            std::mem::ManuallyDrop::new(self).raw()
+        }
+    }
+
+    impl<K> Clone for Object<K> {
+        fn clone(&self) -> Self {
+            unsafe { CFRetain(self.raw()) };
+            Self(self.0, PhantomData)
+        }
+    }
+
+    impl<K> Drop for Object<K> {
+        fn drop(&mut self) {
+            unsafe { CFRelease(self.raw()) }
+        }
+    }
+
+    impl Object<Text> {
+        pub fn len(&self) -> isize {
+            unsafe { CFAttributedStringGetLength(self.raw()) }
+        }
+
+        pub fn characters(&self, start: isize, into: &mut [u16]) -> bool {
+            let length = into.len() as isize;
+            if start < 0 || length > self.len() - start {
+                return false;
+            }
+            let span = Span { location: start, length };
+            unsafe {
+                CFStringGetCharacters(
+                    CFAttributedStringGetString(self.raw()),
+                    span,
+                    into.as_mut_ptr(),
+                )
+            };
+            true
+        }
+
+        pub fn composed_length(&self, at: isize) -> Option<isize> {
+            (0..self.len()).contains(&at).then(|| unsafe {
+                let string = CFAttributedStringGetString(self.raw());
+                CFStringGetRangeOfComposedCharactersAtIndex(string, at).length
+            })
+        }
+
+        pub fn line_bounds(&self, at: isize) -> Option<(isize, isize)> {
+            (0..self.len()).contains(&at).then(|| {
+                let (mut end, mut contents_end) = (0, 0);
+                let span = Span { location: at, length: 0 };
+                unsafe {
+                    CFStringGetLineBounds(
+                        CFAttributedStringGetString(self.raw()),
+                        span,
+                        ptr::null_mut(),
+                        &mut end,
+                        &mut contents_end,
+                    )
+                };
+                (contents_end, end)
+            })
+        }
+
+        pub fn attributes(&self, at: isize) -> Option<Object<Attributes>> {
+            if !(0..self.len()).contains(&at) {
+                return None;
+            }
+            unsafe {
+                Object::retained(CFAttributedStringGetAttributes(self.raw(), at, ptr::null_mut()))
+            }
+        }
+
+        pub fn new(string: &Object<Chars>, attributes: &Object<Attributes>) -> Option<Self> {
+            Self::created(unsafe {
+                CFAttributedStringCreate(ptr::null(), string.raw(), attributes.raw())
+            })
+        }
+
+        pub fn prefix(&self, count: isize) -> Option<Self> {
+            if !(0..=self.len()).contains(&count) {
+                return None;
+            }
+            let span = Span { location: 0, length: count };
+            Self::created(unsafe {
+                CFAttributedStringCreateWithSubstring(ptr::null(), self.raw(), span)
+            })
+        }
+
+        pub fn followed_by(&self, tail: &Self) -> Option<Self> {
+            let joined = Self::created(unsafe {
+                CFAttributedStringCreateMutableCopy(ptr::null(), 0, self.raw())
+            })?;
+            let span = Span { location: self.len(), length: 0 };
+            unsafe { CFAttributedStringReplaceAttributedString(joined.raw(), span, tail.raw()) };
+            Some(joined)
+        }
+    }
+
+    impl Object<Attributes> {
+        pub fn with(&self, key: &Object<Chars>, value: &Object<Value>) -> Option<Self> {
+            self.set(key.raw(), value.raw())
+        }
+
+        pub fn with_kern(&self, kern: f64) -> Option<Self> {
+            let number = Object::<Value>::created(unsafe {
+                CFNumberCreate(ptr::null(), FLOAT64, (&raw const kern).cast())
+            })?;
+            self.set(unsafe { kCTKernAttributeName }, number.raw())
+        }
+
+        fn set(&self, key: Raw, value: Raw) -> Option<Self> {
+            let copy = Self::created(unsafe {
+                CFDictionaryCreateMutableCopy(ptr::null(), 0, self.raw())
+            })?;
+            unsafe { CFDictionarySetValue(copy.raw(), key, value) };
+            Some(copy)
+        }
+    }
+
+    impl Object<List> {
+        pub fn of<'a>(lines: impl Iterator<Item = &'a Object<Line>>) -> Option<Self> {
+            let values: Vec<Raw> = lines.map(Object::raw).collect();
+            Self::created(unsafe {
+                CFArrayCreate(
+                    ptr::null(),
+                    values.as_ptr(),
+                    values.len() as isize,
+                    &raw const kCFTypeArrayCallBacks,
+                )
+            })
+        }
+
+        pub fn value(&self, at: usize) -> Option<Object<Value>> {
+            let at = isize::try_from(at).ok()?;
+            if at >= unsafe { CFArrayGetCount(self.raw()) } {
+                return None;
+            }
+            unsafe { Object::retained(CFArrayGetValueAtIndex(self.raw(), at)) }
+        }
+    }
+
+    pub struct Setter {
+        held: Object<Typesetter>,
+        length: isize,
+    }
+
+    impl Setter {
+        pub fn new(text: &Object<Text>) -> Option<Self> {
+            let held = Object::created(unsafe { CTTypesetterCreateWithAttributedString(text.raw()) })?;
+            Some(Self { held, length: text.len() })
+        }
+
+        pub fn suggest_line(&self, start: isize, width: f64) -> Option<isize> {
+            (0..self.length)
+                .contains(&start)
+                .then(|| unsafe { CTTypesetterSuggestLineBreak(self.held.raw(), start, width) })
+        }
+
+        pub fn suggest_cluster(&self, start: isize, width: f64) -> Option<isize> {
+            (0..self.length)
+                .contains(&start)
+                .then(|| unsafe { CTTypesetterSuggestClusterBreak(self.held.raw(), start, width) })
+        }
+
+        pub fn line(&self, start: isize, count: isize, offset: f64) -> Option<Object<Line>> {
+            if start < 0 || count <= 0 || count > self.length - start {
+                return None;
+            }
+            let span = Span { location: start, length: count };
+            Object::created(unsafe {
+                CTTypesetterCreateLineWithOffset(self.held.raw(), span, offset)
+            })
+        }
+    }
+
+    impl Object<Line> {
+        pub fn new(text: &Object<Text>) -> Option<Self> {
+            Self::created(unsafe { CTLineCreateWithAttributedString(text.raw()) })
+        }
+
+        pub fn truncated(&self, width: f64, kind: u32, mark: &Self) -> Option<Self> {
+            Self::created(unsafe { CTLineCreateTruncatedLine(self.raw(), width, kind, mark.raw()) })
+        }
+
+        pub fn width(&self) -> f64 {
+            let none = ptr::null_mut();
+            unsafe { CTLineGetTypographicBounds(self.raw(), none, none, none) }
+        }
+
+        pub fn trailing(&self) -> f64 {
+            unsafe { CTLineGetTrailingWhitespaceWidth(self.raw()) }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3694,6 +3985,15 @@ extern "C" fn loom_picture_tiles_read(id: u64, key: u64, out: *mut u8, length: u
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn loom_picture_context_render(packet: *const u8, length: usize) -> LoomBridgeAnswer {
+    guard(REFUSED_ANSWER, || {
+        lend(packet, length, |bytes| {
+            bytes.map_or(REFUSED_ANSWER, crate::context::render)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn loom_picture_layer_open(frame: crate::picture_layer::Rect, requested: f64, fit: bool) -> crate::picture_layer::Canvas {
     guard(None, || crate::picture_layer::open(frame, fit.then_some(requested))).unwrap_or_default()
 }
@@ -3899,34 +4199,6 @@ extern "C" fn loom_reel_failed(request: u64) {
 #[unsafe(no_mangle)]
 extern "C" fn loom_reel_released(numbers: *mut u64, count: usize) -> usize {
     guard(0, || lend_mut(numbers, count, |numbers| numbers.map(reels::released).unwrap_or_default()))
-}
-
-#[cfg(test)]
-mod spelling_tests {
-    use super::*;
-    use std::ptr::null;
-
-    #[test]
-    fn spelling_c_entry_points_refuse_null_and_round_trip() {
-        let (aff, dic) = (b"SET UTF-8\nTRY aehlorstw\n", b"2\nhello\nworld\n");
-        let opened = spelling::given(aff, dic);
-        assert_eq!(opened.state, DONE);
-
-        let word: Vec<u16> = "wrold".encode_utf16().collect();
-        let check = |text| loom_spelling_check(opened.id, text, word.len(), 0, word.len(), usize::MAX, usize::MAX, u64::MAX, true, 0);
-        assert_eq!(check(null()).state, REFUSED);
-        assert_eq!(loom_spelling_suggestions(opened.id, null(), 1, 0, true, true, 0).state, REFUSED);
-        assert_eq!(loom_spelling_suggestions(opened.id, null(), 1, 4, false, false, 0).state, REFUSED);
-        let answers = [
-            check(word.as_ptr()),
-            loom_spelling_suggestions(opened.id, word.as_ptr(), word.len(), 4, false, false, 0),
-            loom_spelling_suggestions(opened.id, word.as_ptr(), word.len(), 0, true, true, 0),
-        ];
-        for answer in answers {
-            assert!(answer.state == DONE && loom_bridge_free(answer.id));
-        }
-        assert!(loom_bridge_free(opened.id));
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -4747,11 +5019,28 @@ mod text_checking {
 
     #[repr(C)]
     #[derive(Default)]
-    struct Flags { marked: bool, next: Span }
+    struct Flags { marked: bool, pending: bool, next: Span }
 
     #[repr(C)]
     #[derive(Default)]
     struct TypingRequest { kinds: u32, range: Span }
+
+    fn flags(editor: u64, scope: Span, rows: &mut [isize], caret: Option<isize>, length: isize, selection: Span, pending: bool) -> Flags {
+        let (count, skipped) = checking::classify(rows, caret, length);
+        if selection.location >= 0 {
+            let words = rows[..count * 4].as_chunks::<4>().0.iter().filter(|row| row[0] == checking::SPELLING);
+            let next = checking::next(words.map(|row| Span::new(row[1], row[2])), selection);
+            return Flags { marked: false, pending, next: next.unwrap_or_default() };
+        }
+        let marked = editor != 0 && text_editor::edit(editor, |editor| {
+            if let Some(skipped) = skipped {
+                editor.checking.skipped = Some(skipped);
+            }
+            editor.marks.checked(scope.clamp(length), &rows[..count * 4]);
+            !editor.marks.runs().is_empty()
+        });
+        Flags { marked, pending, next: Span::default() }
+    }
 
     control_calls! {
         fn loom_checking_clamp(range:Span,length:isize) -> Span = Span::default(), range.clamp(length);
@@ -4777,27 +5066,20 @@ mod text_checking {
                 }
             }).unwrap_or(Span::new(checking::NOT_FOUND, 0))
         };
-        fn loom_checking_classify(editor:u64,scope:Span,rows:*mut isize,count:usize,typing:bool,caret:isize,length:isize,selection:Span) -> Flags = Flags::default(),
-            lend_written(rows, count.saturating_mul(4), |rows| {
-                let rows = rows.unwrap_or_default();
-                let (count, skipped) = checking::classify(rows, typing.then_some(caret), length);
-                let marked = editor != 0 && text_editor::edit(editor, |editor| {
-                    if let Some(skipped) = skipped {
-                        editor.checking.skipped = Some(skipped);
-                    }
-                    editor.marks.checked(scope.clamp(length), &rows[..count * 4]);
-                    !editor.marks.runs().is_empty()
-                });
-                let next = if selection.location < 0 {
-                    None
-                } else {
-                    let words = rows[..count * 4].as_chunks::<4>().0.iter().filter(|row| row[0] == checking::SPELLING);
-                    checking::next(words.map(|row| Span::new(row[1], row[2])), selection)
-                };
-                Flags { marked, next: next.unwrap_or_default() }
-            });
+        fn loom_checking_classify(editor:u64,scope:Span,speller:u64,rows:*mut isize,count:usize,typing:bool,caret:isize,length:isize,selection:Span) -> Flags = Flags::default(), {
+            let typed = typing.then_some(caret);
+            if speller == 0 {
+                lend_written(rows, count.saturating_mul(4), |rows| flags(editor, scope, rows.unwrap_or_default(), typed, length, selection, false))
+            } else {
+                text_editor::checked(editor, speller, scope, typed)
+                    .map(|(mut rows, pending)| flags(editor, scope, &mut rows, typed, length, selection, pending))
+                    .unwrap_or_default()
+            }
+        };
         fn loom_checking_mark(editor:u64,index:isize) -> text_editor::Mark = text_editor::Mark::default(), text_editor::mark(editor, index);
         fn loom_editor_spelling_frames(editor:u64,x:f64,y:f64) -> LoomBridgeAnswer = FAILED_ANSWER, text_editor::spelling_frames(editor,x,y);
+        fn loom_spelling_accept(speller:u64,word:*const u16,length:usize,keeps:bool) -> usize = 0,
+            lend(word, length, |word| word.and_then(|word| spelling::accept(speller, word, keeps)).unwrap_or_default());
         fn loom_page_spell(page:u64,speller:u64,revision:usize,waits:bool,focused:bool,lookup:bool,offset:usize)
             -> field::Progress = field::Progress::default(),
             field::check(page, speller, revision, waits, focused, lookup.then_some(offset)).unwrap_or_default();
@@ -4811,10 +5093,10 @@ mod text_checking {
             lend_optional(rows, count.saturating_mul(3), |rows| lend_written(order, count, |order| {
                 Some(checking::plan(rows?, caret, typed, order?))
             })).unwrap_or(0);
-        fn loom_editor_completed_word(editor:u64,caret:usize,typed:bool) -> text_editor::Proposal = text_editor::Proposal::NONE,
-            text_editor::completed(editor, caret, typed);
-        fn loom_editor_correction(editor:u64,token:u64,caret:usize,start:usize,length:usize) -> bool = false,
-            text_editor::correction(editor, token, caret, start..start.saturating_add(length));
+        fn loom_editor_completed_word(editor:u64,caret:usize,typed:bool,speller:u64) -> text_editor::Proposal = text_editor::Proposal::NONE,
+            text_editor::completed(editor, caret, typed, speller);
+        fn loom_editor_correction(editor:u64,token:u64,speller:u64,caret:usize,start:usize,length:usize) -> LoomBridgeAnswer = FAILED_ANSWER,
+            text_editor::correction(editor, token, speller, caret, start..start.saturating_add(length));
         fn loom_typing_caret(caret:isize,rows:*const isize,count:usize,length:isize,editor:u64,token:u64) -> isize = caret,
             lend_optional(rows, count.saturating_mul(3), |rows| rows.map(|rows| {
                 if token != 0 && let [start, length, _] = rows {
@@ -4839,16 +5121,27 @@ mod text_checking {
     }
 
     #[test]
+    fn a_word_is_accepted_through_the_border_and_a_null_word_is_refused() {
+        let speller = spelling::given(b"SET UTF-8\n", b"1\nhello\n").id;
+        let word: Vec<u16> = "wrold".encode_utf16().collect();
+        assert_eq!(loom_spelling_accept(speller, std::ptr::null(), 1, true), 0);
+        let accepted = loom_spelling_accept(speller, word.as_ptr(), word.len(), false);
+        assert!(accepted > 0);
+        assert!(loom_spelling_accept(speller, word.as_ptr(), word.len(), true) > accepted);
+        assert!(crate::free(speller));
+    }
+
+    #[test]
     fn rows_are_read_in_place_and_null_buffers_only_count() {
         let editor = crate::text_editor::tests::opened("one two\nthree 👍 four\n", 200.);
         let mut rows = [1, 0, 2, 3, 2, 10, 1, 2, 1, 0, 30, 4, 7, 7, 7, 7];
-        let found = loom_checking_classify(editor, Span::new(0, 20), rows.as_mut_ptr(), 3, true, 31, 20, Span::new(-1, 0));
+        let found = loom_checking_classify(editor, Span::new(0, 20), 0, rows.as_mut_ptr(), 3, true, 31, 20, Span::new(-1, 0));
         assert!(found.marked);
         assert_eq!(rows[..8], [1, 2, 3, 0, 2, 11, 2, 0]);
         assert_eq!(rows[12..], [7, 7, 7, 7]);
         assert_eq!(loom_checking_rechecks(editor, false, false, Span::new(31, 0)), Span::new(checking::NOT_FOUND, 0));
         assert_eq!(loom_checking_rechecks(editor, false, false, Span::new(0, 0)), Span::new(30, 4));
-        let empty = loom_checking_classify(0, Span::default(), std::ptr::null_mut(), 2, false, 0, 20, Span::default());
+        let empty = loom_checking_classify(0, Span::default(), 0, std::ptr::null_mut(), 2, false, 0, 20, Span::default());
         assert_eq!((empty.marked, empty.next), (false, Span::default()));
         let dots = |places: &mut [f64]| checking::dots([10., 30.], 14., [0., 20.], 0., 0., places);
         let (y, count) = dots(&mut []);
@@ -4857,7 +5150,7 @@ mod text_checking {
         assert_eq!((count, y, checking::DOT), (5, 26., 2.5));
         assert_eq!((filled.1, places), (5, [0., 4., 8., 12., 16., 0.]));
         let mut words = [1, 0, 5, 3, 1, 0, 15, 1];
-        let wrap = loom_checking_classify(0, Span::default(), words.as_mut_ptr(), 2, false, 0, 20, Span::new(18, 2));
+        let wrap = loom_checking_classify(0, Span::default(), 0, words.as_mut_ptr(), 2, false, 0, 20, Span::new(18, 2));
         assert_eq!(wrap.next, Span::new(5, 3));
         let mut order = [9; 3];
         let plan = [2, 0, 4, 0, 4, 1, 1, 2, 2];
@@ -5059,11 +5352,6 @@ control_calls! {
             })).unwrap_or(Found { line: Laid { kept: -1, ..Default::default() }, ..Default::default() })
         }
     };
-    fn loom_label_stack(stack:label_stack::Stack, alignment:u8, height:f64, spacing:f64, lift:f64)
-        -> label_stack::Stacking = Default::default(),
-        stack.stacking(alignment, height, spacing, lift);
-    fn loom_label_lift(height:f64, spacing:f64, cap:f64, reference_height:f64, reference_cap:f64) -> f64 = 0.,
-        label_stack::lift(height, spacing, cap, reference_height, reference_cap);
     fn loom_label_lay(id:u64, ask:label::Ask, mark:labels::Marked, wanted_start:isize, wanted_length:isize,
                       letters:*const label::Letter, count:usize, rows:*mut label::Row, row_room:usize,
                       placed:*mut Placed, places:usize, runs:*mut Run, run_room:usize)
@@ -5178,6 +5466,10 @@ fn loom_label_line_uses_only_the_requested_slice() {
     assert_eq!((measure(3, &mut placed).count, measure(3, &mut placed).line.width), (1, 20.));
     assert_eq!((measure(isize::MAX, &mut placed).count, measure(isize::MAX, &mut placed).line.width), (0, 0.));
     assert_eq!(measure(1, &mut placed[..1]).line, Laid { kept: -1, ..Default::default() });
+    let mut measured = label::Row::default();
+    let found = held_line(text.id, 1, 2, &mut measured, &mut [], &mut []);
+    assert_eq!(found.line.width, measure(1, &mut placed).line.width);
+    assert_eq!(measured, label::Row { logical: 0, glyphs: 0, runs: 0, ..row });
     let plain = held(&[5., 7., 8., 20.], &[]);
     let found = held_line(plain.id, 0, 2, &mut row, &mut [], &mut []);
     assert_eq!((found.line.width, found.line.kept), (12., 0));
@@ -5389,10 +5681,6 @@ control_calls! {
 #[unsafe(no_mangle)]
 extern "C" fn loom_access_tree(id: u64, sensitive: bool, surface: crate::page::SpokenSurface, x: f64, y: f64, focus: u64, recited: *const u32, count: usize, shown: *const u8, length: usize) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || lend(recited, count, |recited| lend(shown, length, |shown| crate::page::recited_tree(id, sensitive, surface, x, y, focus, recited.unwrap_or_default(), shown.unwrap_or_default()))))
-}
-
-control_calls! {
-    fn loom_access_bounds(item:crate::page::SpokenPlace,surface:crate::page::SpokenSurface,clipped:bool,part:ControlRect) -> ControlRect = ControlRect::default(), crate::page::spoken_bounds(item,surface,clipped,part).unwrap_or_default();
 }
 
 #[unsafe(no_mangle)]

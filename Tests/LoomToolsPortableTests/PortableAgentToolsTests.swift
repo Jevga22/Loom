@@ -75,6 +75,34 @@ final class PortableAgentToolsTests: XCTestCase {
         XCTAssertEqual(try tool("loom_revert_components", in: repo)["version"] as? Int, 0)
     }
 
+    func testTheToolsReadOnlyTheChangesThatTheAppShows() throws {
+        #if os(Windows)
+        throw XCTSkip("Creating symbolic links needs a privilege on Windows")
+        #else
+        let repo = try makeRepository()
+        let secret = repo.appendingPathComponent("secret.loom")
+        try Data("Text(\"secret\")".utf8).write(to: secret)
+        let overrides = repo.appendingPathComponent("overrides")
+        for name in ["shop.home", "components"] {
+            try FileManager.default.createSymbolicLink(at: overrides.appendingPathComponent("\(name).loom"), withDestinationURL: secret)
+        }
+        XCTAssertEqual(try tool("loom_read_screen", "{\"id\": \"shop.home\"}", in: repo)["source"] as? String, home)
+        let components = try tool("loom_read_components", in: repo)
+        XCTAssertEqual(components["source"] as? String, "")
+        XCTAssertEqual(components["problem"] as? String, "expected a regular Loom source file of at most 1 MiB")
+        XCTAssertEqual(try tool("loom_write_components", json(["source": "let pageInset = 24\n"]), in: repo)["problem"] as? String, components["problem"] as? String)
+        XCTAssertNil(try tool("loom_read_components", in: repo)["problem"])
+        XCTAssertEqual(try String(contentsOf: secret, encoding: .utf8), "Text(\"secret\")")
+
+        let screens = LoomPortableCheck.repositoryScreens(root: repo)
+        let signed = LoomScreenResolver(directory: overrides, prelude: self.profile.prelude, requireSignatures: true)
+        let host = LoomReadingDirectoryHost(resolver: signed, bundled: { screens }, overrides: overrides, vocabulary: .init(),
+                                            context: { LoomUIContext(theme: .light, localize: { $0 }) }, strings: { [:] })
+        XCTAssertEqual(host.source(of: "shop.empty"), "Text(\"Nothing here\")\n")
+        XCTAssertEqual(host.screens().map(\.origin), ["override, not used", "override, not used"])
+        #endif
+    }
+
     func testGraphResumesAfterTheLastScannedScreenAndReadsComponentsOncePerRequest() throws {
         final class Host: LoomReadingDirectoryHost {
             var reads = 0

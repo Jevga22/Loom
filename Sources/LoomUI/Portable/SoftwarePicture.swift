@@ -21,8 +21,6 @@ struct LoomPixelGrid {
 }
 
 struct LoomPixelProgram {
-    typealias Outline = (shape: Shape, transform: CGAffineTransform)
-
     enum Shape {
         case rect(CGRect)
         case ellipse(CGRect)
@@ -40,22 +38,9 @@ struct LoomPixelProgram {
         var bounds: CGRect {
             switch self {
             case let .rect(rect), let .ellipse(rect), let .roundedRect(rect, _): return rect
-            case let .path(program):
-                var box = [Double](repeating: 0, count: 4)
-                guard loom_pixels_bounds(program, program.count, &box, box.count) == LOOM_BRIDGE_DONE else { return .null }
-                return CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+            case .path: return .null
             }
         }
-    }
-
-    static func joined(_ areas: [Outline], evenOdd: Bool, width: Int, height: Int, isCrisp: Bool = false, within mask: [Float]? = nil, pathRule: Bool? = nil) -> [Float] {
-        var program = LoomPixelProgram([Double(width), Double(height), evenOdd ? 1 : 0, isCrisp ? 1 : 0]), values = [Float](repeating: 0, count: width * height)
-        for area in areas {
-            program.add(area.transform)
-            program.add(area.shape, pathRule: pathRule)
-        }
-        let mask = mask ?? []
-        return loom_pixels_coverage(program.numbers, program.numbers.count, mask, mask.count, &values, values.count) == LOOM_BRIDGE_DONE ? values : values.map { _ in 0 }
     }
 
     private static let blends: [LoomPictureDrawing.Blend] = [.normal, .copy, .softLight, .sourceIn, .destinationIn, .destinationOut, .difference]
@@ -162,16 +147,14 @@ struct LoomPixelProgram {
         for place in [transform, transform.inverted()] { add(place.a, place.b, place.c, place.d, place.tx, place.ty) }
     }
 
-    private mutating func add(_ shape: Shape, pathRule: Bool? = nil) {
+    private mutating func add(_ shape: Shape) {
         switch shape {
         case .rect: numbers.append(0)
         case .ellipse: numbers.append(1)
         case let .roundedRect(_, radius): add(2, radius)
         case let .path(program):
             numbers.append(3)
-            let start = numbers.count
             numbers += program
-            if let pathRule { numbers[start] = pathRule ? 1 : 0 }
             return
         }
         add(bounds: shape.bounds)

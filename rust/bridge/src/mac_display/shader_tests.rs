@@ -374,3 +374,83 @@ fn a_tint_of_an_outline_is_told_in_linear_light() {
     assert!(tint.iter().zip([1., 0.21586, 0.05127]).all(|(a, b)| (a - b).abs() < 1e-4), "{tint:?}");
     assert!(crate::free(display) && crate::free(page));
 }
+
+#[test]
+fn direct_mac_host_presents_shaders_without_requesting_frames_and_keeps_untrusted_limits() {
+    use loom_compiler::{Options, Trust, compile, libraries::Libraries};
+    let source = r##"
+        VStack(spacing: 8) {
+            MetalView("aurora", "#3388ff", "#ff44aa", still: true).frame(width: 80, height: 40)
+            MetalView("aurora", "#3388ff", "#ff44aa", animated: true).frame(width: 80, height: 40)
+            ZStack { Rect().fill("#3187ee") }.frame(width: 60, height: 24).layerEffect("identity", passes: [["blur": 4]])
+            ZStack { Rect().fill("#e5484d") }.frame(width: 60, height: 24).colorEffect("grayscale", 1)
+        }.frame(width: 240, height: 180)
+    "##;
+    let render = |page: u64, flags: i64| {
+        let mut w = vec![b'L', b'P', b'S', b'1', b'L', b'P', b'I', b'1', 6, 3, 0, 0, 0, 5, 6, 0, 0, 0];
+        w.extend_from_slice(b"render");
+        w.extend([6, 8, 0, 0, 0]);
+        for n in [240, 180, 0, 1, 2, flags, 0, 1] {
+            w.push(3);
+            w.extend_from_slice(&n.to_le_bytes());
+        }
+        w.extend([6, 0, 0, 0, 0]);
+        let reply = step(page, Some(&w), Output::Advance);
+        assert_eq!(reply.state, crate::DONE);
+        if reply.id != 0 { assert!(crate::free(reply.id)); }
+    };
+    let document = motion_tests::test_document(source);
+    let page = crate::page::host::tests::hosted_document(&document, 2);
+    let display = open_with_controls(true).id;
+    render(page, 16 | (1 << 25));
+    let show = || crate::border::loom_ca_present(display, page, 2., 0, Some(slide_tests::accept), 0.);
+    assert_eq!(show(), 1);
+    assert_eq!(show(), 0);
+    assert_eq!(motion_tests::schedule(page), (false, f64::INFINITY));
+    let state = find::<Mutex<Presenter>>(display).unwrap();
+    let state = state.lock().unwrap();
+    let fills: Vec<_> = state.previous.nodes.iter().map(|(_, n)| n).filter(|n| n.style.kind == 29).collect();
+    let groups: Vec<_> = state.previous.nodes.iter().map(|(_, n)| n).filter(|n| n.style.kind == 41).collect();
+    assert_eq!(fills.len(), 2);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups.iter().filter(|n| n.style.flags & LAYER_BLUR != 0).count(), 1);
+    for node in fills.iter().chain(groups.iter().filter(|n| n.style.flags & LAYER_BLUR == 0)) {
+        assert_ne!(node.resource_instance, 0);
+        let mut buf = [0; 4096];
+        let info = crate::page::element_into(page, node.resource_instance, &mut buf);
+        assert_eq!((info.state, buf[0]), (crate::DONE, 255));
+        assert!(!drawn(node).is_empty());
+    }
+    drop(state);
+    assert!(crate::free(display) && crate::free(page));
+    let untrusted = Options {
+        trust: Trust::Untrusted,
+        prelude: None,
+        libraries: &Libraries::standard(),
+        resolver: None,
+        source_id: None,
+        lints: false,
+        pixels: false,
+    };
+    assert!(compile(r#"MetalView("aurora", textures: [["values": [1], "width": 1, "height": 1]])"#, &untrusted).is_err());
+    assert!(compile(r#"MetalView("quad", instances: 513)"#, &untrusted).is_err());
+    let many = compile(r#"MetalView("quad", instances: map(range(513), i => ["x": i, "y": 0, "width": 2, "height": 2])).frame(width: 80, height: 40)"#, &untrusted).unwrap().document.encoded().unwrap();
+    let many_page = crate::page::host::tests::hosted_untrusted_document(&many, 1);
+    let many_display = open_with_controls(true).id;
+    render(many_page, 16 | (1 << 25));
+    let _ = crate::border::loom_ca_present(many_display, many_page, 2., 0, Some(slide_tests::accept), 0.);
+    {
+        let state = find::<Mutex<Presenter>>(many_display).unwrap();
+        let state = state.lock().unwrap();
+        assert_eq!(state.previous.nodes.iter().filter(|(_, n)| n.style.kind == 29).count(), 0);
+    }
+    assert!(crate::free(many_display) && crate::free(many_page));
+    let allowed = compile(r##"MetalView("aurora", "#3388ff", "#ff44aa", still: true).frame(width: 80, height: 40)"##, &untrusted).unwrap().document.encoded().unwrap();
+    let untrusted_page = crate::page::host::tests::hosted_untrusted_document(&allowed, 1);
+    let untrusted_display = open_with_controls(true).id;
+    render(untrusted_page, 16 | (1 << 25));
+    assert_eq!(crate::border::loom_ca_present(untrusted_display, untrusted_page, 2., 0, Some(slide_tests::accept), 0.), 1);
+    assert_eq!(crate::border::loom_ca_present(untrusted_display, untrusted_page, 2., 0, Some(slide_tests::accept), 0.), 0);
+    assert_eq!(motion_tests::schedule(untrusted_page), (false, f64::INFINITY));
+    assert!(crate::free(untrusted_display) && crate::free(untrusted_page));
+}

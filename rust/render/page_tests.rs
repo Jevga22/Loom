@@ -6005,6 +6005,42 @@ fn a_search_field_tells_its_letters_at_rest_while_it_still_slides() {
 }
 
 #[test]
+fn a_field_tells_each_word_of_a_text_without_spaces() {
+    use super::super::desktop_field::laid_speech;
+    use loom_render::{
+        page_text::{field::TextEdit, field_display::FieldUpdate},
+        runtime::{PageEvent, PageInput, SlotId, StateInput, TimedInput},
+    };
+    let hex = "4c4f4f4d0400030001740446696e64000101050000000001240003210005022502000a00039003000000000700";
+    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let _guard = media::tests::exclusive();
+    let mut capture = Capture::open(200., 40., 1.).unwrap();
+    let mut measure = DesktopMeasurer::new(1.);
+    let mut surface = PageSurface { viewport: Size { width: 200., height: 40. }, accessibility: true, ..Default::default() };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
+    let identity = page.snapshot().unwrap().session.instances()[0].identity;
+    let mut native = NativePage::default();
+    for (text, words) in [("say 我们明天去北京", &[0, 4, 6, 8, 9][..]), ("新しい写真", &[0, 3]), ("ภาษาไทยง่าย", &[0, 4, 7]), ("two words", &[0, 4])] {
+        surface.now += 1.;
+        let edit = TextEdit::new(text, 0, false);
+        let update = PageInput::Field(FieldUpdate { identity, edit: &edit, key_window: true });
+        let inputs = [PageInput::Focus(Some(0)), update].map(|event| TimedInput { time: surface.now, event });
+        let (snapshot, _) = page.step_inputs(&[PageEvent::Set(SlotId(0), StateInput::Text(text))], &inputs, surface, &mut measure, |_, _, _| unreachable!()).unwrap();
+        let scene = native.proof_scene(&snapshot).unwrap();
+        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
+        let field = snapshot.spoken_field(0).unwrap().unwrap();
+        let ways = [
+            native.field_speech(&snapshot, 0).unwrap(),
+            NativePage::default().field_speech(&snapshot, 0).unwrap(),
+            laid_speech(snapshot.layout, identity, &field),
+        ];
+        for told in ways.map(Option::unwrap) {
+            assert_eq!(told.runs.runs().flat_map(|run| run.words.to_vec()).collect::<Vec<_>>(), words, "{text}");
+        }
+    }
+}
+
+#[test]
 fn the_menu_of_a_field_is_drawn_where_its_rows_are() {
     use loom_render::{Frame, edit_menu::EditCommand, page_text::field::TextEdit, runtime::Point};
     let hex = concat!(
@@ -8175,7 +8211,7 @@ fn one_fling_crosses_prepared_rows_in_a_chat_and_the_chat_list() {
     }
 }
 
-fn step_hosted_ring(source: &str, side: f32, background: u32, start: f64, paced: Option<f64>, part: bool, advance: bool) -> Option<image::RgbaImage> {
+fn step_hosted_ring(source: &str, side: f32, background: u32, start: f64, part: bool) -> image::RgbaImage {
     use crate::desktop::{stage, window::staged_at};
     use desktop_page::{DesktopPage, Placing};
     let _guard = media::tests::exclusive();
@@ -8201,23 +8237,23 @@ fn step_hosted_ring(source: &str, side: f32, background: u32, start: f64, paced:
         stage::begin(bounds, 1.);
         assert!(DesktopPage::default().put(presenter.scene.as_ref().unwrap(), bounds, place).unwrap());
         let ring = stage::end();
-        if now == start || advance && now == start + 0.3 {
+        if now == start || now == start + 0.3 {
             let scene = snapshot.display.drawing().unwrap();
             let plays = ring.visible_parts().next().is_some();
-            assert_eq!((scene.wake, scene.next_wake(), plays), (paced, paced.or(part.then_some(1. / 60.)), part), "{source}");
-            let (frame, due) = page.schedule_without(true);
-            assert_eq!(frame, paced.is_some(), "{source}");
-            if let Some(wait) = paced {
-                assert!(now < due && due <= now + wait, "{source}: {due}");
-            } else {
+            assert_eq!((scene.wake, scene.next_wake(), plays), (None, Some(1. / 60.), part), "{source}");
+            assert_eq!(presenter.turns, part, "{source}");
+            let (frame, due) = page.schedule_without(presenter.turns);
+            assert_eq!(frame, !part, "{source}");
+            if part {
                 assert_eq!(due, f64::INFINITY, "{source}");
+            } else {
+                assert!(now < due && due <= now + 1. / 60., "{source}: {due}");
             }
         }
         ring
     };
     draw(&mut capture, 0.);
     let ring = draw(&mut capture, start);
-    if !advance { return None; }
     let before = capture.present(ring.clone()).unwrap();
     let moved = if part {
         let stepped = ring.step(ring.time + 0.3).unwrap();
@@ -8230,28 +8266,28 @@ fn step_hosted_ring(source: &str, side: f32, background: u32, start: f64, paced:
     assert_ne!(picture, before);
     let fresh = draw(&mut capture, start + 0.3);
     assert_eq!(picture, capture.present(fresh).unwrap());
-    Some(picture)
+    picture
 }
 
 #[test]
 fn the_host_turns_the_radial_ring_without_the_screen() {
     for marks in ["", ", clockwise: false"] {
         let source = format!(r#"ZStack {{ RadialProgress("impossible", progress: 0.3{marks}) }}.frame(width: 60, height: 60)"#);
-        step_hosted_ring(&source, 60., 0, 1.5, None, true, true).unwrap();
+        step_hosted_ring(&source, 60., 0, 1.5, true);
     }
 }
 
 #[test]
-fn the_host_turns_the_cutout_ring_without_the_screen() {
+fn the_cutout_ring_still_turns_when_effects_are_disabled() {
     let source = r##"ZStack { RadialProgress("impossible", progress: 0.3, cutout: true).background("#3390ec") }.frame(width: 60, height: 60)"##;
-    step_hosted_ring(source, 60., 0, 1.5, None, true, true).unwrap();
+    step_hosted_ring(source, 60., 0, 1.5, false);
 }
 
 #[test]
 fn the_host_turns_the_ring_without_the_screen() {
     let source = r##"state progress = nil
 ZStack(alignment: .topLeading) { InfiniteProgress(nil, lineWidth: 8).color("#ff0000").frame(width: 100, height: 100) }.frame(width: 100, height: 100)"##;
-    let picture = step_hosted_ring(source, 100., 0xffffffff, 0.6, None, true, true).unwrap();
+    let picture = step_hosted_ring(source, 100., 0xffffffff, 0.6, true);
     let red: Vec<_> = (0..720).map(|step| {
         let angle = (f64::from(step) / 2. - 90.).to_radians();
         let x = (50. + angle.cos() * 46.) as u32;

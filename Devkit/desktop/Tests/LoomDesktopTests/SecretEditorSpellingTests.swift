@@ -5,7 +5,7 @@ import LoomNavigation
 @testable import LoomUI
 import XCTest
 
-private final class Heard: @unchecked Sendable {
+final class Heard: @unchecked Sendable {
     private let lock = NSLock()
     private var all: [String] = []
 
@@ -29,26 +29,19 @@ final class SecretEditorSpellingTests: XCTestCase {
     private let around = LoomHostView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
     private let heard = Heard()
     private var editors: [LoomTypesetEditor] = []
-    private var waiting: [() -> Void] = []
     private let none = NSRange(location: NSNotFound, length: 0)
 
     override func tearDown() {
         editors.forEach { $0.detach() }
-        (LoomTypesetEditor.speller, editors, waiting) = (nil, [], [])
+        (LoomTypesetEditor.speller, editors) = (nil, [])
         super.tearDown()
     }
 
     private func useSpeller(waits: Bool = false) throws {
-        let work: LoomSpellingChecker.Work = { [unowned self] find, done in waiting.append { done(find()) } }
-        let speller = try dictionaryChecker(affixes: "SET UTF-8\nTRY aehlorstw\n", words: "3\nhello\nworld\nthe\n", work: waits ? work : nil)
-        if !waits { _ = speller.misspellings(in: "the") }
+        let speller = try dictionaryChecker(affixes: "SET UTF-8\nTRY aehlorstw\n", words: "3\nhello\nworld\nthe\n", inBackground: waits)
         speller.heard = { [heard] in heard.add($0) }
         speller.onChange = LoomTypesetEditor.checkSpellingAgain
         LoomTypesetEditor.speller = speller
-    }
-
-    private func runWaiting() {
-        while !waiting.isEmpty { waiting.removeFirst()() }
     }
 
     private func open(_ prepare: (LoomView) -> Void = { _ in }) throws -> (editor: LoomTypesetEditor, view: LoomView) {
@@ -163,15 +156,15 @@ final class SecretEditorSpellingTests: XCTestCase {
         try useSpeller(waits: true)
         let (editor, view) = try open()
         type("wrold ", into: editor)
-        XCTAssertFalse(waiting.isEmpty)
+        XCTAssertTrue(editor.stopAsking != nil)
         set(.view, true, on: view)
         let asked = heard.texts.count
-        runWaiting()
-        XCTAssertEqual(Array(heard.texts.dropFirst(asked)), [" "])
+        settle(editor)
+        XCTAssertEqual(Array(heard.texts.dropFirst(asked)), [])
         XCTAssertEqual(marked(editor), [])
         let (other, _) = try open()
         type("teh ", into: other)
-        runWaiting()
+        settle(other)
         XCTAssertEqual(marked(other), ["teh"])
     }
 
@@ -180,19 +173,19 @@ final class SecretEditorSpellingTests: XCTestCase {
         for secret in [false, true] {
             let (editor, view) = try open()
             type("wrold ", into: editor)
-            runWaiting()
+            settle(editor)
             var found: [String?] = []
             misspelling(at: 2, of: editor) { found.append($0?.word) }
             editor.isAutomaticSpellingCorrectionEnabled = true
             type("teh ", into: editor)
             XCTAssertEqual(editor.string, "wrold teh ")
-            XCTAssertGreaterThanOrEqual(waiting.count, 2)
+            XCTAssertEqual([found.count, editor.waiting.count], [0, 2])
             if secret { set(.view, true, on: view) }
             let asked = heard.texts.count
-            runWaiting()
+            settle(editor)
             XCTAssertEqual(found, [secret ? nil : "wrold"])
             XCTAssertEqual(editor.string, secret ? "wrold teh " : "wrold the ")
-            if secret { XCTAssertEqual(heard.texts.dropFirst(asked).filter { $0 != " " }, []) }
+            if secret { XCTAssertEqual(Array(heard.texts.dropFirst(asked)), []) }
             set(.view, false, on: view)
             editor.detach()
             view.removeFromSuperview()

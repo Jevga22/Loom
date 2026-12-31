@@ -520,6 +520,68 @@ impl Viewport {
     }
 }
 
+#[test]
+fn a_scroll_moves_inside_its_content_and_may_rest_beyond_it() {
+    let view = |value, content, horizontal| Viewport {
+        value,
+        content,
+        length: 100.,
+        leading: 0.,
+        trailing: 0.,
+        horizontal,
+    };
+    let down = [
+        (50., true, 50., false),
+        (-80., true, 0., false),
+        (-1., false, 0., false),
+        (199.4, true, 199.4, false),
+        (0.1, true, 199.5, true),
+        (90., true, 200., true),
+        (3., false, 200., true),
+        (-0.6, true, 199.4, false),
+    ];
+    let mut shown = (0., false);
+    for (step, moves, offset, bottom) in down {
+        let moved = view(shown.0, 300., false).motion(step);
+        assert_eq!(
+            (!moved.offset.is_nan(), moved.bottom >= 0),
+            (moves, moves),
+            "{step}"
+        );
+        if moves {
+            shown = (moved.offset, moved.bottom != 0);
+        }
+        assert!((shown.0 - offset).abs() < 1e-9, "{step} {shown:?}");
+        assert_eq!(shown.1, bottom, "{step}");
+    }
+    assert_eq!(view(5., 80., false).motion(5.).offset, 0.);
+    let mut strip = 0.;
+    for (step, moves, offset) in [
+        (50., true, 50.),
+        (-80., true, 0.),
+        (-1., false, 0.),
+        (500., true, 200.),
+        (1., false, 200.),
+    ] {
+        let moved = view(strip, 300., true).motion(step);
+        assert_eq!(
+            (!moved.offset.is_nan(), moved.bottom),
+            (moves, -1),
+            "{step}"
+        );
+        strip = if moves { moved.offset } else { strip };
+        assert_eq!(strip, offset, "{step}");
+    }
+    assert_eq!(view(5., 60., true).motion(10.).offset, 0.);
+    let mut position = view(50., 300., false).position();
+    for (offset, bottom) in [(-30., false), (120., false), (199.5, true), (260., true)] {
+        position.settle(offset);
+        assert_eq!(
+            (position.value, position.sticks_to_bottom),
+            (offset, bottom)
+        );
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]

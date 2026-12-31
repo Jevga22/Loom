@@ -137,4 +137,25 @@ final class SoundCardTests: XCTestCase {
             XCTAssertEqual(try levels().mix, [0, 0], "\(closes)")
         }
     }
+
+    @available(macOS 14.0, *)
+    func testDirectMacPagePlaysAudioAndStopsWhenClosed() throws {
+        let doc = try LoomCompiler.compile("""
+        import audio
+        on hit() { audio.play("builtin:coin") }
+        Rect().frame(width: 240, height: 160).sound("builtin:engine", loop: true).audio(range: 240)
+        """)
+        let context = LoomUIContext(theme: .light, localize: { $0 })
+        let app = LoomApplicationPage(id: "audio-direct", document: doc, context: context, initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 240, height: 160), trust: .app)
+        XCTAssertNil(app.view)
+        XCTAssertTrue(app.platformView is LoomMacPageView)
+        app.startSources()
+        app.platformView.updateNow()
+        XCTAssertGreaterThan(try levels().mix[0], 0.01)
+        XCTAssertTrue(app.handle("hit"))
+        app.page?.close()
+        _ = try levels(0.1)
+        XCTAssertEqual(try levels().mix, [0, 0])
+    }
 }

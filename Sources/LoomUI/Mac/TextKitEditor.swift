@@ -45,12 +45,12 @@ public final class LoomTextKitEditor: LoomTextEditor, LoomDocumentTextInput {
         undoHistory = EditorUndoManager()
         undoHistory.groupsByEvent = false
         undoHistory.levelsOfUndo = TextEditorUndoStack.limit
-        super.init(textKit, history: undoHistory, attributes: attributes, substitutions: .init(
-            quote: NSSpellChecker.isAutomaticQuoteSubstitutionEnabled,
-            dash: NSSpellChecker.isAutomaticDashSubstitutionEnabled,
-            correction: NSSpellChecker.isAutomaticSpellingCorrectionEnabled,
-            replacement: NSSpellChecker.isAutomaticTextReplacementEnabled
-        ))
+        super.init(textKit, history: undoHistory, attributes: attributes, substitutions: [
+            NSSpellChecker.isAutomaticQuoteSubstitutionEnabled ? .quote : [],
+            NSSpellChecker.isAutomaticDashSubstitutionEnabled ? .dash : [],
+            NSSpellChecker.isAutomaticSpellingCorrectionEnabled ? .correction : [],
+            NSSpellChecker.isAutomaticTextReplacementEnabled ? .replacement : []
+        ])
         textStorage.delegate = self
     }
 

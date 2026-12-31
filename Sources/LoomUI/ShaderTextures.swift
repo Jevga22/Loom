@@ -88,8 +88,17 @@ final class LoomShaderTextures {
         }
     }
 
-    private func textureLayer(_ id: String, in view: LoomView, for state: LoomShaderTextureConsumer) -> CALayer? {
+    private func textureLayer(_ id: String, in host: LoomHost, for state: LoomShaderTextureConsumer) -> CALayer? {
         let consumer = state.consumerElement
+        if let direct = host as? LoomMacPageView {
+            guard let handle = direct.session.handle else { return nil }
+            let request = LoomRustPacket(.list([.string("textureSource"), .string(id), .string(consumer?.style.id ?? "")]))
+            guard let layer = direct.attachmentLayer(id: id), handle.nativeState(request.bytes) == 0 else { return nil }
+            if let target = (state as? LoomShaderState)?.owner,
+               layer === target || layer.isDescendant(of: target) || target.isDescendant(of: layer) { return nil }
+            return layer
+        }
+        guard let view = host as? LoomView else { return nil }
         if let session = view.runtime.pageSession {
             guard let page = view.rustPage, page.isLive, session.owner === page else { return nil }
             let request = LoomRustPacket(.list([.string("textureSource"), .string(id), .string(consumer?.style.id ?? "")]))
@@ -102,7 +111,7 @@ final class LoomShaderTextures {
     }
 
     private func prepare() {
-        guard let state, state.inputs === self, let (view, scale, generation, theme) = state.textureContext,
+        guard let state, state.inputs === self, let (host, scale, generation, theme) = state.textureContext,
               let device = LoomShaders.shared.device else { return }
         var moving = false, filled = false
         for slot in slots {
@@ -148,13 +157,13 @@ final class LoomShaderTextures {
                 (image, width, height) = (asset, asset.width, asset.height)
                 signature.combine(ObjectIdentifier(asset))
             case let .element(id):
-                guard let view, let layer = textureLayer(id, in: view, for: state),
+                guard let host, let layer = textureLayer(id, in: host, for: state),
                       let pixels = LoomElementTexture.pixels(layer.bounds.size, scale: scale) else { clear(slot); continue }
                 (width, height) = pixels
                 var active = false, playing = false
                 Self.hash(layer, into: &signature, active: &active, playing: &playing)
                 moving = moving || active || playing
-                if active { signature.combine(view.frameClock?.frameTarget ?? CACurrentMediaTime()) }
+                if active { signature.combine((host as? LoomView)?.frameClock?.frameTarget ?? CACurrentMediaTime()) }
                 source = active ? (layer.presentation() ?? layer) : layer
                 composed = slot.spec.mipmapped || LoomLayerCopy.filtersAlpha(layer) ? (layer, active) : nil
             }
@@ -234,8 +243,12 @@ final class LoomShaderTextures {
             }
         }
         if filled { state.inputsChanged() }
-        if moving, cancelFrames == nil, let view {
-            cancelFrames = view.loomFrames(maxFps: 60) { [weak self] _ in self?.refresh() }
+        if moving, cancelFrames == nil {
+            if let view = host as? LoomView {
+                cancelFrames = view.loomFrames(maxFps: 60) { [weak self] _ in self?.refresh() }
+            } else if host is LoomMacPageView {
+                cancelFrames = LoomScreenFrames.shared.loomFrames(maxFps: 60) { [weak self] _ in self?.refresh() }
+            }
         } else if !moving, let cancelFrames {
             self.cancelFrames = nil
             cancelFrames()
@@ -361,7 +374,7 @@ final class LoomShaderTextures {
     }
 }
 
-typealias LoomShaderTextureContext = (view: LoomView?, scale: CGFloat, generation: Int, theme: LoomTheme)
+typealias LoomShaderTextureContext = (host: LoomHost?, scale: CGFloat, generation: Int, theme: LoomTheme)
 
 protocol LoomShaderTextureConsumer: AnyObject {
     var textureContext: LoomShaderTextureContext? { get }
@@ -375,7 +388,7 @@ extension LoomShaderState: LoomShaderTextureConsumer {
     var consumerElement: Element? { owner?.owner }
     var textureContext: LoomShaderTextureContext? {
         guard let host = shaderHost, host.trust == .app else { return nil }
-        return (host.hostView as? LoomView, host.scale, host.themeGeneration, host.theme)
+        return (host.hostView, host.scale, host.themeGeneration, host.theme)
     }
 
     var usesManualClock: Bool {

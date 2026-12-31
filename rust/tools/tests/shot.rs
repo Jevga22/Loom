@@ -748,3 +748,49 @@ VStack(spacing: 4) {{
     }
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn cli_shot_finds_the_prelude_and_strings_that_a_test_finds() {
+    let folder = std::env::temp_dir().join(format!("loom-shot-nearby-{}", std::process::id()));
+    let pages = folder.join("pages");
+    fs::create_dir_all(&pages).unwrap();
+    fs::write(
+        folder.join("prelude.loom"),
+        r#"component Badge(color) { Rect().fill(color).fillWidth().fillHeight() }"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("Localizable.strings"),
+        r##""badge.color" = "#dc4242";"##,
+    )
+    .unwrap();
+    fs::write(
+        pages.join("page.loom"),
+        r#"Badge(color: l10n("badge.color"))"#,
+    )
+    .unwrap();
+    fs::write(
+        pages.join("plain.loom"),
+        r##"Rect().fill("#dc4242").fillWidth().fillHeight()"##,
+    )
+    .unwrap();
+    for name in ["page", "plain"] {
+        fs::write(
+            pages.join(name).with_extension("mock.json"),
+            r#"{"width": 24, "height": 20}"#,
+        )
+        .unwrap();
+    }
+    let shot = |name: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_loom-tools"))
+            .current_dir(&pages)
+            .args(["shot", &format!("{name}.loom"), &format!("{name}.png")])
+            .output()
+            .unwrap();
+        (output, fs::read(pages.join(name).with_extension("png")))
+    };
+    let (page, plain) = (shot("page"), shot("plain"));
+    fs::remove_dir_all(folder).unwrap();
+    assert!(page.0.status.success(), "{:?}", page.0);
+    assert_eq!(page.1.unwrap(), plain.1.unwrap());
+}

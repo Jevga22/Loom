@@ -73,7 +73,7 @@ pub fn set_dictionary(words: fn(&str) -> Vec<usize>) {
     let _ = WORDS.set(words);
 }
 
-fn dictionary(text: &str) -> Vec<usize> {
+pub(crate) fn dictionary(text: &str) -> Vec<usize> {
     WORDS.get().map_or_else(Vec::new, |words| words(text))
 }
 
@@ -1264,7 +1264,7 @@ fn field_speech(snapshot: &loom_runtime::page::Snapshot<'_, '_>, node: &loom_run
     let field = loom_runtime::access::spoken_field(snapshot.session, snapshot.layout, node).ok()??;
     let identity = snapshot.session.instances().get(node.instance as usize)?.identity;
     TYPING.get().and_then(|host| (host.speech)(snapshot.layout, identity, &field))
-        .or_else(|| FieldSpeech::unseen(&field.edit, field.is_edited))
+        .or_else(|| FieldSpeech::unseen(&field.edit, field.is_edited, dictionary))
 }
 
 pub(super) fn write_speech(w: &mut frame::Writer, snapshot: &loom_runtime::page::Snapshot<'_, '_>, node: &loom_runtime::access::AccessNode) -> Option<loom_text_tools::FieldTextRuns> {
@@ -3689,6 +3689,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn modified_keys_at_the_start_of_the_text_choose_no_token() {
+        use loom_runtime::controls::keyboard::COMMAND;
+
+        let id = token_field(3, "abc", "");
+        send_to_field(id, &[Input::Int(5), Input::Bool(true)]);
+        press_in_field(id, "home", 0);
+        for (name, flags) in [("left", SHIFT), ("backspace", COMMAND)] {
+            press_in_field(id, name, flags);
+            assert_eq!(field_state(id).2.unwrap().1, None, "{name}");
+        }
+        assert_eq!(field_state(id).0, "");
+        press_in_field(id, "left", 0);
+        assert_eq!(field_state(id).2.unwrap().1, Some(3));
+        assert!(crate::free(id));
+    }
+
+    #[test]
     fn return_stays_in_a_token_field_with_a_tap_as_in_swift() {
         for (more, answer) in [("", 17), (r#".onTap { log += "tap, " }"#, 1)] {
             let id = token_field(2, "", more);
@@ -3697,7 +3714,29 @@ pub(crate) mod tests {
             assert_eq!([0, SHIFT].map(|flags| press_in_field(id, "enter", flags)), [answer; 2], "{more}");
             assert_eq!(field_state(id), (String::new(), String::new(), Some((0..0, Some(2)))));
             assert!(crate::free(id));
+            let id = token_field(2, "", more);
+            send_to_field(id, &[Input::Int(5), Input::Bool(true)]);
+            assert_eq!(press_in_field(id, "enter", 0), answer, "{more}");
+            send_to_field(id, &[Input::Int(12), Input::Text("a")]);
+            assert_eq!([0, SHIFT].map(|flags| press_in_field(id, "enter", flags)), [answer; 2], "{more}");
+            assert_eq!(field_state(id), ("change a, ".into(), "a".into(), Some((1..1, None))));
+            assert!(crate::free(id));
         }
+    }
+
+    #[test]
+    fn backspace_after_the_last_token_deletes_from_the_end_of_the_text() {
+        let id = token_field(2, "abc", "");
+        send_to_field(id, &[Input::Int(5), Input::Bool(true)]);
+        let (x, y) = token_point(id);
+        click_token_field(id, x, y);
+        assert_eq!(field_state(id).2.unwrap().1, Some(1));
+        for _ in 0..3 {
+            press_in_field(id, "backspace", 0);
+        }
+        let (log, query, _) = field_state(id);
+        assert_eq!((log.as_str(), query.as_str()), ("remove 1, remove 2, change ab, ", "ab"));
+        assert!(crate::free(id));
     }
 
     #[test]
@@ -7722,6 +7761,25 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
         assert_eq!(marks(), None);
         assert!(handle.lock().unwrap().as_ref().unwrap().spelling.is_empty());
         assert!(crate::free(checker.id));
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_field_gives_no_word_to_guess_once_it_is_secret() {
+        install_field_host();
+        let id = hosted(r#"
+            state hidden = false
+            state name = "wrold"
+            TextField("Name", text: $name).lineLimit(3).secure(hidden).frame(width: 200, height: 50)
+        "#);
+        let checker = crate::spelling::given(b"SET UTF-8\n", b"1\nhello\n").id;
+        let asked = || crate::page::spelling::check(id, checker, 0, true, true, Some(1)).unwrap().word.id;
+        type_field(id, Typed::Focus(Some(0), None));
+        let word = asked();
+        assert!(word != 0 && crate::free(word));
+        update_first_slot(id, Input::Bool(true));
+        assert_eq!(asked(), 0);
+        assert!(crate::free(checker));
         assert!(crate::free(id));
     }
 

@@ -29,7 +29,7 @@ fn containers<'a>(page: &'a Page<'a>) -> impl Iterator<Item = (usize, &'a Node)>
     page.nodes().filter(|(_, node)| page.prop(node, PropKey::Physics).is_some())
 }
 
-fn expression_fields<'a>(
+pub(crate) fn expression_fields<'a>(
     page: &'a Page<'a>,
     expr: loom_runtime::model::ExprId,
 ) -> Option<Vec<(&'a str, Option<Value>)>> {
@@ -76,7 +76,7 @@ fn expression_fields<'a>(
                 stack.push(None);
             }
             Instruction::Store(_) => pop(&mut stack, 1),
-            Instruction::Frame(_) => stack.push(None),
+            Instruction::Frame(_) => {}
             Instruction::Jump(_)
             | Instruction::JumpIfFalse(_)
             | Instruction::ShortCircuit(_, _)
@@ -88,7 +88,16 @@ fn expression_fields<'a>(
         }
     }
     let start = stack.len().saturating_sub(keys.len());
-    Some(keys.into_iter().enumerate().map(|(index, key)| (key, stack.get(start + index).copied().flatten())).collect())
+    let skip = keys.len().saturating_sub(stack.len());
+    Some(
+        keys.into_iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let value = index.checked_sub(skip).and_then(|offset| stack.get(start + offset)).copied().flatten();
+                (key, value)
+            })
+            .collect(),
+    )
 }
 
 fn literal_options<'a>(page: &'a Page<'a>, node: &Node) -> Option<Vec<(&'a str, Option<Value>)>> {

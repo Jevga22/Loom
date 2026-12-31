@@ -636,7 +636,7 @@ public final class TextSystem: TextMeasurer {
 
     func box(_ s: borrowing Style, font: FontSpec, foreground: ColorRef?, maxWidth: CGFloat) -> TextBox {
         let width = TextSystem.width(maxWidth), (k, hosted) = resolveHost(key(s, font: font, foreground: foreground))
-        return hosted ?? resolveBox(k, width: width)
+        return (hosted ?? resolveBox(k, width: width)).piece(for: s.glyphRange)
     }
 
     private func box(_ e: Element, key k: TextKey, width: CGFloat) -> TextBox {
@@ -1162,7 +1162,7 @@ public final class TextSystem: TextMeasurer {
         var hiddenBackground = false
         var hasImages = false
         var quoteRanges: [(range: NSRange, quote: LoomQuote)] = []
-        var richHasStrike: Bool?
+        var strikes = k.strike
         var richUsedInks: [Int]?
         var string: LoomCoreTextBackend.Label
         if case let .spans(parsed) = k.spans, parsed.isPlain, k.markdown.isEmpty {
@@ -1189,7 +1189,7 @@ public final class TextSystem: TextMeasurer {
             backgroundInks = built.backgroundInks
             inks = built.inks
             hiddenBackground = built.hiddenBackground
-            richHasStrike = built.hasStrike
+            strikes = strikes || built.hasStrike
             richUsedInks = built.usedInks
             quoteRanges = rich.quotes
         } else if !k.markdown.isEmpty, LoomMarkdown.needsParsing(k.text, bold: k.markdown != LoomMarkdown.linksOnly) {
@@ -1199,7 +1199,6 @@ public final class TextSystem: TextMeasurer {
         } else {
             string = attrs.label(k.text)
         }
-        let strikes = !inks.isEmpty && (k.strike || (richHasStrike ?? (string.length > 0 && string.hasStrike)))
         var legacyStrikes: [LoomLegacyStrike] = []
         if k.legacyStrike, string.length > 0 {
             (string, legacyStrikes) = string.extractingStrikes(base: base.0)

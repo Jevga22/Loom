@@ -60,12 +60,6 @@ bool loom_paragraphs_read(LoomParagraphs *_Nonnull cache, LoomClusterBuffer outp
 static inline bool loom_paragraphs_copy(LoomParagraphs *_Nonnull cache, LoomTextCluster *_Nonnull data, size_t length) {
     return loom_paragraphs_read(cache, (LoomClusterBuffer){data, length});
 }
-typedef struct { size_t start, end, cut_start, cut_end; bool has_cut; } LoomParagraphLine;
-typedef struct { LoomParagraphLine *_Nonnull data; size_t length; } LoomParagraphLines;
-void loom_paragraphs_project(const char *_Nonnull source, LoomParagraphLines lines);
-static inline void loom_paragraphs_project_lines(const char *_Nonnull source, LoomParagraphLine *_Nonnull data, size_t length) {
-    loom_paragraphs_project(source, (LoomParagraphLines){data, length});
-}
 uint32_t loom_text_breaks(const char *_Nonnull text);
 uint32_t loom_text_break(uint32_t index);
 typedef struct {
@@ -96,7 +90,76 @@ void loom_text_span(const char *_Nonnull text, const char *_Nonnull family, floa
 void loom_text_attachment(const char *_Nonnull text, float size, float width, float gap);
 void loom_text_base(const char *_Nonnull family, float size, float weight, uint32_t flags, uint32_t color);
 void loom_text_line(uint32_t start, uint32_t end, bool truncated, uint32_t head, uint32_t tail);
-uint32_t loom_text_end(void);
+typedef struct {
+    float width;
+    bool right_to_left;
+} LoomTextRow;
+typedef struct { LoomTextRow *_Nonnull data; size_t length; } LoomTextRows;
+uint32_t loom_text_end(LoomTextRows rows);
+static inline uint32_t loom_text_end_rows(LoomTextRow *_Nonnull data, size_t length) {
+    return loom_text_end((LoomTextRows){data, length});
+}
+typedef struct {
+    double width;
+    double indent;
+    double line_height;
+    uint32_t limit;
+    uint8_t cut;
+    bool indents_from_right;
+    bool editing;
+    bool in_field;
+} LoomLayAsk;
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+    double space;
+    double title;
+    bool header;
+} LoomLayQuote;
+typedef struct {
+    uint32_t quote;
+    double x;
+    double y;
+    double width;
+    double height;
+} LoomLaidQuote;
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+    uint32_t head;
+    uint32_t tail;
+    bool cut;
+    bool right_to_left;
+    bool flows_right_to_left;
+    double x;
+    double baseline;
+    double advance;
+    double trailing;
+    double ascent;
+    double descent;
+} LoomLaidLine;
+typedef struct {
+    uint32_t lines;
+    double width;
+    double height;
+    double line_height;
+    double advance;
+    double ascent;
+    double descent;
+    double lower;
+    double upper;
+    uint32_t ellipsis;
+    uint32_t boxes;
+    bool truncated;
+} LoomLaidText;
+typedef struct { const LoomLayQuote *_Nonnull data; size_t length; } LoomLayQuotes;
+typedef struct { LoomLaidLine *_Nonnull data; size_t length; } LoomLaidLines;
+typedef struct { LoomLaidQuote *_Nonnull data; size_t length; } LoomLaidQuotes;
+LoomLaidText loom_text_lay(LoomLayAsk ask, LoomLayQuotes quotes, LoomLaidLines lines, LoomLaidQuotes boxes);
+static inline LoomLaidText loom_text_lay_lines(LoomLayAsk ask, const LoomLayQuote *_Nonnull quotes, size_t quoteCount,
+                                               LoomLaidLine *_Nonnull data, size_t length, LoomLaidQuote *_Nonnull boxes) {
+    return loom_text_lay(ask, (LoomLayQuotes){quotes, quoteCount}, (LoomLaidLines){data, length}, (LoomLaidQuotes){boxes, quoteCount});
+}
 void loom_text_private_forget(uint64_t page);
 bool loom_text_private_end_frame(uint64_t page, double time, bool root, bool leaving);
 uint32_t loom_text_private_block(uint64_t page, size_t index);
@@ -105,12 +168,10 @@ bool loom_text_private_roll_matches(uint64_t page, uint32_t block, const char *_
 void loom_text_free(uint32_t id);
 bool loom_text_is_outdated(uint32_t id);
 float loom_text_ascent(uint32_t id);
-float loom_text_line_width(uint32_t id, uint32_t line);
 float loom_text_x(uint32_t id, uint32_t line, uint32_t byte);
 LoomTextExtent loom_text_extent(uint32_t id, uint32_t line, uint32_t start, uint32_t end);
 LoomTextGlyph loom_text_glyph(uint32_t id, uint32_t line, uint32_t byte);
 uint32_t loom_text_byte(uint32_t id, uint32_t line, float x);
-bool loom_text_right_to_left(uint32_t id, uint32_t line);
 uint32_t loom_text_extents(uint32_t id, uint32_t line, uint32_t from, uint32_t to);
 float loom_text_extent_edge(uint32_t id, uint32_t line, uint32_t from, uint32_t to, uint32_t index, bool end);
 void loom_text_paint(uint32_t id, uint32_t line, float x, float baseline, float scale, float opacity, bool tinted, uint32_t color);

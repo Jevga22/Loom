@@ -683,10 +683,11 @@ struct RareLayout: StylePart {
     package var isDirectText: Bool {
         guard isPlainLeaf else { return false }
         guard let t = rare?.v.text else { return true }
-        return t.v.counter.isEmpty && t.v.roll == .null && t.v.alongPath == .null && t.v.glyphRange == .null
+        return t.v.counter.isEmpty && t.v.roll == .null && t.v.alongPath == .null
     }
     package var hasCounter: Bool { !(rare?.v.text?.v.counter.isEmpty ?? true) }
     package var followsPath: Bool { rare?.v.text.map { $0.v.alongPath != .null } ?? false }
+    package var textPath: LoomTextPathSpec? { rare?.v.text.flatMap { LoomTextPathSpec($0.v.alongPath) } }
     package var leafText: (spans: Value, strike: Bool, underline: Bool, legacyStrike: Bool, smooth: Bool, firstLineIndent: CGFloat, secretText: String, secretFormat: String, markdownLinkInk: ColorRef?, markdown: String, markdownInk: ColorRef?, markdownLink: String, truncation: UInt8, kerning: CGFloat)? {
         rare?.v.text.map { ($0.v.spans, $0.v.strikethrough, $0.v.underline, $0.v.legacyStrike, $0.v.smoothFonts, $0.v.firstLineIndent, $0.v.secretText, $0.v.secretFormat, $0.v.markdownLinkInk, $0.v.markdown, $0.v.markdownInk, $0.v.markdownLink, $0.v.truncation, $0.v.kerning) }
     }
@@ -700,6 +701,7 @@ struct RareLayout: StylePart {
     public var markdownInk: ColorRef? { get { self[dynamicMember: \RareText.markdownInk] } set { self[dynamicMember: \RareText.markdownInk] = newValue } }
     public var markdownLink: String { get { self[dynamicMember: \RareText.markdownLink] } set { self[dynamicMember: \RareText.markdownLink] = newValue } }
     public var truncation: UInt8 { get { self[dynamicMember: \RareText.truncation] } set { self[dynamicMember: \RareText.truncation] = newValue } }
+    package var glyphRange: Value { get { self[dynamicMember: \RareText.glyphRange] } set { self[dynamicMember: \RareText.glyphRange] = newValue } }
     public var kerning: CGFloat { get { self[dynamicMember: \RareText.kerning] } set { self[dynamicMember: \RareText.kerning] = newValue } }
     public var linear: Value { get { self[dynamicMember: \RareControl.linear] } set { self[dynamicMember: \RareControl.linear] = newValue } }
     public var playback: Value { get { self[dynamicMember: \RareControl.playback] } set { self[dynamicMember: \RareControl.playback] = newValue } }

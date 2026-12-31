@@ -215,6 +215,6 @@ pub use nav_grid::*;
 mod raster;
 pub use raster::generated_mesh;
 mod document;
-pub use document::shaders::fills::{AtlasCell, DocumentFills, FillImage, GlyphAtlas, instance_row};
+pub use document::shaders::fills::{AtlasCell, DocumentFills, FillImage, FillProgram, GlyphAtlas, instance_row};
 pub use document::shaders::pictures::{FillPicture, FillPictures};
 pub use document::{AsciiStyle, DocumentError, DocumentScene, GameAnswer, BodySetup, InstalledBody, InstalledJoint};

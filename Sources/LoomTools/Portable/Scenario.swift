@@ -47,8 +47,6 @@ public struct LoomScenario: Equatable {
     mutating func apply(_ values: [String: Value]) throws {
         self = try Self(LoomScenarioFile.request(["base": fields, "apply": values.mapValues(\.json)]))
     }
-
-    static let testSetupCommands: Set<String> = ["scenario", "fixture"]
 }
 
 public struct LoomScenarioFile {

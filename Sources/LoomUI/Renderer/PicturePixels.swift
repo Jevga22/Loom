@@ -50,7 +50,8 @@ final class PicturePixels: LoomEditorPictureBackend, LoomInkBackend, LoomContext
             loom_text_begin()
             loom_text_span(span.text, face.family, Float(face.size), Float(face.weight), span.flags | face.flags, (piece.ink ?? ink).packed, 0, Float(span.kern))
             loom_text_line(0, UInt32(span.text.utf8.count), false, 0, 0)
-            let block = loom_text_end()
+            var row = LoomTextRow()
+            let block = loom_text_end_rows(&row, 1)
             guard block != 0 else { return nil }
             defer { loom_text_free(block) }
             return PictureSheet().draw(CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale), scale: Double(scale)) { _ in

@@ -519,14 +519,14 @@ fn script(word: &[u16]) -> Option<Script> {
     let (mut letters, mut capitals) = (0, 0);
     let cases = Letters::usual();
     for &letter in word.iter().filter(|&&letter| is_letter(letter)) {
-        letters += 1;
-        capitals += usize::from(cases.is_upper(letter));
         match Script::of(letter) {
-            None if (0x300..=0x36F).contains(&letter) => {}
+            None if (0x300..=0x36F).contains(&letter) => continue,
             None => return None,
             script if result.is_some() && result != script => return None,
             script => result = script,
         }
+        letters += 1;
+        capitals += usize::from(cases.is_upper(letter));
     }
     result.filter(|_| letters > 1 && (capitals < letters || letters > 5))
 }

@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 public enum LoomTextBaseline {
@@ -40,8 +39,10 @@ public enum LoomTextBaseline {
         lock.unlock()
         if let known { return known }
         guard let system = font.baselineReferenceFont else { return 0 }
-        let value = CGFloat(loom_label_lift(Double(lineHeight), Double(spacing), Double(capHeight(font)),
-                                            Double(Self.lineHeight(system)), Double(capHeight(system))))
+        let referenceHeight = Self.lineHeight(system)
+        let referenceSpacing = spacing == Self.spacing(lineHeight: lineHeight) ? Self.spacing(lineHeight: referenceHeight) : spacing
+        let referenceCentre = referenceHeight - referenceSpacing * 2 - capHeight(system) / 2 - (referenceHeight + referenceSpacing) / 2
+        let value = ((lineHeight + spacing) / 2 + referenceCentre + capHeight(font) / 2).rounded() - (lineHeight - spacing * 2)
         lock.lock()
         if lifts.count > 256 { lifts.removeAll(keepingCapacity: true) }
         lifts[key] = value

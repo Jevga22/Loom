@@ -669,7 +669,6 @@ const VACANT: u32 = u32::MAX;
 #[derive(Default)]
 pub struct StyleTable {
     styles: Vec<LayoutStyle>,
-    words: Vec<[u64; WORDS]>,
     uses: Vec<u32>,
     hashes: Vec<u64>,
     buckets: Vec<u32>,
@@ -722,11 +721,16 @@ impl StyleTable {
 
     pub fn intern_derived(&mut self, style: LayoutStyle) -> u32 {
         let words = style.words();
-        let mut hasher = WordHasher::default();
-        for word in words {
-            hasher.write_u64(word);
+        const { assert!(WORDS.is_multiple_of(3)) }
+        let [mut a, mut b, mut c] = [WordHasher::default(); 3];
+        for &[x, y, z] in words.as_chunks::<3>().0 {
+            a.write_u64(x);
+            b.write_u64(y);
+            c.write_u64(z);
         }
-        let hash = hasher.finish();
+        a.write_u64(b.finish());
+        a.write_u64(c.finish());
+        let hash = a.finish();
         if (self.len() + 1) * 4 > self.buckets.len() * 3 {
             self.grow();
         }
@@ -734,7 +738,7 @@ impl StyleTable {
         let mut at = hash as usize & mask;
         while self.buckets[at] != VACANT {
             let id = self.buckets[at];
-            if self.hashes[id as usize] == hash && self.words[id as usize] == words {
+            if self.hashes[id as usize] == hash && self.styles[id as usize].words() == words {
                 return self.retain(id);
             }
             at = (at + 1) & mask;
@@ -743,14 +747,12 @@ impl StyleTable {
         let id = match self.free.pop() {
             Some(id) => {
                 self.styles[id as usize] = style;
-                self.words[id as usize] = words;
                 self.uses[id as usize] = 1;
                 self.hashes[id as usize] = hash;
                 id
             }
             None => {
                 self.styles.push(style);
-                self.words.push(words);
                 self.uses.push(1);
                 self.hashes.push(hash);
                 self.styles.len() as u32 - 1
@@ -801,5 +803,33 @@ impl StyleTable {
             }
             self.buckets[at] = id as u32;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_keys_preserve_nan_and_zero_rules_after_growth_and_reuse() {
+        let mut table = StyleTable::default();
+        let initial = table.intern_default();
+        let nan = LayoutStyle { width: f64::from_bits(0x7ff8_0000_0000_0001), ..LayoutStyle::default() };
+        assert_eq!(table.intern(nan), initial);
+        let ids: Vec<_> = (0..128).map(|i| table.intern(LayoutStyle { width: i as f64, ..nan })).collect();
+        let negative = LayoutStyle { width: -0.0, ..nan };
+        let minus = table.intern(negative);
+        assert_ne!(ids[0], minus);
+        table.release(initial);
+        assert!(table.is_default(initial));
+        table.release(initial);
+        let replacement = LayoutStyle { height: 17., ..nan };
+        assert_eq!(table.intern(replacement), initial);
+        assert!(!table.is_default(initial));
+        assert_eq!(table.intern(negative), minus);
+        for (i, id) in ids.into_iter().enumerate() {
+            assert_eq!(table.intern(LayoutStyle { width: i as f64, ..nan }), id);
+        }
+        assert_ne!(table.intern_default(), initial);
     }
 }

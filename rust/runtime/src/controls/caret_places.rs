@@ -88,6 +88,7 @@ pub struct CaretPlaces {
     places: Arc<[Place]>,
     stops: Range<usize>,
     lookup: Arc<[(usize, usize)]>,
+    letters: Arc<[Letter]>,
 }
 
 fn merge_runs(
@@ -341,6 +342,7 @@ impl CaretPlaces {
             places: found.into(),
             stops,
             lookup: lookup.into(),
+            letters: if all.iter().any(|l| l.rtl != rtl) { all.into() } else { Arc::default() },
         }
     }
 
@@ -358,6 +360,20 @@ impl CaretPlaces {
     }
     pub fn place(&self, unit: usize) -> Option<Place> {
         self.position(unit).map(|i| self.places[i])
+    }
+    pub fn span(&self, units: Range<usize>) -> Option<Range<f64>> {
+        if self.letters.is_empty() {
+            let (from, to) = (self.place(units.start)?.x, self.place(units.end)?.x);
+            return Some(from.min(to)..from.max(to));
+        }
+        self.parts(units).reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+    }
+    pub fn covers(&self, units: Range<usize>, x: f64) -> bool {
+        self.letters.is_empty() || self.parts(units).any(|part| part.contains(&x))
+    }
+    fn parts(&self, units: Range<usize>) -> impl Iterator<Item = Range<f64>> + '_ {
+        let covered = self.letters.iter().filter(move |l| l.start < units.end && units.start < l.end);
+        covered.map(|l| l.left()..l.right())
     }
     pub fn stop(&self, unit: Option<usize>, x: f64, right: bool) -> Option<Place> {
         let Some(i) = unit

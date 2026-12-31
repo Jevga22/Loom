@@ -7,7 +7,7 @@ import LoomNavigation
 import XCTest
 
 final class NativeControlFactoryTests: XCTestCase {
-    private final class Input: LoomSecretInput, LoomHostProvider, LoomFocusProvider {
+    private final class Input: LoomNativeTextInput, LoomHostProvider, LoomFocusProvider {
         let field: LoomHostView
         var nativeHost: LoomHost { field }
         var focusTarget: LoomFocusTarget? { field }
@@ -17,7 +17,6 @@ final class NativeControlFactoryTests: XCTestCase {
         var texts: [String] = []
         var themes: [Bool] = []
         var shakes: [Bool] = []
-        var secretText = ""
 
         init(_ element: Element, _ field: LoomHostView, _ changed: @escaping (Value) -> Void) { (self.element, self.field, self.changed) = (element.style.id, field, changed) }
 
@@ -28,8 +27,6 @@ final class NativeControlFactoryTests: XCTestCase {
 
         func shake() { shakes.append(false) }
         func shake(silent: Bool) { shakes.append(silent) }
-        func setSecretText(_ text: String) { secretText = text }
-        func submitSecretText() { onSubmit?(secretText) }
     }
 
     private let window = LoomViewWindow(size: CGSize(width: 300, height: 200))
@@ -257,24 +254,6 @@ final class NativeControlFactoryTests: XCTestCase {
         view.shake(id: "name")
         view.shake(id: "name", silent: true)
         XCTAssertEqual(made[0].shakes, [false, true])
-    }
-
-    func testASecretStaysOutOfTheDocument() throws {
-        let view = try show("""
-        state log = []
-        TextField("Password").secretField("password").onChange { log = log + [newValue] }.onTap { log = log + ["sent"] }.id("password")
-        """, context())
-        let input = try XCTUnwrap(made.first), secret = view.secretField("password")
-        var sent: [String] = []
-        secret.onSubmit = { sent.append($0) }
-        input.secretText = "hunter2"
-        input.changed(.string("hunter2"))
-        XCTAssertEqual(secret.text, "hunter2")
-        XCTAssertTrue(secret.focus())
-        XCTAssertTrue(window.focusTarget === input.field)
-        secret.submit()
-        XCTAssertEqual(sent, ["hunter2"])
-        XCTAssertEqual(value(view, "log"), .list([LoomSecretEdit.report("hunter2"), .string("sent")]))
     }
 
     func testTheDocumentTakesPressesOnlyWhereNoControlStands() throws {

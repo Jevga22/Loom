@@ -624,7 +624,12 @@ impl<'a> Builder<'a> {
         if self.chained(&chain, "primitiveUnits") == Some("objectBoundingBox") {
             return None;
         }
-        let Some(&steps) = chain.iter().find(|&&e| !self.tree[e].children.is_empty()) else {
+        let Some(&steps) = chain.iter().find(|&&e| {
+            self.tree[e]
+                .children
+                .iter()
+                .any(|&child| !matches!(self.tree[child].name.as_ref(), "title" | "desc" | "metadata"))
+        }) else {
             return Some(Filter {
                 effect: Effect {
                     draws_source: false,

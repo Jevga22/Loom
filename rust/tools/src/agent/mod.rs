@@ -799,10 +799,11 @@ impl Host {
         }
         let history = self.store().history(id).map_err(|e| e.to_string())?;
         let version = history.version(number).ok_or("No such version")?;
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let folder = std::env::temp_dir().join(format!(
-            "loom-diff-{}-{}-{key}",
+            "loom-diff-{}-{}",
             std::process::id(),
-            id
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let file = folder.join(format!("{id}.loom"));

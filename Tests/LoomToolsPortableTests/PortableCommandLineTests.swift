@@ -131,8 +131,11 @@ final class PortableCommandLineTests: XCTestCase {
             XCTAssertTrue(old.isEmpty || text != whole, old)
             let data = Data(text.utf8)
             try data.write(to: file)
-            let read = Result { try LoomPortableJSON.decode(LoomLibraryManifest.self, file: file, LoomLibraryManifest.init) }
-            let expected = Result { try LoomPortableJSON.decode(LoomLibraryManifest.self, file: file) }
+            let read = Result { try JSONDecoder().decode(LoomLibraryManifest.self, from: LoomToolRequest.run("library", ["path": file.path])) }
+            let expected = Result {
+                guard LoomJSON.decodeUTF8(data, maxBytes: 2 << 20, maxNodes: 65_536, uniqueKeys: true) != nil else { throw LoomToolError("Invalid JSON") }
+                return try JSONDecoder().decode(LoomLibraryManifest.self, from: data)
+            }
             switch (read, expected) {
             case let (.success(read), .success(expected)):
                 let encoder = JSONEncoder()

@@ -1,5 +1,5 @@
-use super::{blend::{area, paint_effect}, stage::rect};
-use gpui::{Bounds, EffectBinding, EffectImage, EffectShader, Pixels, Window, px};
+use super::{blend::{area, drawing}, stage::rect};
+use gpui::{BackdropEffect, Bounds, EffectBinding, EffectImage, EffectShader, Pixels, ScaledPixels, Window, px};
 use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
@@ -131,9 +131,13 @@ impl Turned {
             params.extend(radii.map(|radius| radius * scale));
         }
         params.resize(12 + 8 * MAX_CLIPS, 0.);
-        let bindings = vec![EffectBinding::Uniform(params.into()), EffectBinding::Image(Rc::clone(&self.picture)), EffectBinding::LinearSampler];
-        paint_effect(SHADER, "turn_vert", "turn_frag", area, bindings, window);
+        window.paint_backdrop_effect(Rc::new(effect(area, params, Rc::clone(&self.picture))));
     }
+}
+
+pub(super) fn effect(area: Bounds<ScaledPixels>, params: Vec<f32>, picture: Rc<EffectImage>) -> BackdropEffect {
+    let bindings = vec![EffectBinding::Uniform(params.into()), EffectBinding::Image(picture), EffectBinding::LinearSampler];
+    drawing(SHADER, "turn_vert", "turn_frag", area, bindings)
 }
 
 #[cfg(all(test, feature = "capture"))]

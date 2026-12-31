@@ -2262,6 +2262,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
         panel.resourceLayer = display.resourceLayer;
         panel.shaderSource = display.shaderSource;
         panel.blurLayer = display.blurLayer;
+        panel.shaderLayer = display.shaderLayer;
         panel.bindDeferredPaint = display.bindDeferredPaint;
         display->_panel = panel;
         return true;
@@ -2377,6 +2378,8 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
             } else if (s->kind == shaderGroup && (s->flags & 2) && display.blurLayer) {
                 prepared = display.blurLayer(CGSizeMake(s->args[0], s->args[1]), CGSizeMake(s->args[2], s->args[3]),
                     CGRectMake(s->color[0], s->color[1], s->color[2], s->color[3]), (uint32_t)s->args[4], s->args[5], shader);
+            } else if (isShader && display.shaderLayer) {
+                prepared = display.shaderLayer(identifier, instance, frame, shader);
             } else {
                 prepared = !mask && display.resourceContent ? display.resourceContent(resource,identity,instance,frame,resource == LoomMacResourceText ? ((s->flags >> 8) & 1) | ((s->flags >> 10) & 30) : 0, shader) : nil;
             }
@@ -2420,7 +2423,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
             }
             if (content && s->kind == shaderGroup) {
                 CALayer *source = display.shaderSource ? display.shaderSource(content) : nil;
-                if (!source || source == content) {
+                if (!source || (!display.shaderLayer && source == content)) {
                     display->_fallbackReason = [NSString stringWithFormat:@"Missing shader input for instance %u",instance];
                     return false;
                 }
@@ -3638,6 +3641,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
         return;
     }
     uint32_t result = loom_ca_present(_handle,_presentingPage,_backing,(uintptr_t)(__bridge void *)self,apply,link.targetTimestamp);
+    if ((result & 3) == 1 && _afterPresent) _afterPresent();
     if (!(result & 4)) {
         if (result & 8) view.needsLayout = YES;
         if (result == 2) _fallbackReason = @"Cannot advance the Mac page";

@@ -158,6 +158,9 @@ impl Repeated {
             Expr::Index(a, b) => Part::Index(item(a), item(b)),
             Expr::Call(n, args, l) => {
                 let mut parts = vec![self.name(n, *l, scope, lambda, budget)];
+                if let Some(owner) = crate::ops::method_owner(n) {
+                    parts.push(self.name(owner, *l, scope, lambda, budget));
+                }
                 parts.extend(args.iter().map(|e| self.number(e, scope, lambda, budget)));
                 Part::Call(n.clone(), scope.module(), parts)
             }

@@ -1,9 +1,12 @@
 import Foundation
+import CLoomMacDisplay
 import LoomCore
 import LoomCoreAnimationCA
 
 final class LoomRowPins: LoomViewPlugin {
-    private weak var view: LoomView?
+    private weak var view: (any LoomPageView)?
+    weak var source: LoomView?
+    var layers: [UInt64: CALayer] = [:]
     let changes = LoomPinLayers()
     let follower = LoomGlideFollower(key: "loom.rowPin.glide")
     private var heldOrigin: CGFloat?
@@ -16,7 +19,7 @@ final class LoomRowPins: LoomViewPlugin {
     }
     private(set) var transition: (duration: Double, timing: CAMediaTimingFunction)?
 
-    init(view: LoomView) { self.view = view }
+    init(view: any LoomPageView, source: LoomView? = nil) { self.view = view; self.source = source }
 
     var needs: LoomPluginNeeds { [.transforms, .hitMapping] }
     var blocksScrollFastPath: Bool { false }
@@ -26,7 +29,7 @@ final class LoomRowPins: LoomViewPlugin {
     func detach(_ view: LoomView) { rowSlide = nil; follower.stopAll() }
 
     func shift(for element: Element) -> CGFloat? {
-        guard let view, view.rowPinSource != nil, element.style.rowPin != .null else { return nil }
+        guard let view = view as? LoomView, source != nil, element.style.rowPin != .null else { return nil }
         return changes.layers.keys.first { view.runtime.projectedElement(instance: $0) === element }.flatMap(changes.shift)
     }
 
@@ -43,7 +46,6 @@ final class LoomRowPins: LoomViewPlugin {
     }
 
     func prepare() -> LoomPinLayers? {
-        let source = view?.rowPinSource
         guard source != nil || changes.source != 0 else { return nil }
         let id = source?.runtime.pageSession?.handle?.id ?? 0
         let selected = changes.source == id ? changes.sourceScroll : nil
@@ -64,7 +66,7 @@ final class LoomRowPins: LoomViewPlugin {
         guard !changes.holding else { return }
         transition = nil
         rowSlide = nil
-        heldOrigin = view?.rowPinSource?.rustPage?.pinScroll(changes.sourceScroll)?.element?.rowMotionOrigin
+        heldOrigin = source?.rustPage?.pinScroll(changes.sourceScroll)?.element?.rowMotionOrigin
         place()
         changes.holding = true
     }
@@ -102,10 +104,17 @@ final class LoomRowPins: LoomViewPlugin {
 
     func place() {
         guard !placing else { pending = true; return }
-        guard let page = view?.rustPage else { return }
+        if let direct = view as? LoomMacPageView {
+            placing = true
+            direct.refreshPins(self)
+            placing = false
+            if pending { pending = false; direct.needsLayout = true }
+            return
+        }
+        guard let page = (view as? LoomView)?.rustPage else { return }
         placing = true
         page.whenIdle { [weak self] in
-            guard let self, let view = self.view else { return }
+            guard let self, let view = self.view as? LoomView else { return }
             defer { self.placing = false }
             for _ in 0..<2 {
                 self.pending = false
@@ -121,27 +130,58 @@ final class LoomRowPins: LoomViewPlugin {
         rowSlide = nil
         place()
     }
+
+    func show(on display: LoomMacDisplay, rebind: Bool = true) {
+        if rebind {
+            let old = layers
+            layers = changes.layers.compactMapValues { display.pinnedLayer(node: $0.node, ordinal: $0.ordinal) }
+            for (id, layer) in old where layers[id] !== layer {
+                follower.stop(layer)
+                if !layers.values.contains(layer) { display.placePin(layer, at: 0, fixed: true) }
+            }
+        }
+        if glide == nil, !follower.isEmpty { follower.stopAll() }
+        for (id, layer) in layers where rebind || changes.movements[id] != nil {
+            guard let pin = changes.layers[id] else { continue }
+            display.placePin(layer, at: pin.local, fixed: pin.fixed)
+        }
+        display.scrollPins(changes.offset)
+        for (id, move) in changes.movements {
+            guard let shift = changes.shift(id) else { continue }
+            if let layer = layers[id] { apply(move, to: layer, shift: shift) }
+            (view as? LoomView)?.rustPage?.movePin(id, move, shift: shift, plugin: self)
+        }
+        (view as? LoomMacPageView)?.placePinnedSlots(self)
+        if transition != nil { finish() }
+        changes.presented()
+    }
 }
 
-struct LoomRowPinFollower { weak var view: LoomView? }
+struct LoomRowPinFollower { weak var view: (any LoomPageView)? }
 
-extension LoomView {
-    private var rowPins: LoomRowPins? { plugin(LoomRowPins.self) }
+extension LoomPageView {
+    var rowPins: LoomRowPins? {
+        if let view = self as? LoomView { return view.plugin(LoomRowPins.self) }
+        return (self as? LoomMacPageView)?.pins
+    }
+    var rowPinSource: LoomView? { rowPins?.source }
 
     public func pinRows(to source: LoomView?) {
-        guard rowPinSource !== source else { return }
-        if let old = rowPinSource {
-            if let observer = rowPinObserver { old.removeScrollObserver(observer) }
-            old.rowPinFollowers.removeAll { $0.view == nil || $0.view === self }
-        }
-        rowPinSource = source
-        rowPinObserver = source?.addScrollObserver { [weak self] _ in self?.rowPins?.scrolled() }
+        guard let rowPins, rowPins.source !== source else { return }
+        rowPins.source?.rowPinFollowers.removeAll { $0.view == nil || $0.view === self }
+        rowPins.source = source
         source?.rowPinFollowers.append(LoomRowPinFollower(view: self))
-        rowPins?.sourceChanged()
+        rowPins.sourceChanged()
     }
 
     public func holdRowPins() { rowPins?.hold() }
+    public func releaseRowPins(_ policy: LoomRowMotionPolicy?) { releaseRowPins(duration: policy?.duration ?? 0, timing: policy?.timing ?? CAMediaTimingFunction(name: .easeOut)) }
+    public func releaseRowPins(duration: Double = 0, timing: CAMediaTimingFunction = CAMediaTimingFunction(name: .easeOut)) {
+        rowPins?.release(duration: duration, timing: timing)
+    }
+}
 
+extension LoomView {
     func notePinnedRowsRendered() { rowPinFollowers.forEach { $0.view?.rowPins?.place() } }
     func notePinnedRowsGlide() { notePinnedRowsRendered() }
 }

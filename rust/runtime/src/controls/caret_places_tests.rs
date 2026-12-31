@@ -52,6 +52,22 @@ fn units(places: &[Place]) -> Vec<usize> {
 }
 
 #[test]
+fn a_letter_beside_another_direction_has_its_own_frame() {
+    use crate::controls::typing::{Row, Rows};
+    let row = Row { units: 0..10, height: 20., places: layout(&[0, 0, 0, 1, 1, 1, 1, 1, 2, 2], 0), ..Default::default() };
+    let rows = Rows { rows: vec![row], area: crate::model::Frame { x: 0., y: 0., width: 200., height: 20. } };
+    let across = |units| {
+        let frame = rows.frame(units, false);
+        (frame.x, frame.width)
+    };
+    let letters: Vec<_> = (0..10).map(|at| across(at..at + 1)).collect();
+    assert_eq!(letters, [0., 10., 20., 90., 80., 70., 60., 50., 30., 40.].map(|x| (x, 10.)));
+    assert_eq!([across(3..7), across(2..4), across(3..3)], [(60., 40.), (20., 80.), (30., 1.)]);
+    let covers = |x| rows.rows[0].places.covers(2..4, x);
+    assert_eq!([25., 55., 95., 105.].map(covers), [true, false, true, false]);
+}
+
+#[test]
 fn visual_positions_match_the_text_view() {
     let cases: &[(&[(usize, usize)], usize, &[usize])] = &[
         (

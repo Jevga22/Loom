@@ -1,4 +1,4 @@
-use super::{Error, Face, Span, text, valid_face};
+use super::{Error, Face, Span, TableRange, text, valid_face};
 use loom_render::text::{editor, line_fit::Reading};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
@@ -112,6 +112,7 @@ struct Generation {
     entries: HashMap<u64, Bucket, BuildHasherDefault<FastHash>>,
     bytes: usize,
     count: usize,
+    latest: HashMap<u64, u64, BuildHasherDefault<FastHash>>,
 }
 
 impl Generation {
@@ -150,6 +151,9 @@ impl Generation {
         clusters: Rc<[Cluster]>,
         cost: usize,
     ) {
+        if source.len() >= GROWABLE {
+            self.latest.insert(head_hash(&family, style, &source), hash);
+        }
         let next = Entry {
             family,
             style,
@@ -194,6 +198,116 @@ impl Generation {
     }
 }
 
+const GROWABLE: usize = 96;
+const SEAM_REACH: usize = 512;
+
+fn head_hash(family: &[u8], style: Style, source: &str) -> u64 {
+    let face = family.split(|&byte| byte == 0).next().unwrap_or_default();
+    let mut hasher = FastHash::default();
+    style.hash(&mut hasher);
+    hasher.write(face);
+    hasher.write(&source.as_bytes()[..GROWABLE.min(source.len())]);
+    hasher.finish()
+}
+
+fn shared_prefix(old: &str, new: &str) -> usize {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let same = |(a, b): &(&[u8], &[u8])| a == b;
+    let whole = a.chunks_exact(64).zip(b.chunks_exact(64)).take_while(|(a, b)| same(&(a, b))).count() * 64;
+    let mut shared = whole + a[whole..].iter().zip(&b[whole..]).take_while(|(a, b)| a == b).count();
+    while !new.is_char_boundary(shared) {
+        shared -= 1;
+    }
+    shared
+}
+
+fn seams(source: &str, shared: usize) -> Option<(usize, usize)> {
+    let mut from = shared.saturating_sub(SEAM_REACH);
+    while !source.is_char_boundary(from) {
+        from += 1;
+    }
+    let units: Vec<u16> = source[from..shared].encode_utf16().collect();
+    let last = loom_render::text::word_seam(&units, units.len())?;
+    let kept = loom_render::text::word_seam(&units, last)?;
+    let context = loom_render::text::word_seam(&units, kept)?;
+    let mut at = 0;
+    let mut bytes = [None; 2];
+    for (byte, letter) in source[from..shared].char_indices() {
+        if at == context {
+            bytes[0] = Some(from + byte);
+        }
+        if at == kept {
+            bytes[1] = Some(from + byte);
+        }
+        at += letter.len_utf16();
+    }
+    bytes[0].zip(bytes[1])
+}
+
+fn reads_alike(source: &str, from: usize) -> bool {
+    use unicode_bidi::BidiClass::{AL, FSI, L, LRE, LRI, LRO, PDF, PDI, R, RLE, RLI, RLO};
+    let classes = || source.chars().map(unicode_bidi::bidi_class);
+    if classes().any(|class| matches!(class, LRE | RLE | LRO | RLO | PDF | LRI | RLI | FSI | PDI)) {
+        return false;
+    }
+    if !classes().any(|class| matches!(class, R | AL)) {
+        return true;
+    }
+    let strong = |letter| match unicode_bidi::bidi_class(letter) {
+        L => Some(false),
+        R | AL => Some(true),
+        _ => None,
+    };
+    let paragraph = source[..from].rfind('\n').map_or(0, |at| at + 1);
+    let base = source[paragraph..].chars().find_map(strong);
+    source[from..].chars().next().and_then(strong).is_some_and(|first| Some(first) == base)
+}
+
+fn grown(old: Option<&Entry>, source: &str, alike: impl Fn(&[u8], usize) -> bool, tail: impl FnOnce(usize) -> Rc<[Cluster]>) -> Option<Rc<[Cluster]>> {
+    let old = old.filter(|_| !source.contains('\t'))?;
+    let (from, seam) = seams(source, shared_prefix(&old.source, source))?;
+    if from < GROWABLE / 2 || !alike(&old.family, seam) || !reads_alike(source, from) {
+        return None;
+    }
+    let start = source[..from].encode_utf16().count() as u32;
+    let kept = start + source[from..seam].encode_utf16().count() as u32;
+    let made = tail(from);
+    let head = old.clusters.partition_point(|cluster| cluster.start < kept);
+    let next = made.partition_point(|cluster| cluster.start < kept - start);
+    if old.clusters.get(head)?.start != kept || made.get(next)?.start != kept - start {
+        return None;
+    }
+    let mut clusters = Vec::with_capacity(head + made.len() - next);
+    clusters.extend_from_slice(&old.clusters[..head]);
+    append(&mut clusters, &made[next..], start);
+    Some(clusters.into())
+}
+
+fn faces(blob: &[u8]) -> impl Iterator<Item = (&[u8], usize, &[u8])> {
+    let mut rest = blob;
+    std::iter::from_fn(move || {
+        let name = rest.iter().position(|&byte| byte == 0)?;
+        let record = rest.get(name + 1..name + 13)?;
+        let found = (&rest[..name], u32::from_le_bytes(record[..4].try_into().ok()?) as usize, &record[4..]);
+        rest = &rest[name + 13..];
+        Some(found)
+    })
+}
+
+fn alike_before(old: &[u8], new: &[u8], seam: usize) -> bool {
+    let mut old = faces(old);
+    for (name, end, look) in faces(new) {
+        let Some((known, known_end, known_look)) = old.next() else { return false };
+        if name != known || look != known_look || end.min(seam) != known_end.min(seam) {
+            return false;
+        }
+        if end >= seam {
+            return true;
+        }
+    }
+    false
+}
+
 pub struct Paragraphs {
     known: Generation,
     kept: Generation,
@@ -213,20 +327,28 @@ impl Default for Paragraphs {
 }
 
 impl Paragraphs {
-    fn lookup_bytes(
-        &mut self,
-        source: &str,
-        family: &[u8],
-        style: Style,
-        remember: bool,
-        make: impl FnOnce() -> Rc<[Cluster]>,
-    ) -> Rc<[Cluster]> {
+    #[cfg(test)]
+    pub fn holds(&self, part: &str) -> bool {
+        [&self.known, &self.kept]
+            .into_iter()
+            .flat_map(|generation| generation.entries.values())
+            .flat_map(|bucket| match bucket {
+                Bucket::One(entry) => std::slice::from_ref(entry),
+                Bucket::Many(entries) => entries,
+            })
+            .any(|entry| entry.source.contains(part))
+    }
+
+    fn lookup_bytes(&mut self, source: &str, family: &[u8], style: Style, remember: bool, make: impl FnOnce(Option<&Entry>) -> Rc<[Cluster]>) -> Rc<[Cluster]> {
         let hash = entry_hash(family, style, source);
         if let Some((_, _, hit)) = self.known.get_bytes(hash, family, style, source) {
             return hit.clone();
         }
         let kept = self.kept.get_bytes(hash, family, style, source);
-        let made = kept.map_or_else(make, |(_, _, hit)| hit.clone());
+        let made = match kept {
+            Some((_, _, hit)) => hit.clone(),
+            None => make(self.shorter(source, family, style)),
+        };
         let cost = source.len() + made.len() * SWIFT_CLUSTER_STRIDE;
         if !remember || cost > self.limit || family.len() > MAX_FAMILY_KEY {
             return made;
@@ -243,15 +365,26 @@ impl Paragraphs {
         made
     }
 
-    fn lookup(
-        &mut self,
-        source: &str,
-        face: Face<'_>,
-        kern: f32,
-        remember: bool,
-        make: impl FnOnce() -> Rc<[Cluster]>,
-    ) -> Rc<[Cluster]> {
-        self.lookup_bytes(source, face.family.as_bytes(), Style::new(face, kern), remember, make)
+    fn shorter(&self, source: &str, family: &[u8], style: Style) -> Option<&Entry> {
+        if source.len() < GROWABLE {
+            return None;
+        }
+        let head = head_hash(family, style, source);
+        [&self.known, &self.kept].into_iter().find_map(|generation| {
+            let entries = match generation.entries.get(generation.latest.get(&head)?)? {
+                Bucket::One(entry) => std::slice::from_ref(entry),
+                Bucket::Many(entries) => entries,
+            };
+            entries.iter().find(|entry| entry.style == style)
+        })
+    }
+
+    fn lookup(&mut self, source: &str, face: Face<'_>, kern: f32, remember: bool, mut make: impl FnMut(&str) -> Rc<[Cluster]>) -> Rc<[Cluster]> {
+        let style = Style::new(face, kern);
+        let family = face.family.as_bytes();
+        self.lookup_bytes(source, family, style, remember, |held| {
+            grown(held, source, |old, _| old == family, |from| make(&source[from..])).unwrap_or_else(|| make(source))
+        })
     }
 
     pub fn joined(&mut self, source: &str, spans: &[Span<'_>]) -> Result<Rc<[Cluster]>, Error> {
@@ -273,8 +406,20 @@ impl Paragraphs {
             family.extend_from_slice(&face.flags.to_le_bytes());
         }
         let style = Style::new(first.face, first.kern);
-        let result = self.lookup_bytes(source, &family, style, true, || {
-            text::batch::shape_joined(source, spans)
+        let result = self.lookup_bytes(source, &family, style, true, |held| {
+            let tail = |from: usize| {
+                let mut start = 0;
+                let rest: Vec<_> = spans
+                    .iter()
+                    .filter_map(|span| {
+                        let (begin, end) = (start, start + span.bytes.count as usize);
+                        start = end;
+                        (end > from).then(|| Span { bytes: TableRange { start: 0, count: (end - begin.max(from)) as u32 }, ..*span })
+                    })
+                    .collect();
+                text::batch::shape_joined(&source[from..], &rest)
+            };
+            grown(held, source, |old, seam| alike_before(old, &family, seam), tail).unwrap_or_else(|| text::batch::shape_joined(source, spans))
         });
         self.scratch = family;
         Ok(result)
@@ -299,9 +444,7 @@ impl Paragraphs {
             if borrowed { text::loom_ink_end(); }
             return Ok(clusters);
         }
-        Ok(Self::split(source, |line| {
-            self.lookup(line, face, kern, true, || text::batch::shape(line, face, kern))
-        }))
+        Ok(Self::split(source, |line| self.lookup(line, face, kern, true, |part| text::batch::shape(part, face, kern))))
     }
 
     fn split(source: &str, mut paragraph: impl FnMut(&str) -> Rc<[Cluster]>) -> Rc<[Cluster]> {
@@ -350,32 +493,6 @@ fn append(result: &mut Vec<Cluster>, line: &[Cluster], offset: u32) {
 }
 
 use safer_ffi::{layout::Opaque, prelude::*};
-
-#[derive_ReprC]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LoomParagraphLine {
-    start: usize,
-    end: usize,
-    cut_start: usize,
-    cut_end: usize,
-    has_cut: bool,
-}
-
-#[ffi_export]
-pub fn loom_paragraphs_project(source: char_p::Ref<'_>, mut lines: c_slice::Mut<'_, LoomParagraphLine>) {
-    let source = source.to_str();
-    let mut cursor = loom_render::text::Utf16Cursor::new(source);
-    for line in lines.iter_mut() {
-        line.start = cursor.byte(line.start);
-        if line.has_cut {
-            line.cut_start = cursor.byte(line.cut_start);
-            line.cut_end = cursor.byte(line.cut_end).max(line.cut_start);
-        }
-        let end = cursor.byte(line.end).max(line.start);
-        line.end = loom_render::text::line_end(source, line.start, end);
-    }
-}
 
 #[derive(Default)]
 pub struct HostParagraphs {
@@ -479,7 +596,7 @@ pub fn loom_paragraphs_shape(
     };
     let mut borrowed = None;
     let clusters = Paragraphs::split(source, |line| {
-        let mut shape = || {
+        let mut shape = |part: &str| {
             borrowed.get_or_insert_with(|| {
                 let started = text::loom_ink_begin();
                 if !tags.to_str().is_empty() {
@@ -487,13 +604,9 @@ pub fn loom_paragraphs_shape(
                 }
                 started
             });
-            text::batch::owned_clusters(line, face, kern, !remember)
+            text::batch::owned_clusters(part, face, kern, !remember)
         };
-        if remember {
-            cache.paragraphs.lookup(line, face, kern, true, shape)
-        } else {
-            shape()
-        }
+        if remember { cache.paragraphs.lookup(line, face, kern, true, shape) } else { shape(line) }
     });
     if borrowed == Some(true) {
         text::loom_ink_end();

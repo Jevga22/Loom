@@ -16,56 +16,10 @@ final class RowMoves {
 
     private typealias Move = (link: ElementLink, slide: (offset: CGPoint, run: Run)?, fade: Run?, clip: Run?)
 
-    private struct Ghost {
-        let picture: FlightPicture
-        let frame: CGRect
-        let start: Double
-        let duration: Double
-        var host: ElementLink?
-        var curve: LoomCurve?
+    private var moves: [ObjectIdentifier: Move] = [:]
+    private static let fade = LoomTimingCurve(.named("easeOut"))
 
-        func opacity(at time: Double) -> Double {
-            let passed = max(0, time - start)
-            if let curve { return 1 - min(1, max(0, curve.progress(at: passed))) }
-            guard duration > 0 else { return 0 }
-            return 1 - min(1, max(0, RowMoves.fade.value(at: passed / duration)))
-        }
-    }
-
-    private var moves: [ObjectIdentifier: Move] = [:] { didSet { settle() } }
-    private var ghosts: [AnyHashable: Ghost] = [:] { didSet { settle() } }
-    private var lifts: [ObjectIdentifier: (link: ElementLink, until: Double)] = [:] { didSet { settle() } }
-    private var queued: [(Double) -> Void] = [] { didSet { settle() } }
-    private var cancelled: Set<ObjectIdentifier> = []
-    private(set) var isEmpty = true
-    var pictures: [ObjectIdentifier: FlightPicture] = [:]
-    fileprivate static let fade = LoomTimingCurve(.named("easeOut"))
-
-    private func settle() { isEmpty = moves.isEmpty && ghosts.isEmpty && lifts.isEmpty && queued.isEmpty }
-
-    var hasLifts: Bool { !lifts.isEmpty }
-
-    public func fade(_ fades: [LoomListFade], along curve: LoomCurve) {
-        let taken = pictures
-        pictures = [:]
-        queued.append { [unowned self] time in
-            for fade in fades {
-                for part in fade.leaving {
-                    guard let picture = taken[ObjectIdentifier(part.element)] else { continue }
-                    ghosts[ObjectIdentifier(part.element)] = Ghost(picture: picture, frame: part.frame, start: time, duration: curve.delay + curve.duration, host: fade.host.link, curve: curve)
-                }
-                for part in fade.coming where !cancelled.contains(ObjectIdentifier(part)) {
-                    add(part, offset: .zero, fades: true, height: nil, duration: curve.duration, curve: "easeOut", at: time)
-                }
-            }
-        }
-    }
-
-    func lift(_ parts: [Element], duration: Double) {
-        queued.append { [unowned self] time in
-            for e in parts { lifts[ObjectIdentifier(e)] = (link: e.link, until: time + duration) }
-        }
-    }
+    var isEmpty: Bool { moves.isEmpty }
 
     func add(_ e: Element, offset: CGPoint?, fades: Bool, height: CGFloat?, duration: Double, curve: String, at time: Double) {
         let id = ObjectIdentifier(e), known = moves[id].flatMap { $0.link.element === e ? $0 : nil }, timing = LoomTimingCurve(LoomTiming.parse(.string(curve)) ?? .named(curve))
@@ -77,32 +31,16 @@ final class RowMoves {
         moves[id] = slide == nil && fade == nil && clip == nil ? nil : (link: e.link, slide: slide, fade: fade, clip: clip)
     }
 
-    func add(_ picture: FlightPicture, as id: AnyHashable, in frame: CGRect, duration: Double, at time: Double) { ghosts[id] = Ghost(picture: picture, frame: frame, start: time, duration: duration) }
-    func ghostOpacity(for id: AnyHashable, at time: Double) -> Double? { ghosts[id]?.opacity(at: time) }
-    public func removeGhosts(_ ids: Set<AnyHashable>) {
-        if !ghosts.isEmpty { ghosts = ghosts.filter { !ids.contains($0.key) } }
-    }
-
     func cancelEntrance(of element: Element) {
         element.forEachInSubtree { e in
             let id = ObjectIdentifier(e)
             if moves[id]?.link.element === e { moves[id] = nil }
-            if !queued.isEmpty { cancelled.insert(id) }
         }
     }
 
     func removeSettled(at time: Double) {
-        if !pictures.isEmpty { pictures = [:] }
         guard !isEmpty else { return }
-        if !queued.isEmpty {
-            let starting = queued
-            queued = []
-            starting.forEach { $0(time) }
-            cancelled.removeAll(keepingCapacity: true)
-        }
         moves = moves.filter { move in move.value.link.element.map { pose(of: $0, at: time) != nil } == true }
-        ghosts = ghosts.filter { time - $0.value.start < $0.value.duration }
-        lifts = lifts.filter { $0.value.link.element != nil && time < $0.value.until }
     }
 
     func pose(of e: Element, at time: Double) -> (shift: CGPoint, opacity: Double, height: CGFloat?)? {
@@ -144,13 +82,12 @@ extension Screen {
 
     public func ghost(of row: Element) -> AnyObject? {
         #if LOOM_PORTABLE
-        if drawsRustPage, let ghost = hostedPage?.ghost(of: row) { return ghost }
+        if drawsRustPage { return hostedPage?.ghost(of: row) }
         #endif
-        return FlightPicture.taken(of: row, in: self)
+        return nil
     }
 
     public func removeGhosts(_ ids: Set<AnyHashable>) {
-        painter.rowMoves.removeGhosts(ids)
         #if LOOM_PORTABLE
         hostedPage?.removeGhosts(ids)
         #endif
@@ -158,14 +95,9 @@ extension Screen {
 
     public func fade(_ ghost: AnyObject, as id: AnyHashable, in frame: CGRect, duration: Double) {
         #if LOOM_PORTABLE
-        if let ghost = ghost as? RustHostedPage.RowGhost {
-            hostedPage?.fade(ghost, as: id, at: frame.origin, duration: duration, start: clock.now)
-            requestHostFrame(186)
-            return
-        }
+        guard let ghost = ghost as? RustHostedPage.RowGhost else { return }
+        hostedPage?.fade(ghost, as: id, at: frame.origin, duration: duration, start: clock.now)
+        requestHostFrame(186)
         #endif
-        guard let picture = ghost as? FlightPicture else { return }
-        painter.rowMoves.add(picture, as: id, in: frame, duration: duration, at: clock.now)
-        requestHostFrame(187)
     }
 }

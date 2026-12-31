@@ -475,6 +475,7 @@ pub(super) fn told(rows: &[loom_runtime::access::Told], nodes: &[loom_runtime::a
     let instances = snapshot.session.instances();
     let mut w = Writer(Vec::new());
     if scoped { w.u64(snapshot.revision)?; w.u32(0)?; }
+    let composes = snapshot.layout.focused_field().is_some_and(|(_, field)| field.edit.marked().is_some());
     let mut fields = Vec::new();
     w.put(b"LPI1\x06")?;
     w.count(rows.len())?;
@@ -499,7 +500,7 @@ pub(super) fn told(rows: &[loom_runtime::access::Told], nodes: &[loom_runtime::a
                 && !row.value.contains('\0') && matches!(loom_runtime::layout::tree::Kind::from_code(instances[row.instance as usize].kind),
                     Some(loom_runtime::layout::tree::Kind::TextField | loom_runtime::layout::tree::Kind::TokenField | loom_runtime::layout::tree::Kind::SearchField)) {
                 fields.push(row.instance);
-                flags |= 1 << 13;
+                flags |= 1 << 17 | u32::from(row.allowed.has(loom_runtime::access::Allowed::FOCUS) && !composes) << 13;
             }
         }
         for number in [identity, row.part.into(), row.role as i64, (row.allowed.0 | flags).into()] {

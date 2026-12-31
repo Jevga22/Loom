@@ -123,7 +123,7 @@ public final class LoomFunctionHost: LoomRules {
     // A function of text is answered as a page's binding of the same name answers it.
     fileprivate override func answer(_ name: String, _ args: [Value]) -> Value? {
         guard LoomTextMeasure.standardQueryNames.contains(name) else { return registry.callPure(name, args) }
-        guard LoomStandardLibrary.environmentQueries[name] == nil, let layout = environment as? LoomSpanTextLayout else { return nil }
+        guard ["text.measure", "text.size", "text.drawingSize"].contains(name), LoomStandardLibrary.environmentQueries[name] == nil, let layout = environment as? LoomSpanTextLayout else { return nil }
         return LoomTextMeasure.hostMeasurement(name, args, layout: layout)
     }
 }

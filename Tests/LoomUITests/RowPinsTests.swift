@@ -104,6 +104,50 @@ final class RowPinsTests: LoomUITestCase {
         XCTAssertEqual(pins.runtime.value(of: "held"), .list([.string("d1")]))
     }
 
+    func testDirectHeaderFollowsTheHistoryListAndReceivesClicks() throws {
+        let frame = CGRect(x: 0, y: 0, width: 200, height: 300)
+        let rows = try Self.fixture("row-pin-source-list").replacingOccurrences(of: "__rows__", with: "40")
+        let source = LoomView(document: try LoomCompiler.compile(rows), frame: frame, trust: .app)
+        let doc = try LoomCompiler.compile(Self.fixture("row-pin-held-headers"))
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        context.platform.directPage = nil
+        let app = LoomApplicationPage(id: "headers", document: doc, context: context, initialState: [:], frame: frame, trust: .app)
+        defer { app.page?.close() }
+        let pins = try XCTUnwrap(app.platformView as? LoomMacPageView)
+        let window = makeWindow(frame: frame)
+        windows.append(window)
+        window.contentView?.addSubview(source)
+        window.contentView?.addSubview(pins)
+        source.updateNow()
+        app.startSources()
+        pins.updateNow()
+        pins.pinRows(to: source)
+        let scroll = try XCTUnwrap(source.firstScroll())
+        let first = try XCTUnwrap(pins.attachmentLayer(id: "d0"))
+        let second = try XCTUnwrap(pins.attachmentLayer(id: "d1"))
+        for (offset, top, next) in [(0, 8, 500), (200, 8, 300), (490, -10, 10)] {
+            self.scroll(source, scroll, to: CGFloat(offset))
+            XCTAssertEqual(first.convert(first.bounds, to: pins.layer).minY, CGFloat(top))
+            XCTAssertEqual(second.convert(second.bounds, to: pins.layer).minY, CGFloat(next))
+        }
+        self.scroll(source, scroll, to: 700)
+        pins.updateNow()
+        XCTAssertEqual(app.value(of: "held"), .list([.string("d1")]))
+        XCTAssertEqual(pins.interactiveRegion(at: CGPoint(x: 50, y: 15))?.id, "d1")
+        XCTAssertNil(pins.interactiveRegion(at: CGPoint(x: 50, y: 60)))
+        self.scroll(source, scroll, to: 100)
+        pins.holdRowPins()
+        source.runtime.set("rows", .list((-2 ..< 40).map { .int($0) }))
+        source.updateNow()
+        XCTAssertEqual(second.convert(second.bounds, to: pins.layer).minY, 400)
+        pins.releaseRowPins(duration: 0.2)
+        let moved = 600 - scroll.scrollOffset.y
+        XCTAssertEqual(second.convert(second.bounds, to: pins.layer).minY, moved)
+        XCTAssertEqual(second.animationKeys()?.contains { $0.hasPrefix("loom.rowPin.move") } ?? false, moved != 400)
+        pins.pinRows(to: nil)
+        XCTAssertTrue(source.rowPinFollowers.isEmpty)
+    }
+
     func testAPinSurvivesARenderAndTakesClicksWhereItIsDrawn() throws {
         let (list, pins, scroll) = try pair(Self.fixture("row-pin-held-headers"))
         self.scroll(list, scroll, to: 700)
@@ -228,6 +272,30 @@ final class RowPinsTests: LoomUITestCase {
         XCTAssertEqual(runtime.lazyIndex(of: .int(0), in: try rows(0)), 1)
         XCTAssertTrue(runtime.moveRow(try rows(0), from: 0, to: 3))
         XCTAssertEqual(runtime.lazyIndex(of: .int(5), in: try rows(0)), 3)
+    }
+
+    func testDirectPinnedMediaMovesWithTheRows() throws {
+        let frame = CGRect(x: 0, y: 0, width: 200, height: 300)
+        let rows = try Self.fixture("row-pin-source-list").replacingOccurrences(of: "__rows__", with: "40")
+        let source = LoomView(document: try LoomCompiler.compile(rows), frame: frame, trust: .app)
+        let doc = try LoomCompiler.compile(Self.fixture("row-pin-hosted-view"))
+        let photo = EmptyControl(layerBacked: true)
+        let app = LoomApplicationPage(id: "photos", document: doc, context: LoomUIContext(theme: .light, localize: { $0 }),
+                                      initialState: [:], frame: frame, media: { element, _ in
+            element.style.image == "live:0" ? photo : EmptyControl(layerBacked: true)
+        }, trust: .app)
+        defer { app.page?.close() }
+        let pins = try XCTUnwrap(app.platformView as? LoomMacPageView)
+        source.updateNow()
+        app.startSources()
+        pins.updateNow()
+        pins.pinRows(to: source)
+        let scroll = try XCTUnwrap(source.firstScroll())
+        XCTAssertTrue(photo.view.superview === pins)
+        for offset in [0, 100, 200, 350] {
+            self.scroll(source, scroll, to: CGFloat(offset))
+            XCTAssertEqual(photo.view.frame.minY, try XCTUnwrap(pins.pageRect(id: "p0")).minY, accuracy: 0.5)
+        }
     }
 
     func testAHostedViewInAPinMovesWithItWhileTheListScrollsAndLoadsRows() throws {

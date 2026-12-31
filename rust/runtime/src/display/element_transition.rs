@@ -3,7 +3,7 @@ pub use exit_groups::{ExitGroups, Exits, ExitPlacementSample, ExitShadowSample, 
 pub(crate) use exit_groups::Partings;
 use super::{Grid, Stage, keyframes::Channel, motion::FRAME};
 use crate::{
-    hashing::Map,
+    hashing::{Map, Set},
     identity::InstanceId,
     layout::{
         box_model::Size,
@@ -81,6 +81,7 @@ pub(crate) struct Entrances {
     pub(super) paths: Members,
     edits: Map<InstanceId, std::ops::Range<usize>>,
     moved: Vec<(InstanceId, u32)>,
+    moved_set: Set<(InstanceId, u32)>,
     screen: Option<(InstanceId, Size, Grid)>,
     pending: Map<u32, Box<str>>,
     styles: Map<u32, std::sync::Arc<str>>,
@@ -152,18 +153,34 @@ impl Entrances {
     }
 
     pub(crate) fn moved(&mut self, rows: &[(InstanceId, u32)]) {
-        if !self.edits.is_empty() {
-            self.moved.extend_from_slice(rows);
+        if !self.edits.is_empty() && !rows.is_empty() {
+            if !self.moved_set.is_empty() {
+                self.moved_set.extend(rows.iter().copied());
+            } else if self.moved.len() + rows.len() > 16 {
+                self.moved_set.reserve(self.moved.len() + rows.len());
+                self.moved_set.extend(self.moved.drain(..));
+                self.moved_set.extend(rows.iter().copied());
+            } else {
+                self.moved.extend_from_slice(rows);
+            }
         }
     }
 
     pub(crate) fn clear_edits(&mut self) {
         self.edits.clear();
         self.moved.clear();
+        if !self.moved_set.is_empty() {
+            self.moved_set.clear();
+        }
     }
 
     fn gained_row(&self, list: InstanceId, index: usize) -> bool {
-        self.edits.get(&list).is_some_and(|rows| rows.contains(&index)) && !self.moved.contains(&(list, index as u32))
+        self.edits.get(&list).is_some_and(|rows| rows.contains(&index))
+            && if self.moved_set.is_empty() {
+                !self.moved.contains(&(list, index as u32))
+            } else {
+                !self.moved_set.contains(&(list, index as u32))
+            }
     }
 
     pub(crate) fn row(&mut self, element: u32, list: InstanceId, index: usize) {

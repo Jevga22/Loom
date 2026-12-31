@@ -97,6 +97,25 @@ final class LetterLineBreaksTests: XCTestCase {
         XCTAssertGreaterThan(decided, places / 4)
     }
 
+    func testStackedRandomTextsBreakWhereCoreTextBreaksThem() {
+        var random = Random(state: 11)
+        for _ in 0 ..< 300 {
+            let text = text(&random), typesetter = CTTypesetterCreateWithAttributedString(text)
+            for _ in 0 ..< 8 {
+                let width = 2 + Double(random.below(3000)) / 10
+                var start = 0, expected: [NSRange] = []
+                while start < text.length {
+                    let suggested = CTTypesetterSuggestLineBreak(typesetter, start, width)
+                    let count = suggested > 0 ? suggested : text.mutableString.rangeOfComposedCharacterSequence(at: start).length
+                    expected.append(NSRange(location: start, length: count))
+                    start += count
+                }
+                let stacked = LoomTypesetter.lines(text, maxWidth: CGFloat(width), lineLimit: nil, truncation: .end, mark: LoomTypesetter.Mark(token: CTLine.tokenKey))
+                guard stacked?.lines.map(\.characterRange) == expected else { return XCTFail("\(text.string.debugDescription) at \(width)") }
+            }
+        }
+    }
+
     func testTheTailOfATextBreaksWhereCoreTextBreaksIt() {
         let string = String(repeating: "The quick brown fox jumps over the lazy dog, ", count: 20), from = 45 * 7
         let text = NSAttributedString(string: string, attributes: [.font: NSFont.systemFont(ofSize: 13)])

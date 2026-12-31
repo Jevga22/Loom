@@ -356,6 +356,7 @@ impl Part {
 }
 
 const RECENT_BLOCKS: usize = 512;
+const RELEASED_CANDIDATES: usize = 4;
 const RECENT_BREAKS: usize = 512;
 const RECENT_CLUSTERS: usize = 512;
 const MAX_CACHED_TEXT: usize = 4096;
@@ -975,7 +976,20 @@ impl<'a> Shaper<'a> {
     }
 
     fn unchanged(&self, known: &Source) -> usize {
-        let mut text = self.text.bytes().zip(known.text.bytes()).take_while(|(a, b)| a == b).count();
+        let mut end = 0;
+        for (a, b) in self.spans.iter().zip(&known.spans) {
+            if a.style != b.style {
+                break;
+            }
+            end = a.range.end.min(b.range.end);
+            if a.range != b.range {
+                break;
+            }
+        }
+        if end == 0 {
+            return 0;
+        }
+        let mut text = shared_bytes(&self.text.as_bytes()[..end.min(self.text.len())], known.text.as_bytes());
         match (&self.order, &known.order) {
             (Some(new), Some(old)) => {
                 if let Some(i) = new.levels[..text].iter().zip(&old.levels).position(|(a, b)| a != b) {
@@ -992,18 +1006,7 @@ impl<'a> Shaper<'a> {
             (None, None) => {}
             _ => return 0,
         }
-        let mut end = 0;
-        for (a, b) in self.spans.iter().zip(&known.spans) {
-            if a.style != b.style {
-                break;
-            }
-            end = a.range.end.min(b.range.end);
-            if a.range != b.range {
-                break;
-            }
-        }
-        let shared = text.min(end);
-        (0..=shared).rev().find(|&i| self.text.is_char_boundary(i)).unwrap_or(0)
+        (0..=text).rev().find(|&i| self.text.is_char_boundary(i)).unwrap_or(0)
     }
 
     fn shape(&self, range: Range<usize>) -> Line {
@@ -1217,6 +1220,8 @@ impl<'a> Shaper<'a> {
     }
 
     fn layout(&self, text: &str, styles: &[(usize, Style)]) -> Arc<LineLayout> {
+        #[cfg(test)]
+        SHAPED.with_borrow_mut(|shaped| shaped.push(text.to_owned()));
         let clean = clean_line(text);
         let size = px(styles[0].1.size);
         if let [(len, style)] = styles {
@@ -1384,6 +1389,11 @@ impl<'a> Shaper<'a> {
         let shaped = self.shape(0..self.text.len());
         clusters_of(self.text, &shaped.glyphs(), || shaped.colored(), clusters);
     }
+}
+
+fn shared_bytes(a: &[u8], b: &[u8]) -> usize {
+    let whole = a.chunks_exact(64).zip(b.chunks_exact(64)).take_while(|(a, b)| a == b).count() * 64;
+    whole + a[whole..].iter().zip(&b[whole..]).take_while(|(a, b)| a == b).count()
 }
 
 fn never_joins(text: &str) -> bool {
@@ -2316,6 +2326,9 @@ impl Look {
 thread_local!(pub(super) static GATHERED: Cell<usize> = const { Cell::new(0) });
 
 #[cfg(test)]
+thread_local!(pub(in crate::desktop) static SHAPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+
+#[cfg(test)]
 pub fn prepared_lines() -> usize {
     kept_lines::PREPARED.get()
 }
@@ -2758,12 +2771,20 @@ fn finish_block(s: &mut State, system: Rc<WindowTextSystem>, base: Style, known_
             let unchanged = shaper.unchanged(source);
             if unchanged > first_end && found.is_none_or(|(_, best)| unchanged > best) {
                 found = Some((candidate, unchanged));
-                if unchanged >= last_start {
+                if unchanged >= last_start || unchanged == source.text.len() {
                     break;
                 }
             }
         }
         found
+    });
+    let best = best.or_else(|| {
+        let released = s.recent_order.iter().rev().take(RELEASED_CANDIDATES).filter_map(|key| s.recent.get(key));
+        released.into_iter().find_map(|candidate| {
+            let source = candidate.source.as_ref().filter(|source| source.base == base)?;
+            let unchanged = shaper.unchanged(source);
+            (unchanged > first_end?).then_some((candidate, unchanged))
+        })
     });
     let (known, kept) = best.map_or((None, 0), |(candidate, unchanged)| (Some(&**candidate), unchanged));
     let mut block = shaper.block_with_kept(&s.rows, &base, known, kept);
@@ -2776,6 +2797,33 @@ fn finish_block(s: &mut State, system: Rc<WindowTextSystem>, base: Style, known_
         is_outdated: Cell::default(),
     }));
     store(s, Rc::new(block))
+}
+
+pub(in crate::desktop) struct Typed {
+    pub family: SharedString,
+    pub size: f32,
+    pub weight: f32,
+    pub flags: u32,
+    pub gap: f32,
+    pub kern: f32,
+    pub attachment: Option<f32>,
+}
+
+impl Typed {
+    fn of(style: &Style) -> Self {
+        let &Style { size, gap, kern, attachment, raw_flags, .. } = style;
+        let (family, weight) = style.asked.clone();
+        Self { family, size, weight, flags: raw_flags, gap, kern, attachment }
+    }
+}
+
+pub(in crate::desktop) fn typed() -> (String, Vec<(Range<usize>, Typed)>, Option<Typed>) {
+    STATE.with_borrow_mut(|s| {
+        let text = std::mem::take(&mut s.text);
+        let spans = std::mem::take(&mut s.spans);
+        let base = s.base.take();
+        (text, spans.iter().map(|span| (span.range.clone(), Typed::of(&span.style))).collect(), base.as_ref().map(Typed::of))
+    })
 }
 
 fn private_layout(system: &WindowTextSystem) -> WindowTextSystem {
@@ -2801,7 +2849,27 @@ pub(super) fn loom_text_private_end() -> u32 {
     STATE.with_borrow_mut(finish_private)
 }
 
-#[ffi_export]
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LoomTextRow {
+    pub width: f32,
+    pub right_to_left: bool,
+}
+
+fn told(id: u32, mut rows: c_slice::Mut<'_, LoomTextRow>) -> u32 {
+    for (line, row) in rows.iter_mut().enumerate() {
+        let line = line as u32;
+        *row = LoomTextRow { width: loom_text_line_width(id, line), right_to_left: loom_text_right_to_left(id, line) };
+    }
+    id
+}
+
+#[ffi_export(rename = "loom_text_end")]
+pub fn end_rows(rows: c_slice::Mut<'_, LoomTextRow>) -> u32 {
+    told(loom_text_end(), rows)
+}
+
 pub fn loom_text_end() -> u32 {
     STATE.with_borrow_mut(|s| {
         let Some(system) = s.system.clone() else { return 0 };
@@ -3131,7 +3199,6 @@ pub fn loom_text_descent(id: u32) -> f32 {
     read(id, |b| b.line_height()[1])
 }
 
-#[ffi_export]
 pub fn loom_text_line_width(id: u32, line: u32) -> f32 {
     read_line(id, line, |l| l.width)
 }
@@ -3156,7 +3223,6 @@ pub fn loom_text_byte(id: u32, line: u32, x: f32) -> u32 {
     read_line(id, line, |l| l.index(finite(x)) as u32)
 }
 
-#[ffi_export]
 pub fn loom_text_right_to_left(id: u32, line: u32) -> bool {
     read_line(id, line, |l| l.segments.iter().any(|s| s.rtl))
 }

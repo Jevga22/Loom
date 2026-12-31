@@ -220,6 +220,14 @@ fn greek_capitals_use_final_sigma_only_at_the_end_of_a_word() {
 }
 
 #[test]
+fn accents_do_not_turn_a_single_letter_or_initials_into_mistakes() {
+    let speller = latin("SET UTF-8\n", "1\nParis\n");
+    assert_eq!(marked(&speller, "à Paris ÉTS"), [""; 0]);
+    assert_eq!(marked(&speller, "a\u{300} Paris E\u{301}TS"), [""; 0]);
+    assert_eq!(ranges(&speller, "a\u{300} Paris E\u{301}ts"), [9..13]);
+}
+
+#[test]
 fn marks_cover_only_the_wrong_part() {
     let (english, russian) = (
         Speller::of(Script::Latin, english()),
@@ -345,6 +353,18 @@ fn invisible_and_unbreakable_hyphens_and_loose_marks_are_no_mistakes() {
         ["лап\u{AD}ма"]
     );
     assert_eq!(guesses(&russian, "лап\u{AD}ма", 8)[0], "лампа");
+}
+
+#[test]
+fn a_cyrillic_fallback_uses_the_cyrillic_dictionary_of_the_language() {
+    let folder = Folder::new(&[
+        ("uz.aff", "SET UTF-8\n"),
+        ("uz.dic", "1\nsalom\n"),
+        ("uz_Cyrl_UZ.aff", "SET UTF-8\n"),
+        ("uz_Cyrl_UZ.dic", "1\nсалом\n"),
+    ]);
+    let speller = folder.speller();
+    assert_eq!(marked(&speller, "салом саолм"), ["саолм"]);
 }
 
 #[test]
@@ -518,6 +538,19 @@ fn right_words_announce_nothing() {
     assert_eq!(speller.work(false).revision, 1);
     assert_eq!(marked(&speller, "wrold"), ["wrold"]);
     assert_eq!(speller.work(false).revision, 2);
+}
+
+#[test]
+fn a_waiting_check_finishes_joined_words_on_first_use() {
+    let (folder, system) = (Folder::new(&[]), Arc::new(fake()));
+    system.right.lock().unwrap().insert("en-US", vec!["pel", "pel·lícula", "well"]);
+    let speller = folder.served(&system);
+    let line = units("pel·licula pel·lícula-well");
+    let (check, faults) = speller.settled(&line, &Turn::whole(&line));
+    assert!(faults.is_empty());
+    assert_eq!(check.misspellings, [4..10]);
+    assert!(!check.is_waiting);
+    assert_eq!(check.jobs, 0);
 }
 
 #[test]
@@ -713,6 +746,34 @@ fn a_checker_that_hangs_stops_nothing() {
     assert_eq!(settle(&speller, 1), 2);
     assert_eq!(ask().misspellings, [0..5, 6..9]);
     assert_eq!(system.1.load(SeqCst), 2);
+}
+
+#[test]
+fn a_speller_whose_work_fails_does_not_stay_busy() {
+    struct Broken;
+    impl SystemChecker for Broken {
+        fn preferred(&self) -> Vec<String> {
+            panic!("the checker is broken")
+        }
+        fn supported(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn mistakes(&self, _: &[String], _: &[String]) -> Option<Vec<bool>> {
+            None
+        }
+        fn suggestions(&self, _: &str, _: &str, _: usize) -> Vec<String> {
+            Vec::new()
+        }
+        fn learn(&self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+    let folder = Folder::new(&[]);
+    let speller = Speller::new(folder.surroundings(""), Some(Arc::new(Broken)));
+    let line = units("wrold");
+    assert!(speller.check(&line, &Turn::whole(&line)).is_waiting);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| speller.run())).is_err());
+    assert_eq!(speller.news(), (0, false));
 }
 
 #[test]

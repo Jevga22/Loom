@@ -84,20 +84,25 @@ public class LoomEditingTools: LoomReadingTools {
             return applied(try editingHost.moveHistory(id: id, move))
         case "loom_read_components":
             let source = editingHost.components()
-            return ["source": source, "constants": LoomEditingTools.constantsReport(prelude: editingHost.prelude, components: source)]
+            return refusedComponents.merging(["source": source, "constants": LoomEditingTools.constantsReport(prelude: editingHost.prelude, components: source)]) { $1 }
         case "loom_write_components":
             let source = try string(args, "source")
             if let problem = Self.componentsProblem(source, host: editingHost) { throw LoomToolError(problem) }
+            let refused = refusedComponents
             if args["dry_run"] as? Bool == true {
                 let diff = LoomTextMerge.unifiedDiff(from: editingHost.components(), to: source, name: "components.loom") ?? ""
-                return ["written": false, "components": LoomCompletion.componentNames(source), "constants": LoomEditingTools.constants(in: source).map { $0.name }, "diff": diff]
+                return refused.merging(["written": false, "components": LoomCompletion.componentNames(source), "constants": LoomEditingTools.constants(in: source).map { $0.name }, "diff": diff]) { $1 }
             }
-            return applied(try editingHost.writeComponents(source, request: (args["request"] as? String) ?? ""))
+            return refused.merging(applied(try editingHost.writeComponents(source, request: (args["request"] as? String) ?? ""))) { $1 }
         case "loom_revert_components":
             return applied(try editingHost.revertComponents())
         default:
             return try super.dispatch(name, args)
         }
+    }
+
+    private var refusedComponents: [String: Any] {
+        (editingHost as? LoomReadingDirectoryHost)?.resolver.componentsProblem.map { ["problem": $0] } ?? [:]
     }
 
     func applied(_ change: LoomScreenChange) -> [String: Any] {

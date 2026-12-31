@@ -18,12 +18,7 @@ extension LoomView {
     private func attach(_ input: LoomNativeTextInput, to element: Element) {
         input.onSubmit = { [weak self, weak element] text in
             guard let self, let element else { return }
-            LoomNativeControlChange.submit(text, of: element, in: self.runtime, field: self.secretFields[element.style.secretField])
-        }
-        guard !element.style.secretField.isEmpty, let secret = input as? LoomSecretInput else { return }
-        secretField(element.style.secretField).attach(secret) { [weak self, weak input] in
-            guard let window = self?.window, let target = (input as? LoomFocusTargetProvider)?.focusTarget else { return false }
-            return window.makeFirstResponder(target)
+            LoomNativeControlChange.submit(text, of: element, in: self.runtime, field: nil)
         }
     }
 

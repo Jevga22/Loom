@@ -369,7 +369,7 @@ final class AccessibilityGroupRefreshTests: XCTestCase {
         view.updateNow()
         let page = try XCTUnwrap(view.runtime.pageSession?.handle)
         let full = try XCTUnwrap(view.spokenTree(at: nil, sensitive: false)).rows
-        let elements = Dictionary(uniqueKeysWithValues: full.map { ($0.3.place.instance, $0.0) })
+        let elements = Dictionary(uniqueKeysWithValues: full.map { ($0.3.instance, $0.0) })
         func names(_ rows: [LoomRustPage.SpokenRow]) -> [String] {
             rows.map { "\($0.2.role) \($0.2.label) \($0.4.map(\.title)) \($0.5.map(\.text))" }
         }
@@ -389,7 +389,7 @@ final class AccessibilityGroupRefreshTests: XCTestCase {
         XCTAssertEqual(placed(try read(at: nil, without: nil).rows), placed(full))
         var struck = Set<Int>()
         for dropped in full.indices {
-            let instance = full[dropped].3.place.instance, above = full[dropped].1
+            let instance = full[dropped].3.instance, above = full[dropped].1
             let expected = full.indices.filter { $0 != dropped }.map { i -> String in
                 let parent = full[i].1 == dropped ? above : full[i].1
                 return "\(named[i]) in \(named.indices.contains(parent) ? named[parent] : "-")"

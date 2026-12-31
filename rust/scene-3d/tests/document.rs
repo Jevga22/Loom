@@ -2231,6 +2231,63 @@ fn document_fills_reuses_compiled_programs_and_invalidates_across_documents() {
 }
 
 #[test]
+fn a_fill_for_the_card_keeps_the_limits_of_the_processor() {
+    use loom_runtime::{display::SceneShader, identity::InstanceId};
+    use loom_scene_3d::{DocumentFills, FillPictures};
+
+    let document = compile(
+        r##"
+        shader rings """
+        LOOM_FILL(rings) {
+            float2 uv = position / u.size;
+            float sum = u.args[0].x;
+            for (int i = 0; i < 200; i++) { sum += sin(uv.x * float(i) + u.time) * cos(uv.y * float(i)) * 0.01; }
+            return half4(half3(sum, uv.x, uv.y), 0.75);
+        }
+        """
+        shader slope """
+        LOOM_FILL(slope) { return half4(half3(position.x / u.size.x), 1); }
+        """
+        VStack { MetalView("rings", 0.5).frame(width: 16, height: 16) MetalView("slope").frame(width: 16, height: 16) }
+        "##,
+    );
+    let session = Session::open(decode(&document, DecodeProfile::Bundled).unwrap(), loom_runtime::model::Trust::App).unwrap();
+    let frame = |runs_on_card: Option<fn(&str) -> bool>, name: &str, moving, size| {
+        let mut fills = DocumentFills::default();
+        fills.runs_on_card = runs_on_card;
+        [0.5, 1.].map(|seconds| {
+            fills.begin(&session);
+            let shader = SceneShader {
+                name: name.into(), arguments: [[seconds, 0., 0., 0.]; 8], seconds, moving, passes: Vec::new(), blurs: Vec::new(), starts: Vec::new(),
+                columns: 0, textures: [None, None], instances: None, placed: None, glyph_atlas: None,
+            };
+            [0, 1, 2, 3, 4].map(|at| fills.render_with_pictures(&session, Some(InstanceId(at)), &shader, size, 2., None, &FillPictures::default()))
+        })
+    };
+    let small = Some([12, 10]);
+    let whole = Some([1000, 1000]);
+    for (name, moving, size, sides) in [
+        ("rings", true, [900., 700.], [Some([70, 54]), small, small, small, small]),
+        ("rings", false, [900., 700.], [Some([221, 172]); 5]),
+        ("rings", false, [40., 30.], [Some([80, 60]); 5]),
+        ("slope", false, [500., 500.], [whole, whole, whole, whole, None]),
+    ] {
+        let [processor, refused, card] = [None, Some((|_| false) as fn(&str) -> bool), Some(|_| true)].map(|runs| frame(runs, name, moving, size));
+        for images in processor.iter().chain(&refused).chain(&card) {
+            assert_eq!(images.each_ref().map(|image| image.as_ref().map(|image| [image.width, image.height])), sides);
+        }
+        for turn in 0..2 {
+            for ((processor, refused), card) in processor[turn].iter().zip(&refused[turn]).zip(&card[turn]).filter_map(|((a, b), c)| Some(((a.as_ref()?, b.as_ref()?), c.as_ref()?))) {
+                assert!(processor.program.is_none() && refused.program.is_none() && refused.pixels == processor.pixels);
+                assert_eq!(card.program.is_some(), moving || turn == 1, "{name}: a fill that never changes needs no pipeline");
+                let still = card.program.as_ref().map(|program| program.draw().unwrap());
+                assert!(still.as_ref().unwrap_or(card).pixels == processor.pixels);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_trust_of_a_page_bounds_the_particles_of_its_scene() {
     let source = r#"
 Scene3D(camera: .ortho(size: 4, position: [0, 0, 10], target: [0, 0, 0])) {

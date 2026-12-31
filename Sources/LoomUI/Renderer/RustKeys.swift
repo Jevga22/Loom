@@ -124,6 +124,7 @@ extension Screen {
 
     func checkSpelling(_ page: RustHostedPage) {
         guard let checker = Self.speller, let handle = page.handle else { return }
+        page.guessing?()
         let session = rustFieldElement.flatMap { Field.multiline($0) && !Field.secret($0) && !Self.rustField.shown.isSecret ? Self.rustField.shown.session : nil }
         let last = page.spelling, revision = checker.revision
         if (session != nil || last != nil) && (last?.revision != revision || last?.frame != page.frameRevision || last?.session != session) {

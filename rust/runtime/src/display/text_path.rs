@@ -109,7 +109,7 @@ impl TextPaths {
 
 impl PageLayout {
     pub(super) fn tick_text_paths(&mut self, stage: Stage, viewport: Size) -> bool {
-        if self.text_paths.tracks.is_empty() {
+        if self.native_loops || self.text_paths.tracks.is_empty() {
             self.text_paths.moving = false;
             return false;
         }

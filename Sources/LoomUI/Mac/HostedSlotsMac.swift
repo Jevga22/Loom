@@ -17,13 +17,6 @@ public extension LoomHostedLayer {
     }
 }
 
-extension LoomView {
-    @inline(__always) static func inHitShape(_ e: Element, _ p: CGPoint) -> Bool {
-        let shape = e.kind == .media ? (e.renderObject as? LoomLayer)?.hosted as? LoomHostedHitShape : nil
-        return e.inHitShape(p, hosted: shape?.takesPointer(at: p))
-    }
-}
-
 final class NativePlayback {
     weak var control: LoomNativePlaybackControl?
     weak var element: Element?

@@ -62,8 +62,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         didSet { (runtime.environment as? ContextEnvironment)?.onSeed = traceFrame == nil ? nil : { [weak self] in self?.runtime.traceInput?("seed", "random", [.int($0)]) } }
     }
     var plugins: [LoomViewPlugin] = []
-    weak var rowPinSource: LoomView?
-    var rowPinObserver: Int?, rowPinFollowers: [LoomRowPinFollower] = [], composer: LoomTransformComposer?, hitTransforms = false
+    var rowPinFollowers: [LoomRowPinFollower] = [], composer: LoomTransformComposer?, hitTransforms = false
     public var onEmit: ((String, [Value]) -> Void)?
     var storedMetrics = LoomMetrics()
     public private(set) var metrics: LoomMetrics { get { storedMetrics } set { storedMetrics = newValue } }
@@ -1169,10 +1168,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
     func forceUpdate() { update(force: true) }
     package func updateIfPending() { if runtime.hasPendingChanges || !committed { updateNow() } }
-
-    public func releaseRowPins(duration: Double = 0, timing: CAMediaTimingFunction = CAMediaTimingFunction(name: .easeOut)) {
-        plugin(LoomRowPins.self)?.release(duration: duration, timing: timing)
-    }
 
     public func updateNow(movingRows duration: Double) {
         guard committed, duration.isFinite, duration > 0 else { return updateNow() }
@@ -3425,6 +3420,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         syncRustPage(.scroll)
         for p in plugins where listens(p) { p.didScroll(self, e) }
         notifyScrollObservers(e, runtime: source)
+        if !rowPinFollowers.isEmpty, e.kind == .scroll, source === runtime {
+            for follower in rowPinFollowers { follower.view?.rowPins?.scrolled() }
+        }
     }
 
     func prepareScrollLookup() { if !joinedWindow { rustPage?.flushPendingSync() }; if !updating { restSwiftScrolls() } }

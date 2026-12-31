@@ -64,6 +64,7 @@ extension LoomView {
     public var contentLayer: LoomPluginLayer { content }
 
     func attachPlugins() {
+        let source = rowPinSource
         if !plugins.isEmpty {
             for p in plugins { p.detach(self) }
             plugins = []
@@ -75,7 +76,7 @@ extension LoomView {
         }
         let document = runtime.document
         guard !LoomPlugins.factories.isEmpty || document.hasRowPins || document.hasScrollPaths else { return }
-        if document.hasRowPins { plugins.append(LoomRowPins(view: self)) }
+        if document.hasRowPins { plugins.append(LoomRowPins(view: self, source: source)) }
         if document.hasScrollPaths { plugins.append(LoomScrollPaths(view: self)) }
         for f in LoomPlugins.factories {
             if let p = f(self, document) { plugins.append(p) }

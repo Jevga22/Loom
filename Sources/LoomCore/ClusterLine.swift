@@ -255,64 +255,7 @@ public struct LoomClusterBreaker {
     private var text: LoomClusterText { held.text }
     var source: NSString { held.source }
     private let containsTabs: Bool
-    private var measuring = false
     public let length: Int
-
-    public struct Measurer: LoomFlowBreaking {
-        public struct Line: LoomFlowLine {
-            public let characterRange: NSRange
-            public let metrics: LoomLineMetrics
-            public let cut: Range<Int>?
-            public let flowsRightToLeft: Bool
-            public var flowWidth: CGFloat { metrics.inkWidth }
-
-            fileprivate init(_ line: LoomClusterLine) {
-                characterRange = line.characterRange
-                metrics = line.metrics
-                cut = line.cut
-                flowsRightToLeft = line.containsRightToLeft
-            }
-
-            fileprivate init(_ row: LoomLabelRow) {
-                characterRange = NSRange(location: row.location, length: row.length)
-                metrics = row.metrics
-                cut = row.cut
-                flowsRightToLeft = row.containsRTL
-            }
-        }
-
-        private let breaker: LoomClusterBreaker
-
-        public init(_ source: LoomClusterBreaker) {
-            var copy = source
-            copy.measuring = true
-            breaker = copy
-        }
-
-        public var length: Int { breaker.length }
-
-        public func suggestedCount(at start: Int, width: CGFloat) -> Int {
-            breaker.suggestedCount(at: start, width: width)
-        }
-
-        public func count(at start: Int, width: CGFloat) -> Int {
-            breaker.count(at: start, width: width)
-        }
-
-        public func line(at start: Int, count: Int) -> Line {
-            Line(breaker.part(at: start, count: count, draws: false).row)
-        }
-
-        public func rest(at start: Int) -> Line {
-            line(at: start, count: length - start)
-        }
-
-        public func lastLine(at start: Int, count: Int, width: CGFloat, truncation: LoomTextTruncation,
-                             token: () -> LoomClusterLine) -> (line: Line, source: Line, isCut: Bool) {
-            let result = breaker.lastLine(at: start, count: count, width: width, truncation: truncation, token: token)
-            return (Line(result.line), Line(result.source), result.line !== result.source)
-        }
-    }
 
     fileprivate init(_ text: LoomClusterText, lineBreaks: [Int]?, parts: [LoomReadingPart], earlier: LoomClusterBreaker?) {
         let source = text.string as NSString
@@ -372,30 +315,8 @@ public struct LoomClusterBreaker {
         }
     }
 
-    public func widths(keeping lines: [NSRange], at width: CGFloat) -> Range<CGFloat>? {
-        var lower = Double.leastNonzeroMagnitude, upper = Double.infinity
-        for line in lines {
-            let question = LoomLineQuestion(start: line.location, width: width == 0 ? .leastNonzeroMagnitude : width, count: line.length, covered: 0, limit: 0, wraps: false, exact: true, reshaped: false)
-            let kept = call { loom_label_line($0, question, nil, 0, nil, nil, 0, nil, 0) }.keeps
-            (lower, upper) = (max(lower, kept.lower), min(upper, kept.upper))
-        }
-        return lower < upper ? CGFloat(lower)..<CGFloat(upper) : nil
-    }
-
-    public func size(_ size: CGFloat, width: CGFloat, keeping lines: [(range: NSRange, inset: CGFloat, room: CGFloat?)]) -> CGFloat {
-        let widest = containsTabs || width >= .greatestFiniteMagnitude ? size : width
-        var size = size
-        while let line = lines.first(where: { ($0.room ?? widest) > size && suggestedCount(at: $0.range.location, width: size - $0.inset) != $0.range.length }) { size = line.room ?? widest }
-        return size
-    }
-
     public func line(at start: Int, count: Int, offset: Double? = nil) -> LoomClusterLine {
-        let part = part(at: start, count: count, draws: !measuring)
-        return LoomClusterLine(part.row, placed: part.placed, runs: part.runs, styles: text.styles, breaker: self)
-    }
-
-    private func part(at start: Int, count: Int, draws: Bool) -> (row: LoomLabelRow, placed: [LoomPlacedGlyph], runs: [LoomLabelRun]) {
-        let room = draws ? max(0, min(count, length - start)) : 0
+        let room = max(0, min(count, length - start))
         var row = LoomLabelRow()
         var placed = [LoomPlacedGlyph](repeating: LoomPlacedGlyph(), count: room)
         var runs = [LoomLabelRun](repeating: LoomLabelRun(), count: room)
@@ -409,7 +330,7 @@ public struct LoomClusterBreaker {
         }
         placed.removeLast(max(0, room - row.glyphs))
         runs.removeLast(max(0, room - row.runs))
-        return (row, placed, runs)
+        return LoomClusterLine(row, placed: placed, runs: runs, styles: text.styles, breaker: self)
     }
 
     func lay(_ ask: LoomLabelAsk, rows: Int, places: Int, mark: (_ at: Int, _ styled: Bool) -> LoomClusterLine) -> (answer: LoomLabelLay, rows: ArraySlice<LoomLabelRow>, lines: [LoomClusterLine])? {

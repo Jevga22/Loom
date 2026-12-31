@@ -396,6 +396,7 @@ pub(crate) struct CpsContext {
     return_target: i32,
     return_local: i32,
     helper_depth: usize,
+    in_function: bool,
     in_timer: bool,
     mutation_checked: bool,
 }
@@ -410,6 +411,7 @@ impl CpsContext {
             return_target: -1,
             return_local: -1,
             helper_depth: 0,
+            in_function: false,
             in_timer: false,
             mutation_checked: false,
         }

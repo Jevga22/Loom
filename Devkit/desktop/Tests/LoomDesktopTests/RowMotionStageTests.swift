@@ -247,13 +247,10 @@ final class RowMotionStageTests: OpenStageTestCase {
         XCTAssertNil(pose.height)
     }
 
-    func testZeroDurationMovesAndGhostsFinishWithoutNaN() throws {
+    func testAZeroDurationMoveFinishesWithoutNaN() throws {
         try showList()
         let screen = try XCTUnwrap(screen), row = try XCTUnwrap(view.element(id: "row-1"))
-        let picture = try XCTUnwrap(FlightPicture.taken(of: row, in: screen))
         screen.painter.rowMoves.add(row, offset: CGPoint(x: 0, y: 20), fades: true, height: 10, duration: 0, curve: "linear", at: 1)
         XCTAssertNil(screen.painter.rowMoves.pose(of: row, at: 0))
-        screen.painter.rowMoves.add(picture, as: "zero", in: CGRect(x: 0, y: 0, width: 20, height: 20), duration: 0, at: 1)
-        XCTAssertEqual(screen.painter.rowMoves.ghostOpacity(for: "zero", at: 1), 0)
     }
 }

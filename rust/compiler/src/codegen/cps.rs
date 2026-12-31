@@ -558,7 +558,7 @@ impl Codegen<'_> {
                 Stmt::Return(value, loc) => {
                     self.compile_tail(tail, &scope, ctx)?;
                     if let Some(e) = value {
-                        if ctx.helper_depth == 0 {
+                        if !ctx.in_function {
                             return Err(error("only functions can return a value", Some(*loc)));
                         }
                         if contains_await(e) {
@@ -1027,6 +1027,7 @@ impl Codegen<'_> {
         callee_ctx.return_target = after;
         callee_ctx.return_local = result;
         callee_ctx.helper_depth += 1;
+        callee_ctx.in_function = true;
         if needs_cps(&af.body) {
             let body = self.enqueue_action(&af.body, &callee, callee_ctx)?;
             ops.push(ActionOp::Jump { action: body });

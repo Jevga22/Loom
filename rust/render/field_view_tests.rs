@@ -1,4 +1,4 @@
-use super::super::desktop_field::{drawn, laid_room, laid_spot};
+use super::super::desktop_field::{drawn, laid_room, laid_spot, words};
 use super::field_arrow_tests::{BACKSPACE, END, HOME, Seat, exclusive, units};
 
 use super::*;
@@ -46,6 +46,33 @@ impl Seat {
             )
         })
         .unwrap()
+    }
+}
+
+#[test]
+fn a_letter_has_one_place_for_the_caret_and_the_screen_reader() {
+    let _guard = exclusive();
+    for text in ["ab שלום 12", "שלום ab 12", "plain text"] {
+        let seat = Seat::open("TextField", "", 300., text, false);
+        let layout = seat.page.snapshot().unwrap().layout;
+        let speech = drawn(layout, seat.edit(), |field| field.speech(true, words)).unwrap().unwrap();
+        let rows = seat.rows();
+        let mut at = 0;
+        for (run, line) in speech.runs.runs().zip(&speech.lines) {
+            let line = line.as_ref().unwrap();
+            for letter in &line.characters {
+                let frame = rows.frame(at..at + 1, false);
+                let x = if run.is_backwards {
+                    line.frame.x + line.frame.width - letter.x - letter.width
+                } else {
+                    line.frame.x + letter.x
+                };
+                assert!((frame.x - x).abs() < 0.6, "{text} {at}: {frame:?} {x}");
+                assert!((frame.width - letter.width).abs() < 0.6, "{text} {at}: {frame:?} {letter:?}");
+                at += 1;
+            }
+        }
+        assert_eq!(at, units(text));
     }
 }
 

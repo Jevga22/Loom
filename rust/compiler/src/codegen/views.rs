@@ -229,7 +229,15 @@ fn collect_free_expr(names: &[&str], e: &Ast, bound: &HashSet<String>, found: &m
             collect_free_expr(names, b, bound, found);
             collect_free_expr(names, c, bound, found);
         }
-        Ast::Call(_, args, _) => args.iter().for_each(|a| collect_free_expr(names, a, bound, found)),
+        Ast::Call(call, args, _) => {
+            if let Some(owner) = crate::ops::method_owner(call)
+                && names.contains(&owner)
+                && !bound.contains(owner)
+            {
+                found.insert(owner.to_owned());
+            }
+            args.iter().for_each(|a| collect_free_expr(names, a, bound, found));
+        }
         Ast::Lambda(params, body, _) => {
             let mut inner = bound.clone();
             inner.extend(params.iter().cloned());

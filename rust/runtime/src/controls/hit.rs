@@ -197,6 +197,7 @@ pub struct HitWalk {
     ancestors: Vec<u32>,
     pub(crate) panel_point: Option<Point>,
     pub(crate) panel_hits: Vec<Hit>,
+    by_own_paint: bool,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -942,7 +943,7 @@ impl HitWalk {
         if self.painted_children(tree, &node, content, budget) {
             return true;
         }
-        inside && in_shape(&node, inner) && node.paints_at(inner)
+        inside && in_shape(&node, inner) && if self.by_own_paint { node.paints_itself } else { node.paints_at(inner) }
     }
 
     fn header_cover(&mut self, tree: &HitTree<'_>, node: &HitNode, p: Point) -> Option<usize> {
@@ -1006,7 +1007,11 @@ impl HitWalk {
         is_raised: impl Fn(u32) -> bool,
     ) -> bool {
         let mut budget = tree.nodes.len();
-        self.foreground_hit_at(tree, root, point, &is_raised, &mut budget)
+        // Raised content takes a press with a gesture even where its box draws nothing.
+        self.by_own_paint = true;
+        let hit = self.foreground_hit_at(tree, root, point, &is_raised, &mut budget);
+        self.by_own_paint = false;
+        hit
     }
 
     fn foreground_hit_at(

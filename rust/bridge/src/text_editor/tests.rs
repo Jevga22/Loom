@@ -67,59 +67,103 @@ fn read(answer: LoomBridgeAnswer) -> Vec<u8> {
 
 fn text(id: u64) -> String {
     with(id, |kept: &Kept| {
-        let editor = kept.lock().unwrap();
+        let editor = kept.0.lock().unwrap();
         editor.layout.text().string(0..editor.layout.text().len())
     })
     .unwrap()
 }
 
+fn speller() -> u64 {
+    let id = crate::spelling::given(b"SET UTF-8\n", b"3\nhi\nthe\nworld\n").id;
+    let letters: Vec<u16> = "the".encode_utf16().collect();
+    find::<loom_spelling::Speller>(id).unwrap().settled(&letters, &loom_spelling::Turn::whole(&letters));
+    id
+}
+
+fn stands(id: u64, token: u64, caret: usize, range: std::ops::Range<usize>) -> bool {
+    loop {
+        let bytes = read(correction(id, token, 0, caret, range.clone()));
+        match u32::from_le_bytes(bytes[..4].try_into().unwrap()) {
+            0 => std::thread::yield_now(),
+            state => return state == 1,
+        }
+    }
+}
+
 #[test]
 fn pending_corrections_and_marks_follow_the_live_editor() {
+    let speller = speller();
     let id = opened("🦆\nteh, ", 100.);
-    let first = completed(id, 8, true);
-    assert_eq!((first.start, first.length), (3, 5));
+    let first = completed(id, 8, true, speller);
+    assert_eq!((first.start, first.length), (3, 3));
+    assert_eq!(completed(id, 8, true, 0).token.id, 0);
     edit(id, |editor| editor.marks.checked(Span::new(0, 8), &[1, 3, 3, 0]));
     let live = open(id, &[]).id;
     read(lay(live, &typed(state(0..0, "🦆\nteh, wo", 100.))));
     assert_eq!(mark(live, 6).spelling, Span::new(3, 3));
     assert_eq!(mark(id, 6).spelling, Span::default());
-    let waiting = completed(live, 10, false);
-    assert_eq!((waiting.start, waiting.length), (3, 5));
-    assert!(correction(live, waiting.token.id, 10, 3..6));
-    assert_eq!(completed(live, 10, false).token.id, 0);
-    assert!(!correction(live, waiting.token.id, 6, 3..6));
+    let waiting = completed(live, 10, false, speller);
+    assert_eq!((waiting.start, waiting.length), (3, 3));
+    assert!(stands(live, waiting.token.id, 10, 3..6));
+    assert_eq!(completed(live, 10, false, speller).token.id, 0);
+    assert!(!stands(live, waiting.token.id, 6, 3..6));
     read(lay(live, &typed(state(6..7, "!", 100.))));
-    assert!(!correction(live, waiting.token.id, 10, 3..6));
+    assert!(!stands(live, waiting.token.id, 10, 3..6));
     read(lay(live, &typed(state(6..7, ",", 100.))));
-    assert!(correction(live, first.token.id, 10, 3..6));
+    assert!(stands(live, first.token.id, 10, 3..6));
     corrected(live, first.token.id, 3..6);
-    let refused = completed(live, 8, true).token.id;
-    assert!(!correction(live, refused, 8, 3..6));
+    assert_eq!(completed(live, 8, true, speller).token.id, 0);
     edit(live, |editor| editor.corrections.forget_places());
-    let kept = completed(live, 8, true).token.id;
-    assert!(!correction(live, kept, 8, 3..6));
-    for handle in [first.token.id, waiting.token.id, refused, kept, live, id] { assert!(free(handle)) }
+    assert_eq!(completed(live, 8, true, speller).token.id, 0);
+    for handle in [first.token.id, waiting.token.id, live, id, speller] { assert!(free(handle)) }
 }
 
 #[test]
 fn a_late_correction_requires_the_same_utf16_context_through_the_space() {
+    let speller = speller();
     let id = opened("Hi. Wrold,  ", 100.);
-    let place = completed(id, 11, true);
-    assert_eq!((place.start, place.length), (0, 11));
-    assert_eq!(completed(id, 12, true).token.id, 0);
-    assert!(!correction(id, place.token.id, 10, 4..9));
-    assert!(correction(id, place.token.id, 12, 4..9));
+    let place = completed(id, 11, true, speller);
+    assert_eq!((place.start, place.length), (4, 5));
+    assert_eq!(completed(id, 12, true, speller).token.id, 0);
+    assert!(!stands(id, place.token.id, 10, 4..9));
+    assert!(stands(id, place.token.id, 12, 4..9));
     for (range, replacement) in [(2..3, ","), (2..3, "."), (10..11, "\t")] {
         read(lay(id, &typed(state(range, replacement, 100.))));
-        assert_eq!(correction(id, place.token.id, 12, 4..9), replacement == ".");
+        assert_eq!(stands(id, place.token.id, 12, 4..9), replacement == ".");
     }
     assert!(free(place.token.id) && free(id));
     let id = opened(&("x".repeat(605) + " teh "), 100.);
-    let place = completed(id, 610, true);
-    assert_eq!((place.start, place.length), (10, 600));
-    read(lay(id, &typed(state(0..1, "z", 100.))));
-    assert!(correction(id, place.token.id, 610, 606..609));
-    assert!(free(place.token.id) && free(id));
+    let place = completed(id, 610, true, speller);
+    assert_eq!((place.start, place.length), (606, 3));
+    for (at, still) in [(0, true), (9, true), (10, false)] {
+        read(lay(id, &typed(state(at..at + 1, "z", 100.))));
+        assert_eq!(stands(id, place.token.id, 610, 606..609), still);
+    }
+    assert!(free(place.token.id) && free(id) && free(speller));
+}
+
+#[test]
+fn the_words_of_a_checked_part_are_rows_at_their_places_in_the_text() {
+    let speller = speller();
+    let id = opened("the\nwrold the wrold", 200.);
+    let (mut rows, pending) = checked(id, speller, Span::new(4, 15), None).unwrap();
+    assert!(!pending);
+    assert_eq!(rows, [1, 0, 4, 5, 1, 0, 14, 5]);
+    assert_eq!(text_checking::classify(&mut rows, None, 19).0, 2);
+    assert_eq!(rows, [1, 4, 5, 0, 1, 14, 5, 0]);
+    let (mut rows, _) = checked(id, speller, Span::new(4, 15), Some(19)).unwrap();
+    assert_eq!(text_checking::classify(&mut rows, Some(19), 19), (1, Some(Span::new(14, 5))));
+    assert!(checked(id, 0, Span::new(0, 3), None).is_none());
+    assert_eq!(checked(id, speller, Span::default(), None), Some((vec![], false)));
+    let loading = crate::spelling::given(b"SET UTF-8\n", b"1\nthe\n").id;
+    let turn = |letters| loom_spelling::Turn::whole(letters);
+    let letters: Vec<u16> = "wrold".encode_utf16().collect();
+    find::<loom_spelling::Speller>(loading).unwrap().check(&letters, &turn(&letters));
+    assert_eq!(checked(id, loading, Span::default(), None), Some((vec![], true)));
+    find::<loom_spelling::Speller>(loading).unwrap().run();
+    assert_eq!(checked(id, loading, Span::default(), None), Some((vec![], false)));
+    assert!(free(loading));
+    assert!(free(id) && free(speller));
 }
 
 #[test]

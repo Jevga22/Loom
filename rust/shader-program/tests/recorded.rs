@@ -253,8 +253,25 @@ fn cost_before_paid_samples(program: &Program, metal: &str, cost: f64, swift: f6
     if pays && extra >= 200. && extra % 200. == 0. { swift } else { cost }
 }
 
+fn before_density(wgsl: &str) -> String {
+    let covered = "fn loom_covered(color: vec4<f32>) -> vec4<f32> {\n    let shown = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));\n    return min(shown, vec4<f32>(shown.a));\n}\n\n";
+    let corners =
+        "    return LoomVertexOut(vec4<f32>(corner * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0));\n";
+    let placed = "    let pixels = u.origin + corner * u.size * u.scale;\n    let clip = pixels / max(u.targetSize, vec2<f32>(1.0)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);\n    return LoomVertexOut(vec4<f32>(clip, 0.0, 1.0));\n";
+    let shared = wgsl
+        .replace("    density: vec2<f32>,\n", "")
+        .replace("u.density", "u.scale")
+        .replace(covered, "")
+        .replace(corners, placed);
+    let line = |line: &str| match line.split_once("return loom_covered(") {
+        Some((indent, color)) => format!("{indent}return {};\n", color.strip_suffix(");").unwrap()),
+        None => format!("{line}\n"),
+    };
+    shared.lines().map(line).collect()
+}
+
 fn runs(program: &Program, rounds: usize, swift_cost: &str) -> String {
-    let (metal, wgsl) = (program.metal_source("s").unwrap(), program.wgsl_source().unwrap());
+    let (metal, wgsl) = (program.metal_source("s").unwrap(), before_density(&program.wgsl_source().unwrap()));
     let (cost, run) = cpu(program, rounds).unwrap_or_else(|error| (0., format!("!{error}")));
     let swift = f64::from_bits(u64::from_str_radix(swift_cost, 16).unwrap());
     let cost = cost_before_paid_samples(program, &metal, cost, swift).to_bits();

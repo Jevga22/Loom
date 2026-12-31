@@ -123,10 +123,63 @@ pub struct FieldTextRuns {
     words: Vec<u8>,
 }
 
+pub fn without_spaces(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(ch as u32,
+            0x0e00..=0x0eff | 0x1000..=0x109f | 0x1780..=0x17ff | 0x3040..=0x30ff |
+            0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3ffff
+        ) && ch.is_alphabetic()
+    })
+}
+
+fn letters<'a>(text: &'a str, mut before: Option<WordPart<'a>>) -> &'a str {
+    let mut parts = loom_strings::characters(text).map(WordPart::new).peekable();
+    let mut end = 0;
+    while let Some(part) = parts.next() {
+        if part.run(before, parts.peek().copied()) != Some(WordRun::Letters) {
+            break;
+        }
+        end += part.text.len();
+        before = Some(part);
+    }
+    &text[..end]
+}
+
+struct Cuts<W> {
+    words: W,
+    found: std::iter::Peekable<std::vec::IntoIter<usize>>,
+    start: usize,
+}
+
+impl<W: Fn(&str) -> Vec<usize>> Cuts<W> {
+    #[cold]
+    fn starts_word(&mut self, part: WordPart<'_>, offset: usize, run: Option<&str>) -> bool {
+        if let Some(run) = run {
+            self.found = if without_spaces(run) { (self.words)(run) } else { Vec::new() }.into_iter().peekable();
+            self.start = offset;
+            return true;
+        }
+        let at = offset - self.start;
+        while self.found.next_if(|&cut| cut < at).is_some() {}
+        self.found.next_if_eq(&at).is_some() && part.is_word_body()
+    }
+}
+
 impl FieldTextRuns {
     const MAX: usize = u8::MAX as usize;
 
-    pub fn new(text: &str, line_starts: &[usize], mut is_backwards: impl FnMut(usize, Range<usize>) -> bool) -> Self {
+    pub fn new(text: &str, line_starts: &[usize], is_backwards: impl FnMut(usize, Range<usize>) -> bool) -> Self {
+        Self::with_dictionary(text, line_starts, |_| Vec::new(), is_backwards)
+    }
+
+    pub fn with_dictionary(
+        text: &str,
+        line_starts: &[usize],
+        words: impl Fn(&str) -> Vec<usize>,
+        mut is_backwards: impl FnMut(usize, Range<usize>) -> bool,
+    ) -> Self {
+        let asks = text.bytes().any(|byte| byte >= 0xe0) && without_spaces(text);
+        let mut cuts = asks.then(|| Cuts { words, found: Vec::new().into_iter().peekable(), start: 0 });
         let mut runs = Self {
             starts: Vec::with_capacity(line_starts.len().min(text.len() + 1)),
             bytes: 0,
@@ -159,6 +212,10 @@ impl FieldTextRuns {
             }
             let word = part.run(previous, parts.peek().copied());
             let mut starts_word = word.is_some() && word != followed;
+            if let Some(cuts) = cuts.as_mut().filter(|_| word.is_some()) {
+                let run = starts_word.then(|| letters(&text[runs.bytes..], previous));
+                starts_word = cuts.starts_word(part, offset, run);
+            }
             previous = Some(part);
             followed = word;
             let mut rest = part.text;

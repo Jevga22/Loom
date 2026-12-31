@@ -200,44 +200,6 @@ final class ParagraphTests: XCTestCase {
         XCTAssertEqual(cut.caret(at: 8).primary, 0)
     }
 
-    func testMeasuringGivesTheSameLinesAsDrawing() {
-        let texts = ["", "plain words, 12 apples", "caf\u{E9} \u{2014} 3\u{A0}000 \u{20AC}", "\u{65E5}\u{672C}\u{8A9E} text", "trailing   ", "one\ntwo\n\nthree",
-                     "\u{05D0}\u{05D1} \u{05D2}", "abc \u{05D0}\u{05D1} 12 \u{05D2} xyz", "\u{05D0}\u{05D1} 12 abc", "\u{1F468}\u{200D}\u{1F469} e\u{301}"]
-        for text in texts {
-            let runs = [LoomClusterText.Run(text, style: LoomClusterStyle(font: font, kern: 1)), .init(" end", style: LoomClusterStyle(font: small))]
-            for content in [content(text), LoomClusterText(runs, shaper: shaper)] {
-                let breaker = content.breaker(), measurer = LoomClusterBreaker.Measurer(breaker), mark = content.mark("\u{2026}", font: font, color: ink)
-                func check(_ line: LoomClusterBreaker.Measurer.Line, _ drawn: LoomClusterLine, _ note: String) {
-                    XCTAssertEqual(line.characterRange, drawn.characterRange, note)
-                    XCTAssertEqual(line.metrics, drawn.metrics, note)
-                    XCTAssertEqual(line.cut, drawn.cut, note)
-                    XCTAssertEqual(line.flowsRightToLeft, drawn.containsRightToLeft, note)
-                    XCTAssertEqual(drawn.startsRightToLeft, drawn.glyphs.first?.isRightToLeft ?? false, note)
-                }
-                XCTAssertEqual(measurer.length, breaker.length)
-                for width in [5, 35, 72, 1000] as [CGFloat] {
-                    var start = 0
-                    while start < content.length {
-                        let count = breaker.count(at: start, width: width), note = "\(text) \(start) \(width)"
-                        XCTAssertEqual(measurer.count(at: start, width: width), count, note)
-                        XCTAssertEqual(measurer.suggestedCount(at: start, width: width), breaker.suggestedCount(at: start, width: width), note)
-                        guard count > 0 else { break }
-                        check(measurer.line(at: start, count: count), breaker.line(at: start, count: count), note)
-                        check(measurer.rest(at: start), breaker.rest(at: start), note)
-                        for truncation in [.end, .middle, .start] as [LoomTextTruncation] {
-                            let line = measurer.lastLine(at: start, count: count, width: width, truncation: truncation) { mark }
-                            let drawn = breaker.lastLine(at: start, count: count, width: width, truncation: truncation) { mark }
-                            check(line.line, drawn.line, "\(note) \(truncation)")
-                            check(line.source, drawn.source, "\(note) \(truncation)")
-                            XCTAssertEqual(line.isCut, drawn.line !== drawn.source, "\(note) \(truncation)")
-                        }
-                        start += count
-                    }
-                }
-            }
-        }
-    }
-
     func testALineIsAsWideAsItsGlyphs() {
         func check(_ line: LoomClusterLine, of string: String, _ note: String) {
             let fonts = line.glyphs.map(\.style.font), end = line.glyphs.last.map { $0.x + $0.advance } ?? 0

@@ -73,6 +73,18 @@ fn unified(values: &[&Typed]) -> Scalar {
     pool.next().map_or(Scalar::Float, |v| v.t.scalar)
 }
 
+fn common_type(a: &Typed, b: &Typed) -> Type {
+    if a.t == b.t {
+        return a.t;
+    }
+    let numeric = |t: Type| (t.is_scalar() || t.is_vector()) && t.scalar != Scalar::Bool;
+    if !numeric(a.t) || !numeric(b.t) {
+        return a.t;
+    }
+    let size = if a.t.is_scalar() { b.t.size } else { a.t.size };
+    Type::vector(unified(&[a, b]), size)
+}
+
 fn fold(op: Binary, x: &E, y: &E) -> Option<E> {
     use Binary::*;
     match (x, y) {
@@ -425,17 +437,7 @@ impl<'t, 'a> Checker<'t, 'a> {
             Expr::Ternary(c, a, b) => {
                 let cond = self.condition(*c)?;
                 let (x, y) = (self.expr(*a)?, self.expr(*b)?);
-                let mut t = x.t;
-                if t != y.t {
-                    if x.literal && !y.literal {
-                        t = y.t;
-                    } else if x.literal == y.literal && (t.scalar == Scalar::Float || y.t.scalar == Scalar::Float) {
-                        if t.size < y.t.size {
-                            t = y.t;
-                        }
-                        t.scalar = Scalar::Float;
-                    }
-                }
+                let t = common_type(&x, &y);
                 Typed::new(select(cond, coerce(x, t, self.at(*a))?, coerce(y, t, self.at(*b))?), t)
             }
             Expr::List(_) => return Err(loc.error("a { … } list initialises an array or a variable")),
@@ -550,7 +552,7 @@ impl<'t, 'a> Checker<'t, 'a> {
                     return Err(loc.error("select takes the value when false, the value when true and a bool"));
                 };
                 let (a, b, c) = (self.expr(no)?, self.expr(yes)?, self.expr(test)?);
-                let t = if a.literal || a.t.is_scalar() && b.t.is_vector() { b.t } else { a.t };
+                let t = common_type(&a, &b);
                 if !c.t.is_vector() {
                     if c.t != Type::BOOL {
                         return Err(self.at(test).error(format!("a condition is a bool; got {}", c.t)));

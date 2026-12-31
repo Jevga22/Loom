@@ -66,7 +66,7 @@ final class TextEditorEventsTests: XCTestCase {
 
         init(_ lines: TextEditorLines, width: CGFloat, alignment: Bool) {
             size = CGSize(width: width + 8, height: 160)
-            super.init(lines, history: TextEditorUndoStack(), attributes: [.font: LoomFont.systemFont(ofSize: 13)], substitutions: .init(quote: false, dash: false, correction: false, replacement: false))
+            super.init(lines, history: TextEditorUndoStack(), attributes: [.font: LoomFont.systemFont(ofSize: 13)])
             caretBlinkInterval = 0
             scrollsWithinBounds = true
             textInset = CGSize(width: 4, height: 3)

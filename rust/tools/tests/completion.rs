@@ -267,6 +267,20 @@ fn a_loop_offers_its_own_modifiers() {
 }
 
 #[test]
+fn hover_describes_a_parameter_of_a_one_line_function_where_it_is_declared() {
+    let mut client = Client::new(Host::default());
+    let functions = "func angle(a) = a\nfunc turn(";
+    for (list, expected) in [
+        ("len‸gth, y) = length + y", "let length *state · This Document*"),
+        ("an‸gle, y) = angle + y", "let angle *state · This Document*"),
+        ("x, y‸) = x + y", "let y *state · This Document*"),
+        ("len‸gth, y) { return length + y }", "let length *state · This Document*"),
+    ] {
+        assert_eq!(client.hover(&format!("{functions}{list}\nText(\"a\")")), expected, "{list}");
+    }
+}
+
+#[test]
 fn hover_describes_the_name_under_the_pointer() {
     let mut client = Client::new(Host::default());
     for (source, expected) in [
@@ -2351,6 +2365,7 @@ fn names_below_an_open_bracket_stay_known() {
         "type Point {\n    x: number",
         "enum Side {\n    left",
         "state list = [1, 2",
+        "func area(width, height) = [width, hei",
     ] {
         for (below, expected) in [
             ("component Row(kind) { Text(kind) }\n\nRo‸w(1)", "Row(kind)"),

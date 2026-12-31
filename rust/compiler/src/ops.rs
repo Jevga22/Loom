@@ -227,6 +227,11 @@ pub enum EachOp {
     GroupBy,
 }
 
+pub(crate) fn method_owner(call: &str) -> Option<&str> {
+    let (path, method) = call.rsplit_once('.')?;
+    (Builtin::named(method).is_some() || EachOp::named(method).is_some()).then(|| path.split('.').next()).flatten()
+}
+
 impl EachOp {
     pub fn named(name: &str) -> Option<EachOp> {
         Some(match name {

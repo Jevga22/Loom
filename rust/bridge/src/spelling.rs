@@ -2,7 +2,88 @@
 
 use crate::{DONE, LoomBridgeAnswer, REFUSED_ANSWER, bytes, find, keep};
 use loom_spelling::{Check, QuoteMarks, Script, Speller, Surroundings, SystemChecker, Turn};
-use std::{sync::Arc, thread};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock, Weak},
+    thread,
+};
+
+const MOST_GUESSES: usize = 8;
+
+pub(crate) fn look(speller: u64, text: &[u16], turn: &Turn) -> Option<(Vec<Range<usize>>, bool)> {
+    let check = checked(&find::<Speller>(speller)?, text, turn);
+    let mut wrong = check.misspellings;
+    wrong.extend(check.typed);
+    Some((wrong, check.is_busy))
+}
+
+pub(crate) fn checked(speller: &Arc<Speller>, text: &[u16], turn: &Turn) -> Check {
+    let check = speller.check(text, turn);
+    if check.is_waiting {
+        let speller = speller.clone();
+        thread::spawn(move || tell(speller.run()));
+    }
+    check
+}
+
+pub(crate) type Search = OnceLock<(Vec<Vec<u16>>, Vec<u16>)>;
+pub(crate) type Asked = Option<(Vec<u16>, Arc<Search>)>;
+
+struct Promise(Weak<Search>);
+
+impl Drop for Promise {
+    fn drop(&mut self) {
+        if let Some(search) = self.0.upgrade() {
+            let _ = search.set(Default::default());
+        }
+    }
+}
+
+pub(crate) fn search(speller: Option<Arc<Speller>>, word: Vec<u16>) -> Arc<Search> {
+    let search = Arc::new(Search::new());
+    let promise = Promise(Arc::downgrade(&search));
+    let _ = thread::Builder::new().spawn(move || {
+        let (Some(speller), Some(search)) = (speller, promise.0.upgrade()) else { return };
+        let (found, meant) = speller.corrections(&word, MOST_GUESSES);
+        let _ = search.set((found, meant.unwrap_or_default()));
+    });
+    search
+}
+
+pub(crate) const SEARCHING: u32 = 0;
+pub(crate) const ANSWERED: u32 = 1;
+pub(crate) const FALLEN: u32 = 2;
+
+pub(crate) fn lines(search: &Search) -> Vec<u32> {
+    let Some((found, meant)) = search.get() else { return vec![SEARCHING] };
+    let units = [meant].into_iter().chain(found).flat_map(|line| line.iter().map(|&unit| u32::from(unit)).chain([0x0A]));
+    [ANSWERED].into_iter().chain(units).collect()
+}
+
+pub(crate) fn guesses(asked: &mut Asked, speller: u64, word: &[u16]) -> Vec<u32> {
+    match asked {
+        Some((known, search)) if known == word => {
+            let found = lines(search);
+            if found[0] == ANSWERED {
+                *asked = None;
+            }
+            return found;
+        }
+        Some((_, search)) if search.get().is_none() => {}
+        _ => *asked = Some((word.to_vec(), search(find(speller), word.to_vec()))),
+    }
+    vec![SEARCHING]
+}
+
+pub(crate) fn accept(speller: u64, word: &[u16], keeps: bool) -> Option<usize> {
+    let speller = find::<Speller>(speller)?;
+    let work = if keeps { speller.learn_word(word) } else { speller.ignore(word) };
+    tell(work.faults);
+    if work.jobs > 0 {
+        thread::spawn(move || tell(speller.run()));
+    }
+    Some(work.revision)
+}
 
 pub fn open_speller(system: Option<Arc<dyn SystemChecker>>) -> u64 {
     keep(|_| 0, || Some(Speller::new(Surroundings::current(), system))).id
@@ -13,6 +94,7 @@ pub(crate) fn given(affixes: &[u8], words: &[u8]) -> LoomBridgeAnswer {
     keep(|_| 0, || Some(Speller::of(Script::Latin, loom_spelling::Dictionary::read(affixes, words)?)))
 }
 
+#[cfg(test)]
 pub(crate) fn check(speller: u64, text: Option<&[u16]>, turn: &Turn, waits: bool) -> LoomBridgeAnswer {
     numbers(|| {
         let text = text.filter(|text| u32::try_from(text.len()).is_ok())?;
@@ -23,27 +105,6 @@ pub(crate) fn check(speller: u64, text: Option<&[u16]>, turn: &Turn, waits: bool
         out.extend(found.misspellings.iter().flat_map(|range| [range.start as u32, range.end as u32]));
         Some(out)
     })
-}
-
-pub(crate) fn spelling_word(speller: u64, text: Option<&[u16]>, limit: usize, accepts: bool, keeps: bool) -> LoomBridgeAnswer {
-    if accepts {
-        numbers(|| {
-            let (speller, text) = (find::<Speller>(speller)?, text?);
-            let work = if keeps { speller.learn_word(text) } else { speller.ignore(text) };
-            tell(work.faults);
-            if work.jobs > 0 {
-                thread::spawn(move || tell(speller.finish()));
-            }
-            Some(vec![work.revision as u32])
-        })
-    } else {
-        numbers(|| {
-            let (speller, text) = (find::<Speller>(speller)?, text?);
-            let (found, meant) = speller.corrections(text, limit);
-            let lines = [meant.unwrap_or_default()].into_iter().chain(found);
-            Some(lines.flat_map(|line| line.into_iter().chain([0x0A])).map(u32::from).collect())
-        })
-    }
 }
 
 pub(crate) fn inspect(speller: &Speller, text: &[u16], turn: &Turn, waits: bool) -> Check {
@@ -59,7 +120,7 @@ fn tell(faults: Vec<String>) {
     }
 }
 
-fn numbers(work: impl FnOnce() -> Option<Vec<u32>>) -> LoomBridgeAnswer {
+pub(crate) fn numbers(work: impl FnOnce() -> Option<Vec<u32>>) -> LoomBridgeAnswer {
     bytes(|| Some(work()?.into_iter().flat_map(u32::to_le_bytes).collect()))
 }
 
@@ -133,8 +194,43 @@ mod tests {
         kept.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect()
     }
 
-    fn lines(answer: LoomBridgeAnswer) -> String {
-        take(answer).into_iter().map(|unit| char::from_u32(unit).unwrap()).collect()
+    fn found(search: &Search) -> (Vec<Vec<u16>>, Vec<u16>) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while search.get().is_none() && std::time::Instant::now() < end {
+            thread::yield_now();
+        }
+        search.get().expect("the search never answered").clone()
+    }
+
+    fn lines(speller: u64, word: &str) -> String {
+        let (guesses, meant) = found(&search(find(speller), units(word)));
+        let lines = [meant].into_iter().chain(guesses.into_iter().take(1));
+        lines.map(|line| String::from_utf16_lossy(&line) + "\n").collect()
+    }
+
+    #[test]
+    fn a_search_of_a_speller_that_is_gone_answers_with_nothing() {
+        assert_eq!(found(&search(None, units("wrold"))), Default::default());
+    }
+
+    #[test]
+    fn guesses_are_asked_once_and_given_once() {
+        let speller = given(b"SET UTF-8\nTRY aehlorstw\n", b"2\nhello\nworld\n").id;
+        let mut asked = None;
+        find::<Speller>(speller).unwrap().settled(&units("wrold"), &Turn::whole(&units("wrold")));
+        let world: Vec<u32> = [ANSWERED].into_iter().chain("world\nworld\n".encode_utf16().map(u32::from)).collect();
+        assert_eq!(guesses(&mut asked, speller, &units("wrold")), [SEARCHING]);
+        found(&asked.as_ref().unwrap().1);
+        assert_eq!(guesses(&mut asked, speller, &units("wrold")), world);
+        assert!(asked.is_none());
+        assert_eq!(guesses(&mut asked, speller, &units("wrold")), [SEARCHING]);
+        found(&asked.as_ref().unwrap().1);
+        assert_eq!(guesses(&mut asked, speller, &units("helo")), [SEARCHING]);
+        assert_eq!(asked.take().map(|(word, _)| word), Some(units("helo")));
+        asked = Some((units("wrold"), Arc::default()));
+        assert_eq!(guesses(&mut asked, speller, &units("helo")), [SEARCHING]);
+        assert_eq!(asked.map(|(word, _)| word), Some(units("wrold")));
+        assert!(free(speller));
     }
 
     #[test]
@@ -149,16 +245,16 @@ mod tests {
         assert_eq!(whole(false), whole(true));
         let typing = Turn { caret: 14, ..Turn::whole(&text) };
         assert_eq!(take(check(speller, Some(&text), &typing, false)), [1, 0, 0, 37, 13, 18, 25, 30]);
-        for (word, found) in [("wrold", "world\nworld\n"), ("Wrold", "\nWorld\n"), ("One, Wrold ", "\nWorld\n"), ("One. Wrold ", "World\nWorld\n"), ("a wrold, ", "world\nworld\n"), ("the :wrold: ", "\n"), ("the @wrold ", "\n"), ("", "\n")] {
-            assert_eq!(lines(spelling_word(speller, Some(&units(word)), 1, false, false)), found, "{word}");
+        for (word, expected) in [("wrold", "world\nworld\n"), ("Wrold", "\nWorld\n"), ("One, Wrold ", "\nWorld\n"), ("One. Wrold ", "World\nWorld\n"), ("a wrold, ", "world\nworld\n"), ("the :wrold: ", "\n"), ("the @wrold ", "\n"), ("", "\n")] {
+            assert_eq!(lines(speller, word), expected, "{word}");
         }
-        assert_eq!(take(spelling_word(speller, Some(&units("wrold")), 0, true, false)), [2]);
-        assert_eq!(take(spelling_word(speller, Some(&units("wrold")), 0, true, true)), [3]);
+        assert_eq!(accept(speller, &units("wrold"), false), Some(2));
+        assert_eq!(accept(speller, &units("wrold"), true), Some(3));
         assert_eq!(whole(false)[6..], [19, 30]);
         assert!(free(speller));
-        for answer in [spelling_word(speller, Some(&text), 0, true, true), spelling_word(speller, Some(&text), 1, false, false), check(speller, Some(&text), &Turn::whole(&text), true)] {
-            assert_eq!(answer.state, REFUSED);
-        }
+        assert_eq!(accept(speller, &text, true), None);
+        assert_eq!(found(&search(find(speller), text.clone())), Default::default());
+        assert_eq!(check(speller, Some(&text), &Turn::whole(&text), true).state, REFUSED);
         assert_ne!(opened.state, FAILED);
     }
 }

@@ -158,7 +158,7 @@ pub fn choose<'a, T>(
 ) -> Vec<&'a T> {
     let is_ours = |tag: &str| Script::of_tag(tag) == Some(script);
     let best = |wanted: &str| {
-        if let Some(file) = files.get(wanted) {
+        if let Some(file) = files.get(wanted).filter(|_| is_ours(wanted)) {
             return Some(file);
         }
         let own = language(wanted);
@@ -187,11 +187,17 @@ pub fn choose<'a, T>(
         return Vec::new();
     }
     let mut used = HashSet::new();
-    let mut chosen: Vec<_> = own
-        .into_iter()
-        .filter(|wanted| used.insert(language(wanted)))
-        .filter_map(|wanted| best(wanted))
-        .collect();
+    let mut chosen = Vec::new();
+    for wanted in own {
+        let code = language(wanted);
+        let english = code == "en";
+        if used.insert(code) && let Some(file) = best(wanted) {
+            if english {
+                chosen.truncate(MOST_LANGUAGES - 1);
+            }
+            chosen.push(file);
+        }
+    }
     let english = || best("en_US");
     if chosen.is_empty() {
         if script == Script::Latin {

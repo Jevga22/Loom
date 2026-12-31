@@ -53,104 +53,43 @@ final class TextLayout {
     let ellipsisAt: Int?
     private let servedWidths: Range<CGFloat>?
     fileprivate var stamp = 0
-
-    init(_ key: Typesetter.Key, headerWidths: [CGFloat?] = [], type: Typesetter) {
-        let shaper = type.shaper, split = type.split(key.spans), text = split.text, breaker = split.breaker
+    init(_ key: Typesetter.Key, titles: [CGFloat?] = [], shaper: HostTextShaper, rows: inout [LoomLaidLine]) {
         let face = key.base ?? key.spans.first?.face ?? Face(family: "", size: 13, weight: 400)
         self.face = face
-        let metrics = shaper.metrics(face)
-        ascent = metrics.ascent
-        descent = metrics.descent
-        let grid: LoomLineGrid
-        if key.inField {
-            grid = LoomLineGrid(LoomFieldLine(ascent: CGFloat(ascent), descent: CGFloat(descent)))
-        } else if let height = key.lineHeight {
-            grid = LoomLineGrid(ascent: CGFloat(ascent), descent: CGFloat(descent), fixedHeight: CGFloat(height))
-        } else {
-            let line = CGFloat((ascent + descent).rounded(.down))
-            grid = LoomLineGrid(height: line, spacing: LoomTextBaseline.spacing(lineHeight: line))
+        let ask = LoomLayAsk(width: key.width, indent: key.indent, line_height: key.lineHeight ?? -1, limit: UInt32(clamping: max(0, key.limit)),
+                             cut: UInt8(key.truncation.rawValue), indents_from_right: key.indentsFromRight, editing: key.editing, in_field: key.inField)
+        let borrowed = loom_ink_begin()
+        defer { if borrowed { loom_ink_end() } }
+        for span in key.spans where span.face.features != 0 { _ = shaper.metrics(span.face) }
+        let quotes = zip(key.quotes, titles).map { quoted, title in
+            LoomLayQuote(start: UInt32(quoted.range.location), end: UInt32(NSMaxRange(quoted.range)), space: quoted.quote.space,
+                         title: Double(title ?? 0), header: quoted.quote.header != nil)
         }
-        lineHeight = grid.lineHeight
-        height = Double(grid.advance)
-        let width = CGFloat(key.width), shortens = key.truncation == .middle || key.truncation == .start
-        let limit = key.limit > 0 ? key.limit : shortens ? 1 : Int.max
-        let measurer = LoomClusterBreaker.Measurer(breaker)
-        var lastRoom = width
-        func last(_ start: Int, _ count: Int, _ room: CGFloat) -> (line: LoomClusterBreaker.Measurer.Line, source: LoomClusterBreaker.Measurer.Line, isCut: Bool) {
-            lastRoom = room
-            return measurer.lastLine(at: start, count: count, width: room, truncation: key.truncation.cut) {
-                type.split([Span(text: "\u{2026}", face: face)]).breaker.rest(at: 0)
-            }
-        }
-        let flowed: [LoomClusterBreaker.Measurer.Line]
-        var origins: [CGPoint], size: CGSize, breakWidth = width
-        indent = LoomFirstLineIndent(CGFloat(key.indent), in: width, fromRight: key.indentsFromRight)
-        if key.quotes.isEmpty {
-            var flow = LoomTextFlow<LoomClusterBreaker.Measurer.Line>(grid: grid, width: width, indent: indent)
-            breakWidth = key.truncation == .balance && limit == .max ? measurer.balancedWidth(width) : width
-            flow.wrap(measurer, breakWidth: breakWidth, limit: limit, clips: key.truncation == .clip) { start, count, room in
-                let fitted = last(start, count, room)
-                return (fitted.line, fitted.source)
-            }
-            (flowed, origins, size, truncated) = (flow.lines, flow.origins, flow.size, flow.truncated)
-            boxes = []
-        } else {
-            let layout = TextQuoteLayout(measurer, length: text.length, width: width, limit: limit, quotes: key.quotes.map { ($0.range, $0.quote) },
-                                         headerWidths: headerWidths, lineHeight: grid.lineHeight, spacing: grid.spacing, lift: 0,
-                                         clips: key.truncation == .clip) { start, _, room in
-                let fitted = last(start, measurer.count(at: start, width: room), room)
-                return (fitted.line, fitted.isCut)
-            }
-            (flowed, origins, truncated) = (layout.lines, layout.origins, layout.truncated)
-            size = CGSize(width: ceil(layout.width), height: layout.height)
-            boxes = layout.boxes
-        }
-        var kept: Range<CGFloat>? = CGFloat.leastNonzeroMagnitude..<CGFloat.infinity, quote = 0
-        var wider: [(range: NSRange, inset: CGFloat, room: CGFloat?)] = []
-        for (line, origin) in zip(flowed, origins) where line.cut == nil {
-            let start = line.characterRange.location
-            while quote < key.quotes.count, NSMaxRange(key.quotes[quote].range) <= start { quote += 1 }
-            let isQuoted = quote < key.quotes.count && key.quotes[quote].range.location <= start
-            let inset = (key.quotes.isEmpty && start == 0 ? indent.width : origin.x) + (isQuoted ? TextQuoteMetrics.gap : 0)
-            let widths = breaker.widths(keeping: [line.characterRange], at: min(breakWidth, .greatestFiniteMagnitude) - inset)
-            kept = kept.flatMap { kept in widths.map { max(kept.lowerBound, $0.lowerBound + inset)..<min(kept.upperBound, $0.upperBound + inset) } }
-            let room = widths.map { CGFloat(min(width, ceil($0.lowerBound + inset))) }
-            if size.width > 0, room ?? .infinity > size.width { wider.append((line.characterRange, inset, room)) }
-        }
-        size.width = breaker.size(size.width, width: width, keeping: wider)
-        let string = text.string
-        ellipsisAt = flowed.last.flatMap { last in
-            guard last.cut != nil else { return nil }
-            return min(text.length - 1, breaker.clusterEnd(at: last.characterRange.location, width: lastRoom))
-        }
-        var lines = flowed.map { line in
-            LoomParagraphLine(start: line.characterRange.location, end: NSMaxRange(line.characterRange),
-                              cut_start: line.cut?.lowerBound ?? 0, cut_end: line.cut?.upperBound ?? 0, has_cut: line.cut != nil)
-        }
-        if !lines.isEmpty { loom_paragraphs_project_lines(HostTextShaper.plain(string), &lines, lines.count) }
-        var bounds = lines.map { $0.start..<$0.end }
-        var cuts = lines.map { $0.has_cut ? $0.cut_start..<$0.cut_end : nil }
-        if key.editing, string.last?.isNewline == true, !truncated, bounds.count < limit {
-            let last = string.utf8.count
-            bounds.append(last..<last)
-            cuts.append(nil)
-            origins.append(CGPoint(x: 0, y: grid.baseline(origins.count)))
-            size.height += grid.advance
-        }
-        self.bounds = bounds
-        self.cuts = cuts
-        rightToLeft = key.editing ? LoomTextDirection.lines(string, starts: bounds.map(\.lowerBound)) : key.natural ? flowed.map(\.flowsRightToLeft) : []
+        var placed = [LoomLaidQuote](repeating: LoomLaidQuote(), count: quotes.count)
+        var answer: LoomLaidText
+        repeat {
+            TextBlock.push(key, face: face, ink: Ink(0, 0, 0))
+            answer = loom_text_lay_lines(ask, quotes, quotes.count, &rows, rows.count, &placed)
+            guard Int(answer.lines) > rows.count else { break }
+            rows = [LoomLaidLine](repeating: LoomLaidLine(), count: Int(answer.lines))
+        } while true
+        let lines = rows[..<Int(answer.lines)]
+        size = CGSize(width: answer.width, height: answer.height)
+        (truncated, lineHeight, height, ascent, descent) = (answer.truncated, CGFloat(answer.line_height), answer.advance, answer.ascent, answer.descent)
+        lineMetrics = lines.map { LoomLineMetrics(width: CGFloat($0.advance), trailingWhitespace: CGFloat($0.trailing), ascent: CGFloat($0.ascent), descent: CGFloat($0.descent), leading: 0) }
+        bounds = lines.map { Int($0.start)..<Int($0.end) }
+        cuts = lines.map { $0.cut ? Int($0.head)..<Int($0.tail) : nil }
+        baselines = lines.map(\.baseline)
+        insets = lines.map(\.x)
+        let middle = quotes.isEmpty ? (lines.first?.baseline ?? 0) - answer.advance / 2 : (answer.ascent - answer.descent) / 2
+        middles = lines.map { $0.baseline - middle }
+        rightToLeft = key.editing || key.natural ? lines.map(\.right_to_left) : []
+        runsRightToLeft = lines.contains(where: \.flows_right_to_left)
+        ellipsisAt = answer.ellipsis == UInt32.max ? nil : Int(answer.ellipsis)
         fillsWidth = key.editing
-        runsRightToLeft = flowed.contains(where: \.flowsRightToLeft)
-        self.size = size
-        lineMetrics = flowed.map(\.metrics)
-        baselines = origins.map { Double($0.y) }
-        insets = origins.map { Double($0.x) }
-        let middle = key.quotes.isEmpty ? grid.baseline(0) - grid.advance / 2 : CGFloat(ascent - descent) / 2
-        middles = origins.map { Double($0.y - middle) }
-        let ink = flowed.reduce(0) { max($0, $1.flowWidth) }, breaksLikeItsWidth = key.quotes.isEmpty && key.indent == 0 && key.truncation != .balance
-        servedWidths = breaksLikeItsWidth && !truncated && !key.editing && ink <= width
-            ? kept.map { max(ink, $0.lowerBound)..<$0.upperBound } : nil
+        boxes = placed.prefix(Int(answer.boxes)).map { (CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height), Int($0.quote)) }
+        indent = LoomFirstLineIndent(CGFloat(key.indent), in: CGFloat(key.width), fromRight: key.indentsFromRight)
+        servedWidths = answer.lower < answer.upper ? CGFloat(answer.lower)..<CGFloat(answer.upper) : nil
     }
 
     func serves(_ width: CGFloat) -> Bool { servedWidths?.contains(min(width, .greatestFiniteMagnitude)) == true }
@@ -172,7 +111,6 @@ public final class TextBlock {
     let mirrored: [Bool]
     var speech: (text: String, turned: Bool, runs: LoomFieldTextRuns)?
     var stamp = 0 { didSet { layout.stamp = stamp } }
-
 
     var lines: Int { bounds.count }
     public var size: CGSize { layout.size }
@@ -197,6 +135,26 @@ public final class TextBlock {
         quotes = layout.boxes.map { QuoteBox(frame: $0.frame, quote: key.quotes[$0.quote].quote, title: titles[$0.quote]) }
         let borrowed = loom_ink_begin()
         defer { if borrowed { loom_ink_end() } }
+        var ink = key.spans.first?.ink ?? Ink(0, 0, 0)
+        if let ellipsisAt = layout.ellipsisAt {
+            var end = 0
+            for span in key.spans {
+                end += span.text.utf16.count
+                if ellipsisAt < end { ink = span.ink; break }
+            }
+        }
+        Self.push(key, face: layout.face, ink: ink)
+        for (bytes, cut) in zip(layout.bounds, layout.cuts) {
+            loom_text_line(UInt32(bytes.lowerBound), UInt32(bytes.upperBound), cut != nil, UInt32(cut?.lowerBound ?? 0), UInt32(cut?.upperBound ?? 0))
+        }
+        var rows = [LoomTextRow](repeating: LoomTextRow(), count: layout.bounds.count)
+        let id = loom_text_end_rows(&rows, rows.count)
+        self.id = borrowed ? 0 : id
+        mirrored = rows.map(\.right_to_left)
+        widths = rows.map { Double($0.width) }
+    }
+
+    fileprivate static func push(_ key: Typesetter.Key, face: Face, ink: Ink) {
         loom_text_begin()
         for span in key.spans {
             if let width = span.attachment {
@@ -207,23 +165,7 @@ public final class TextBlock {
                                span.ink.packed, Float(span.gap), Float(span.kern))
             }
         }
-        var ink = key.spans.first?.ink ?? Ink(0, 0, 0)
-        if let ellipsisAt = layout.ellipsisAt {
-            var end = 0
-            for span in key.spans {
-                end += span.text.utf16.count
-                if ellipsisAt < end { ink = span.ink; break }
-            }
-        }
-        let face = layout.face
         loom_text_base(face.family, Float(face.size), Float(face.weight), face.flags, ink.packed)
-        for (bytes, cut) in zip(layout.bounds, layout.cuts) {
-            loom_text_line(UInt32(bytes.lowerBound), UInt32(bytes.upperBound), cut != nil, UInt32(cut?.lowerBound ?? 0), UInt32(cut?.upperBound ?? 0))
-        }
-        let id = loom_text_end()
-        self.id = borrowed ? 0 : id
-        mirrored = layout.bounds.indices.map { loom_text_right_to_left(id, UInt32($0)) }
-        widths = layout.bounds.indices.map { Double(loom_text_line_width(id, UInt32($0))) }
     }
 
     deinit {
@@ -392,20 +334,6 @@ public final class Typesetter: LoomHostLinkMeasurer {
         var base: Face?
     }
 
-    final class Split {
-        let spans: [Span]
-        let text: LoomClusterText
-        let breaker: LoomClusterBreaker
-
-        fileprivate init(_ spans: [Span], _ shaper: HostTextShaper, growing earlier: Split?) {
-            self.spans = spans
-            text = LoomClusterText(spans.map { span in
-                .init(span.text, style: shaper.style(span.face, italic: span.flags & 1 != 0, kern: span.kern, attachment: span.attachment, gap: span.gap))
-            }, shaper: shaper)
-            breaker = text.breaker(growing: earlier?.breaker)
-        }
-    }
-
     weak var patternOwner: Screen?
     public var palette: Palette { didSet { generation += 1; patternOwner?.painter.releaseOldPattern() } }
     private(set) var generation = 0, imageRevision = 0
@@ -427,12 +355,8 @@ public final class Typesetter: LoomHostLinkMeasurer {
     var grown: [(field: Element, untouched: Bool, end: CGFloat)] = []
     private(set) var blocks: [Key: TextBlock] = [:]
     var recorded: [TextBlock]?
+    private var laidRows = [LoomLaidLine](repeating: LoomLaidLine(), count: 16)
     private(set) var layouts: [Key: TextLayout] = [:]
-    private(set) var splits: [Int: [Split]] = [:]
-    private var olderSplits: [Int: [Split]] = [:]
-    private var starts: [Int: Split] = [:], olderStarts: [Int: Split] = [:]
-    private var splitLength = 0
-    static let splitCapacity = 1 << 15
     package private(set) var secrets: [String: String] = [:]
     var privatePage: UInt64 = 0 { willSet { if privatePage != 0 && privatePage != newValue { loom_text_private_forget(privatePage) } } }
     private var frame = 0
@@ -463,8 +387,6 @@ public final class Typesetter: LoomHostLinkMeasurer {
         }
         frame += 1
         guard frame % 8 == 0 else { return }
-        (olderSplits, splits, splitLength) = (splits, [:], 0)
-        (olderStarts, starts) = (starts, [:])
         for (key, block) in blocks where block.stamp + (block.lines > 24 ? 8 : 128) <= frame { blocks[key] = nil }
         for (key, layout) in layouts where layout.stamp + (layout.bounds.count > 24 ? 8 : 32) <= frame { layouts[key] = nil }
     }
@@ -481,8 +403,7 @@ public final class Typesetter: LoomHostLinkMeasurer {
     public func forgetShapes() -> Bool {
         blocks = blocks.filter { !$0.value.isOutdated }
         shaper = HostTextShaper()
-        (layouts, splits, olderSplits, splitLength) = ([:], [:], [:], 0)
-        (starts, olderStarts) = ([:], [:])
+        layouts = [:]
         return false
     }
 
@@ -513,21 +434,8 @@ public final class Typesetter: LoomHostLinkMeasurer {
 
     private func layout(_ key: Key, _ headerWidths: [CGFloat?]) -> TextLayout {
         if let known = layouts[key] { return known }
-        let made = TextLayout(key, headerWidths: headerWidths, type: self)
+        let made = TextLayout(key, titles: headerWidths, shaper: shaper, rows: &laidRows)
         layouts[key] = made
-        return made
-    }
-
-    fileprivate func split(_ spans: [Span]) -> Split {
-        let mark = spans.hashValue
-        if let made = splits[mark]?.first(where: { $0.spans == spans }) { return made }
-        let start = spans.count > 1 ? spans[0].hashValue : nil
-        let made = olderSplits[mark]?.first { $0.spans == spans }
-            ?? Split(spans, shaper, growing: start.flatMap { starts[$0] ?? olderStarts[$0] })
-        guard splitLength + made.text.length <= Self.splitCapacity else { return made }
-        splitLength += made.text.length
-        splits[mark, default: []].append(made)
-        if let start { starts[start] = made }
         return made
     }
 

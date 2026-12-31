@@ -11,10 +11,10 @@ mod unicode;
 
 pub use changes::{
     Kind, Pairs, Run, Window, clusters, composed_sequence, composed_starts, is_space_unit, kind, pairs, pairs_in, seam,
-    unit_window, window,
+    unit_window, window, word_seam,
 };
 pub use edits::{TextEdits, TextMark};
-pub use field_runs::{FieldRun, FieldTextRuns, Position, WordPart, WordRun};
+pub use field_runs::{FieldRun, FieldTextRuns, Position, WordPart, WordRun, without_spaces};
 pub use links::{has_complete_tail, links};
 pub use markdown::{
     Link, Mark, Markdown, MarkdownSearch, Template, Unit, each_mark_with_edges, each_run, marks, needs_parsing, parse,

@@ -109,15 +109,15 @@ public class LoomTextEditor: NSObject {
     var reportedAttachmentFrames: [LoomTextAttachmentFrame] = []
     var bounceTimer: Timer?
 
-    init(_ lines: TextEditorLines, history: TextEditorHistory, attributes: [NSAttributedString.Key: Any], substitutions: LoomTextCheckingSession.SubstitutionSettings) {
+    init(_ lines: TextEditorLines, history: TextEditorHistory, attributes: [NSAttributedString.Key: Any], substitutions: LoomTextCheckingSession.SubstitutionKinds = []) {
         self.lines = lines
         self.history = history
         defaultAttributes = attributes
         typingAttributes = attributes
-        isAutomaticSpellingCorrectionEnabled = substitutions.correction
-        isAutomaticQuoteSubstitutionEnabled = substitutions.quote
-        isAutomaticDashSubstitutionEnabled = substitutions.dash
-        isAutomaticTextReplacementEnabled = substitutions.replacement
+        isAutomaticSpellingCorrectionEnabled = substitutions.contains(.correction)
+        isAutomaticQuoteSubstitutionEnabled = substitutions.contains(.quote)
+        isAutomaticDashSubstitutionEnabled = substitutions.contains(.dash)
+        isAutomaticTextReplacementEnabled = substitutions.contains(.replacement)
         super.init()
         history.editor = self
         typeLines()
@@ -204,6 +204,8 @@ public class LoomTextEditor: NSObject {
     func checkingResults(in range: NSRange, spelling: Bool, grammar: Bool, typingAt caret: Int?) -> [LoomTextCheckingSession.CheckResult] { [] }
     func substitutions(_ kinds: LoomTextCheckingSession.SubstitutionKinds, in range: NSRange) -> [LoomTextCheckingSession.SubstitutionCandidate] { [] }
     func correctTypedWord(after typed: String) {}
+    func askSpeller<Answer>(isPending _: (Answer) -> Bool, _ call: (UInt64) -> Answer) -> Answer { call(0) }
+    func waitForSpeller(_ pending: Bool) {}
     func showMisspelling(_ word: String) {}
     func performHostAction(_ name: String, sender: Any?) -> Bool { false }
     func announceTextChange() {}

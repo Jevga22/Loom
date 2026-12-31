@@ -198,21 +198,11 @@ public final class Painter {
 
     func follow(_ session: LoomLayoutSession) {
         followed = session
-        session.onAnimatedUpdate = { [weak self] update in self?.moveRows(update) }
-    }
-
-    private func moveRows(_ update: LoomAnimatedUpdate) {
-        let duration = update.curve.delay + update.curve.duration
-        if !update.lifted.isEmpty, moveBackdrop != nil { rowMoves.lift(update.lifted, duration: duration) }
-        guard !update.fades.isEmpty else { return }
-        rowMoves.fade(update.fades, along: update.curve)
     }
 
     static func inner(_ bounds: CGRect, _ padding: Insets) -> CGRect {
         CGRect(x: bounds.minX + padding.leading, y: bounds.minY + padding.top, width: max(0, bounds.width - padding.horizontal), height: max(0, bounds.height - padding.top - padding.bottom))
     }
-
-    var moveBackdrop: Ink? { palette.ink(followed?.hostRules.moveBackdrop.map(ColorRef.token)) }
 
     func ink(_ e: Element) -> Ink? {
         let s = e.style

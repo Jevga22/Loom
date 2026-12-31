@@ -20,7 +20,7 @@ name = "screen_check"
 required-features = ["desktop-tools"]
 
 [dependencies]
-loom-bridge = { path = "../../rust/bridge", optional = true }
+loom-bridge = { path = "../../rust/bridge", optional = true, features = ["page-tests"] }
 loom-strings = { path = "../../rust/strings", optional = true }
 loom-render = { path = "../../rust/render", optional = true }
 loom-tools = { path = "../../rust/tools", optional = true }

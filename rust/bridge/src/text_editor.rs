@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 
-use crate::{LoomBridgeAnswer, bytes, keep, with};
+use crate::{LoomBridgeAnswer, bytes, find, keep, spelling, with};
 use loom_render::text::editor::{
     Attachment, Cell, Edge, Editor, Font, Given, Hit, Layout, ParagraphStyle, Room, Rules, Selection,
     Place, Settings, Style, Styled, Typing, Underline, Words,
 };
 use loom_runtime::{controls::{Point, text_checking::{self, Span}}, model::Frame};
+use loom_spelling::{Speller, Turn};
 use std::{
     ops::Range,
+    time::Duration,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -307,13 +309,13 @@ impl State {
     }
 }
 
-pub(crate) type Kept = Mutex<Editor>;
+pub(crate) struct Kept(pub(crate) Mutex<Editor>, Mutex<spelling::Asked>);
 
 fn answer(id: u64, work: impl FnOnce(&mut Editor, &mut Output) -> Option<()>) -> LoomBridgeAnswer {
     bytes(|| {
         with::<Kept, _>(id, |editor| {
             let mut output = Output::default();
-            work(&mut editor.lock().unwrap_or_else(PoisonError::into_inner), &mut output)?;
+            work(&mut editor.0.lock().unwrap_or_else(PoisonError::into_inner), &mut output)?;
             Some(output.0)
         })?
     })
@@ -331,12 +333,12 @@ pub fn open(previous: u64, _: &[u8]) -> LoomBridgeAnswer {
             editor.inks = old.inks.clone();
         });
     }
-    keep(|_: &Kept| 0, || Some(Mutex::new(editor)))
+    keep(|_: &Kept| 0, || Some(Kept(Mutex::new(editor), Default::default())))
 }
 
 pub fn edit<T: Default>(id: u64, work: impl FnOnce(&mut Editor) -> T) -> T {
     with::<Kept, _>(id, |editor| {
-        work(&mut editor.lock().unwrap_or_else(PoisonError::into_inner))
+        work(&mut editor.0.lock().unwrap_or_else(PoisonError::into_inner))
     }).unwrap_or_default()
 }
 
@@ -345,13 +347,24 @@ pub struct Proposal {
     token: LoomBridgeAnswer,
     start: usize,
     length: usize,
+    pending: bool,
 }
 
 impl Proposal {
-    pub const NONE: Self = Self { token: LoomBridgeAnswer::empty(crate::DONE), start: 0, length: 0 };
+    pub const NONE: Self = Self { token: LoomBridgeAnswer::empty(crate::DONE), start: 0, length: 0, pending: false };
 }
 
-pub fn completed(id: u64, caret: usize, typed: bool) -> Proposal {
+struct Correction {
+    place: Option<Arc<Place>>,
+    search: Arc<spelling::Search>,
+}
+
+pub(crate) fn proposal(place: Option<Arc<Place>>, speller: Option<Arc<Speller>>, letters: Vec<u16>) -> LoomBridgeAnswer {
+    let found = Arc::new(Correction { place, search: spelling::search(speller, letters) });
+    keep(|_| 0, || Some(found))
+}
+
+pub fn completed(id: u64, caret: usize, typed: bool, speller: u64) -> Proposal {
     let place = edit(id, |editor| {
         let units = editor.layout.text().units();
         if !typed { return editor.corrections.resume(units, caret) }
@@ -359,19 +372,51 @@ pub fn completed(id: u64, caret: usize, typed: bool) -> Proposal {
         editor.corrections.start(units, start..caret)
     });
     let Some(place) = place else { return Proposal::NONE };
-    Proposal { start: place.start, length: place.letters.len(), token: keep(|_| 0, || Some(place)) }
+    let Some(end) = place.letters.len().checked_sub(1) else { return Proposal::NONE };
+    let turn = Turn { range: end..end, caret: usize::MAX, most: usize::MAX, longest: Duration::MAX };
+    let Some((wrong, pending)) = spelling::look(speller, &place.letters, &turn) else { return Proposal::NONE };
+    let waiting = Proposal { pending, ..Proposal::NONE };
+    let Some(word) = wrong.last() else { return waiting };
+    let range = place.start + word.start..place.start + word.end;
+    if !edit(id, |editor| editor.corrections.check(&place, editor.layout.text().units(), caret, range.clone())) { return waiting }
+    let letters = place.letters.clone();
+    Proposal { token: proposal(Some(place), find(speller), letters), start: range.start, length: range.len(), pending: false }
 }
 
-pub fn correction(id: u64, token: u64, caret: usize, range: Range<usize>) -> bool {
-    with(token, |place: &Arc<Place>| {
-        edit(id, |editor| editor.corrections.check(place, editor.layout.text().units(), caret, range))
-    }).unwrap_or_default()
+pub fn correction(id: u64, token: u64, speller: u64, caret: usize, range: Range<usize>) -> LoomBridgeAnswer {
+    spelling::numbers(|| {
+        if token == 0 {
+            let word = edit(id, |editor| editor.layout.text().units().get(range).map(<[u16]>::to_vec))?;
+            return with(id, |kept: &Kept| spelling::guesses(&mut kept.1.lock().unwrap_or_else(PoisonError::into_inner), speller, &word));
+        }
+        with(token, |found: &Arc<Correction>| {
+            let lines = spelling::lines(&found.search);
+            let stands = lines[0] != spelling::ANSWERED
+                || found.place.as_ref().is_none_or(|place| edit(id, |editor| editor.corrections.check(place, editor.layout.text().units(), caret, range)));
+            if stands { lines } else { vec![spelling::FALLEN] }
+        })
+    })
 }
 
 pub fn corrected(id: u64, token: u64, range: Range<usize>) {
-    with(token, |place: &Arc<Place>| {
-        edit(id, |editor| editor.corrections.applied(place, range));
+    with(token, |found: &Arc<Correction>| {
+        if let Some(place) = &found.place {
+            edit(id, |editor| editor.corrections.applied(place, range));
+        }
     });
+}
+
+pub fn checked(id: u64, speller: u64, scope: Span, caret: Option<isize>) -> Option<(Vec<isize>, bool)> {
+    let (at, letters) = edit(id, |editor| {
+        let units = editor.layout.text().units();
+        let scope = scope.clamp(units.len() as isize);
+        (scope.location, units.get(scope.location as usize..scope.end() as usize).map(<[u16]>::to_vec).unwrap_or_default())
+    });
+    let caret = caret.and_then(|caret| usize::try_from(caret - at).ok()).unwrap_or(usize::MAX);
+    let turn = Turn { range: 0..letters.len(), caret, most: usize::MAX, longest: Duration::MAX };
+    let (wrong, pending) = spelling::look(speller, &letters, &turn)?;
+    let rows = wrong.iter().flat_map(|word| [text_checking::SPELLING, 0, at + word.start as isize, word.len() as isize]).collect();
+    Some((rows, pending))
 }
 
 #[repr(C)]

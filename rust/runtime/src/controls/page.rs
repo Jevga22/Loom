@@ -2741,6 +2741,43 @@ impl ControlPage {
         steps
     }
 
+    pub(crate) fn spoken_box(
+        &self,
+        instance: u32,
+        identity: crate::identity::InstanceId,
+        slide: (u32, f64),
+    ) -> Option<(Frame, Option<Frame>)> {
+        let index = if self.targets.get(instance as usize).is_some_and(|t| t.identity == identity) {
+            instance
+        } else {
+            self.targets.iter().position(|t| t.identity == identity)? as u32
+        };
+        let mut frame = self.drawn_frame(index)?;
+        let mut clip: Option<Frame> = None;
+        let mut parent = self.nodes.get(index as usize)?.parent;
+        while let Some(id) = parent {
+            let node = self.nodes.get(id as usize)?;
+            if node.hidden || node.invisible {
+                return None;
+            }
+            if id == slide.0 {
+                frame.y -= slide.1;
+                if let Some(c) = clip.as_mut() {
+                    c.y -= slide.1;
+                }
+            }
+            if node.scroll_offset.is_some() || node.clips && !node.transparent {
+                let bounds = self.drawn_frame(id)?;
+                clip = Some(match clip {
+                    Some(c) => super::popover::clipped_anchor(c, bounds).unwrap_or_default(),
+                    None => bounds,
+                });
+            }
+            parent = node.parent;
+        }
+        Some((frame, clip))
+    }
+
     pub(crate) fn spoken_frame(
         &self,
         instance: u32,
@@ -2750,33 +2787,20 @@ impl ControlPage {
         clipped: bool,
         part: Option<crate::model::Frame>,
     ) -> Option<crate::model::Frame> {
-        let index = if self.targets.get(instance as usize).is_some_and(|t| t.identity == identity) {
-            instance
-        } else {
-            self.targets.iter().position(|t| t.identity == identity)? as u32
+        let (base, clip) = self.spoken_box(instance, identity, slide)?;
+        let frame = match part {
+            Some(part) => Frame { x: base.x + part.x, y: base.y + part.y, ..part },
+            None => base,
         };
-        let mut frame = self.drawn_frame(index)?;
-        if let Some(part) = part {
-            frame = Frame { x: frame.x + part.x, y: frame.y + part.y, ..part };
+        if !clipped && part.is_none() {
+            return Some(frame);
         }
-        let mut visible = frame;
-        let mut parent = self.nodes.get(index as usize)?.parent;
-        while let Some(id) = parent {
-            let node = self.nodes.get(id as usize)?;
-            if node.hidden || node.invisible {
-                return None;
-            }
-            if id == slide.0 {
-                frame.y -= slide.1;
-                visible.y -= slide.1;
-            }
-            if (clipped || part.is_some()) && (node.scroll_offset.is_some() || node.clips && !node.transparent) {
-                visible = super::popover::clipped_anchor(visible, self.drawn_frame(id)?)?;
-            }
-            parent = node.parent;
-        }
-        let shown = super::popover::clipped_anchor(visible, viewport);
-        if clipped { shown } else if part.is_some() { shown.map(|_| frame) } else { Some(frame) }
+        let visible = match clip {
+            Some(clip) => super::popover::clipped_anchor(frame, clip)?,
+            None => frame,
+        };
+        let shown = super::popover::clipped_anchor(visible, viewport)?;
+        Some(if clipped { shown } else { frame })
     }
 
     pub(crate) fn told_frame(&self, instance: u32, part: Option<Frame>, area: Frame) -> Option<(Frame, Option<Frame>)> {

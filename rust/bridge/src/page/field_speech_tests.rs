@@ -54,6 +54,24 @@ fn read_aloud(id: u64) {
     assert!(crate::free(answer.id));
 }
 
+fn offers_selection(id: u64, name: &str) -> bool {
+    let identity = heard(id, name).identity;
+    let area = Frame { x: 0., y: 0., width: 200., height: 100. };
+    let answer = crate::page::accessibility_in(id, false, area, &[]);
+    let bytes = find::<Vec<u8>>(answer.id).unwrap();
+    assert!(crate::free(answer.id));
+    let end = 12 + u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let flags = packet(&bytes[12..end], |root| {
+        list(root)?.iter().find_map(|&row| {
+            let row = list(row)?;
+            (integer::<i64>(row[0])? == identity).then(|| integer::<u32>(row[3]))?
+        })
+    })
+    .unwrap();
+    assert!(flags & 1 << 17 != 0 && bytes.len() > end);
+    flags & 1 << 13 != 0
+}
+
 fn select(id: u64, name: &str, choice: &str) -> bool {
     use Input::{Bool, Int, Null, Text};
     let identity = heard(id, name).identity;
@@ -309,9 +327,11 @@ fn the_selection_action_takes_runs_and_characters_and_refuses_the_rest() {
     for slot in [2, 3] {
         set(id, slot, Input::Bool(true));
         assert!(heard(id, "note").speech.is_some());
+        assert!(!offers_selection(id, "note"));
         assert!(!select(id, "note", "0 0 0 1"));
         assert_eq!(focused(), "abc");
         set(id, slot, Input::Bool(false));
+        assert!(offers_selection(id, "note"));
     }
     assert!(crate::free(id));
 }
@@ -340,6 +360,7 @@ fn a_selection_waits_for_the_input_method() {
             end: 2,
         },
     );
+    assert!(!offers_selection(id, "note"));
     select(id, "note", "0 0 0 1");
     assert_eq!(selection(id), (5, 5, Some(3..5)));
     assert!(crate::free(id));
@@ -358,5 +379,21 @@ fn the_runs_follow_the_text_after_typing() {
         joined(&heard(id, "note").speech.unwrap(), "xab שלום 12"),
         "xab שלום 12"
     );
+    assert!(crate::free(id));
+}
+
+#[test]
+fn each_word_of_a_text_without_spaces_starts_a_word_for_the_screen_reader() {
+    let id = page(
+        "state note = \"say 我们明天去北京\"\nTextField(\"Note\", text: $note).id(\"note\").frame(width: 200)",
+    );
+    for edited in [false, true] {
+        if edited {
+            assert!(select(id, "note", "0 11 0 11"));
+        }
+        let speech = heard(id, "note").speech.unwrap();
+        let words: Vec<_> = speech.runs.runs().map(|run| run.words.to_vec()).collect();
+        assert_eq!(words, [[0, 4, 6, 8, 9]], "{edited}");
+    }
     assert!(crate::free(id));
 }

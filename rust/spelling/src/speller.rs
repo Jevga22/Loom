@@ -82,6 +82,7 @@ pub struct Check {
     pub misspellings: Vec<Range<usize>>,
     pub jobs: usize,
     pub is_waiting: bool,
+    pub is_busy: bool,
     pub revision: usize,
 }
 
@@ -216,6 +217,7 @@ impl Speller {
             misspellings,
             jobs: state.jobs.len() - before,
             is_waiting: !state.jobs.is_empty() && !state.is_promised,
+            is_busy: !state.jobs.is_empty() || state.is_promised,
             revision: state.revision,
         }
     }
@@ -223,12 +225,16 @@ impl Speller {
     pub fn settled(&self, text: &[u16], turn: &Turn) -> (Check, Vec<String>) {
         self.state().is_promised = false;
         let (mut check, mut faults) = (self.look(text, turn), Vec::new());
-        for _ in 0..2 {
+        for _ in 0..4 {
             if self.state().jobs.is_empty() {
                 break;
             }
+            let revision = check.revision;
             faults.extend(self.finish());
             check = self.look(text, turn);
+            if check.revision == revision {
+                break;
+            }
         }
         (check, faults)
     }
@@ -239,6 +245,24 @@ impl Speller {
             faults.extend(self.work(true).faults);
         }
         faults
+    }
+
+    pub fn news(&self) -> (usize, bool) {
+        let state = self.state();
+        (state.revision, !state.jobs.is_empty() || state.is_promised)
+    }
+
+    pub fn run(&self) -> Vec<String> {
+        let _promise = Promise(self);
+        let mut faults = Vec::new();
+        loop {
+            faults.extend(self.finish());
+            let mut state = self.state();
+            if state.jobs.is_empty() {
+                state.is_promised = false;
+                return faults;
+            }
+        }
     }
 
     pub fn work(&self, waits: bool) -> Work {
@@ -445,6 +469,17 @@ impl Speller {
             answer.recv_timeout(LONGEST_SEARCH).unwrap_or_default(),
             limit,
         )
+    }
+}
+
+struct Promise<'a>(&'a Speller);
+
+impl Drop for Promise<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            let mut state = self.0.state();
+            (state.is_promised, state.is_asking) = (false, false);
+        }
     }
 }
 

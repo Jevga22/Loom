@@ -10,7 +10,7 @@ use loom_render::{
     bindings::PageResources,
     list::Trust,
     runtime::{Op, Page, PageSurface, Size, Snapshot},
-    text::LineGrid,
+    text::{FirstLineIndent, LineGrid},
 };
 use loom_runtime::{environment::Environment, host::PureHost, session::Input};
 use std::sync::Mutex;
@@ -118,6 +118,8 @@ impl Grid {
             vec![span],
             face,
             f64::INFINITY,
+            FirstLineIndent::new(0., f64::INFINITY, false),
+            Default::default(),
             usize::MAX,
             Cut::End,
             Flow::Shaped,

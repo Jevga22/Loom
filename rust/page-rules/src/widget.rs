@@ -66,16 +66,18 @@ fn admits<'a>(page: &'a Page<'a>, node: &Node, key: u16, value: PropertyValue) -
                 !fields.has("asset") && fields.get("kind").and_then(|kind| page.text(kind)) != Some("model")
             }),
             PropertyValue::Expression(expr) => {
-                let Some(keys) = page.built_keys(expr) else { return false };
-                let kind = keys.enumerate().find_map(|(i, key)| (key == "kind").then_some(i));
-                let literal_model = kind.is_some_and(|index| {
-                    let Some(code) = page.code(expr) else { return false };
-                    let values = &code[..code.len() - 1];
-                    values.len() == page.built_keys(expr).unwrap().count()
-                        && values.iter().all(|op| matches!(op, Instruction::Push(_)))
-                        && matches!(values.get(index), Some(Instruction::Push(value)) if page.text(*value) == Some("model"))
+                if page.built_keys(expr).is_none() || page.builds(expr, "asset") {
+                    return false;
+                }
+                let literal_model = crate::effects::expression_fields(page, expr).is_some_and(|fields| {
+                    fields.into_iter().any(|(key, value)| {
+                        loom_strings::equal(key, "kind")
+                            && value
+                                .and_then(|value| page.text(value))
+                                .is_some_and(|text| loom_strings::equal(text, "model"))
+                    })
                 });
-                !page.builds(expr, "asset") && !literal_model
+                !literal_model
             }
             _ => false,
         };

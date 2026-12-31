@@ -27,6 +27,22 @@ fn a_text_track_draws_every_string_in_the_box_of_the_text_and_ends_with_the_text
 }
 
 #[test]
+fn a_shown_string_is_whole_and_the_text_after_it_keeps_its_glyph_range() {
+    use super::host::{lettered, shown_element};
+    let mut stage = page(r#"ZStack(alignment: .topLeading) {
+        Text("Whole").glyphRange(3, 4).keyframes(text: ["A", "B"], duration: 1, since: 1).id("t")
+    }.fillWidth().fillHeight()"#);
+    for (time, shows_string) in [(1.2, true), (2.5, false)] {
+        stage.draw(time, &[]);
+        assert_eq!(letters(&stage).is_some(), shows_string);
+        let instance = stage.instance("t");
+        let shown = if shows_string { lettered(instance, 0).unwrap() } else { instance };
+        let bytes = stage.page(|live| shown_element(&live.page.snapshot().unwrap(), shown, &[]).unwrap());
+        assert_eq!(bytes.windows(2).any(|key| key == 272u16.to_le_bytes()), !shows_string);
+    }
+}
+
+#[test]
 fn times_and_repeats_step_the_strings() {
     let mut stage = page(r#"ZStack(alignment: .topLeading) {
         Text("x").keyframes(text: ["A", "B", "C"], times: [0, 0.5, 0.9], duration: 1, since: 1, repeat: true).id("t")

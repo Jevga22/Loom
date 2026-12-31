@@ -1422,10 +1422,7 @@ final class TextLayer: LoomLayer {
     }
 
     override func configure(_ e: Element, theme: LoomTheme) {
-        var newBox = e.textLayout as? TextBox
-        if let whole = newBox, let range = TextPieceRange(e.style.glyphRange), whole.supportsPieces {
-            newBox = box.flatMap { $0.isPiece(of: whole, range) ? $0 : nil } ?? whole.piece(range)
-        }
+        let newBox = (e.textLayout as? TextBox)?.piece(for: e.style.glyphRange, keeping: box)
         let keepsColor = configured && stateColor == nil && newBox === box && newBox?.ownsEveryColor == true && configuredInk == newBox?.inkVersion
         configuredInk = newBox?.inkVersion ?? 0
         let c = keepsColor ? color : stateColor ?? theme.color(e.effectiveForeground, default: "text")

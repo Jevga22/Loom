@@ -37,6 +37,7 @@ impl<'a> Expressions<'a> {
         }
         run(
             &self.document,
+            &self.document.functions,
             self.slots,
             expr,
             slots,
@@ -62,6 +63,7 @@ pub fn evaluate<'a, T>(
     }
     run(
         document,
+        &[],
         slots.len(),
         expr,
         slots,
@@ -74,6 +76,7 @@ pub fn evaluate<'a, T>(
 
 fn run<'a, T>(
     document: &Document<'a>,
+    functions: &[StringId],
     required: usize,
     expr: ExprId,
     slots: &[Input<'_>],
@@ -89,8 +92,7 @@ fn run<'a, T>(
         return Err(Error::InvalidReference);
     }
     let constants = &document.constants;
-    let bindings = document
-        .functions
+    let bindings = functions
         .iter()
         .map(|&id| constants.string(id).ok_or(Error::InvalidReference))
         .filter(|name| !name.as_ref().is_ok_and(|name| crate::host::is_standard(name)))

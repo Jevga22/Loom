@@ -76,9 +76,8 @@ impl Rows {
     pub fn frame(&self, units: Range<usize>, upstream: bool) -> Frame {
         let covered = self.rows.iter().find_map(|row| {
             let (start, end) = (units.start.max(row.units.start), units.end.min(row.units.end));
-            let [from, to] = [start, end].map(|unit| row.places.place(unit).map(|place| place.x));
-            let (from, to) = (start < end).then_some(from.zip(to))??;
-            Some(Frame { x: from.min(to), y: row.y, width: (to - from).abs(), height: row.height })
+            let across = (start < end).then(|| row.places.span(start..end))??;
+            Some(Frame { x: across.start, y: row.y, width: across.end - across.start, height: row.height })
         });
         let laid = self.rows.last().map_or(0, |row| row.units.end);
         let found = covered.unwrap_or_else(|| self.place(Caret { index: units.start.min(laid), upstream }));
@@ -415,7 +414,7 @@ impl Typing {
         let Some((line, row)) = rows.rows.iter().enumerate().find(|(_, row)| (row.y..row.y + row.height).contains(&press.point.y)) else { return false };
         let selection = edit.selection();
         let units = selection.start.max(row.units.start)..selection.end.min(row.units.end);
-        if units.is_empty() || !contains(rows.frame(units, false), press.point) {
+        if units.is_empty() || !contains(rows.frame(units.clone(), false), press.point) || !row.places.covers(units, press.point.x) {
             return false;
         }
         let spot = FieldSpot { offset, line, at_glyph: true };

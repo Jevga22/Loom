@@ -72,6 +72,14 @@ fn quotes_follow_the_script_of_the_text() {
 }
 
 #[test]
+fn quotes_around_a_foreign_name_close_in_the_opening_style() {
+    assert_eq!(applied("Чат \"Telegram\"", "en", true, false), "Чат «Telegram»");
+    assert_eq!(applied("Чат «Telegram\"", "en", true, false), "Чат «Telegram»");
+    assert_eq!(applied("Say \"привет\"", "en", true, false), "Say “привет”");
+    assert_eq!(applied("«Мой \"Telegram\"»", "ru", true, false), "«Мой „Telegram“»");
+}
+
+#[test]
 fn measures_and_hebrew_abbreviations_stay() {
     for text in ["It is 6'2\" tall", "a 27\" screen", "צה\"ל", "abc צה\"ל def"] {
         assert_eq!(applied(text, "en", true, false), text);

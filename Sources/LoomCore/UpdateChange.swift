@@ -16,15 +16,6 @@ package struct LoomUpdateChange: Equatable {
     }
 }
 
-public struct LoomAnimatedUpdate {
-    public let curve: LoomCurve
-    public let onlyMoves: Bool
-    public let places: [(element: Element, frame: CGRect)]
-    public let scrolls: [(element: Element, carried: CGPoint, slid: CGPoint)]
-    public let fades: [LoomListFade]
-    public let lifted: [Element]
-}
-
 extension LoomCurve {
     var event: [Value] {
         [.int(11), .double(duration), .double(delay)] + shape

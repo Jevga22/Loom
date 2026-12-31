@@ -14,19 +14,16 @@ final class ShakeWholeTests: HeldMotionTestCase {
         func wantShake(_ id: String, whole: Bool, silent: Bool) { whole ? wholeShakes.append((id, silent)) : shakes.append((id, silent)) }
     }
 
-    private final class ShakeInput: LoomSecretInput, LoomHostProvider, LoomFocusProvider {
+    private final class ShakeInput: LoomNativeTextInput, LoomHostProvider, LoomFocusProvider {
         let field = LoomHostView(frame: .zero)
         var nativeHost: LoomHost { field }
         var focusTarget: LoomFocusTarget? { field }
         var onSubmit: ((String) -> Void)?
         var shakes: [Bool] = []
-        var secretText = ""
 
         func update(_ element: Element, theme: LoomTheme, animated: Bool) {}
         func shake() { shakes.append(false) }
         func shake(silent: Bool) { shakes.append(silent) }
-        func setSecretText(_ text: String) { secretText = text }
-        func submitSecretText() { onSubmit?(secretText) }
     }
 
     private var inputs: [String: ShakeInput] = [:]
@@ -73,7 +70,6 @@ final class ShakeWholeTests: HeldMotionTestCase {
                 Text("plain")
             }.id("bare")
             TextField("other", text: $b).id("other").frame(height: 20)
-            TextField("secret").secretField("auth.password").frame(height: 20)
             HStack { Media("richField").id("rich").frame(width: 80, height: 20) }.id("inputBar")
         }
         """)
@@ -147,17 +143,13 @@ final class ShakeWholeTests: HeldMotionTestCase {
         XCTAssertEqual(inputs["amount"]?.field.pose?()?.offset.x ?? 0, 0)
     }
 
-    func testShakeResolvesWrappedAndSecretHostedInputs() throws {
+    func testShakeResolvesAWrappedHostedInput() throws {
         let (view, _) = try makeView()
         let inside = try XCTUnwrap(inputs["amount"])
-        let secret = try XCTUnwrap(inputs["secret"])
         let surface = try XCTUnwrap(self.surface)
         view.shake(id: "card")
         view.shake(id: "card", silent: true)
-        view.shake(id: "auth.password")
-        view.shake(id: "auth.password", silent: true)
         XCTAssertEqual(inside.shakes, [false, true])
-        XCTAssertEqual(secret.shakes, [false, true])
         XCTAssertTrue(surface.shakes.isEmpty)
     }
 

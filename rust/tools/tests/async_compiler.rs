@@ -782,3 +782,26 @@ fn statements_after_a_return_are_checked() {
     let compiled = |tail: &str| build(&source(tail), Trust::App).unwrap().encoded().unwrap();
     assert_eq!(compiled("    n = 2\n    if n > 1 { n = 3 }\n"), compiled(""));
 }
+
+#[test]
+fn timer_inside_a_function_cannot_return_a_value() {
+    for source in [
+        "state n: int = 0\nasync func load() -> int {\n    after(0.1) {\n        return 42\n    }\n    return 1\n}\nButton(\"Go\") { n = await load() }\nText(str(n))",
+        "state n: int = 0\nasync func load() -> int {\n    after(0.1) {\n        return \"wrong\"\n    }\n    return 1\n}\nButton(\"Go\") { n = await load() }\nText(str(n))",
+        "state n: int = 0\nasync func load() -> int {\n    every(0.1) {\n        if n == 0 {\n            return 42\n        }\n    }\n    return 1\n}\nButton(\"Go\") { n = await load() }\nText(str(n))",
+        "state n: int = 0\nfunc run() {\n    after(0.1) {\n        return 1\n    }\n}\nButton(\"Go\") { run() }\nText(str(n))",
+    ] {
+        let err = build(source, Trust::App).err().map(|e| e.to_string());
+        assert!(
+            err.as_deref().is_some_and(|m| m.ends_with("only functions can return a value")),
+            "expected 'only functions can return a value' for:\n{source}\ngot: {err:?}"
+        );
+    }
+    for source in [
+        "state n: int = 0\nasync func load() -> int {\n    after(0.1) {\n        n = 1\n        return\n    }\n    return 2\n}\nButton(\"Go\") { n = await load() }\nText(str(n))",
+        "state n: int = 0\nfunc helper() -> int {\n    n = 2\n    return 42\n}\nasync func load() -> int {\n    after(0.1) {\n        helper()\n    }\n    return 1\n}\nButton(\"Go\") { n = await load() }\nText(str(n))",
+        "state n: int = 0\nfunc helper() -> int {\n    n = 2\n    return 42\n}\nButton(\"Go\") {\n    after(0.1) {\n        helper()\n    }\n}\nText(str(n))",
+    ] {
+        assert_eq!(build(source, Trust::App).err().map(|e| e.to_string()), None, "{source}");
+    }
+}

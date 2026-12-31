@@ -35,7 +35,9 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
     private var isPressed = false
     private let keyWindow = LoomHostObservations()
     var isSecret = false
-    var requests = DispatchWorkItem {}
+    private(set) var waiting: [() -> Void] = []
+    private(set) var stopAsking: (() -> Void)?
+    var checksAgain = false
 
     public init(attributes: [NSAttributedString.Key: Any]? = nil) {
         let attributes = attributes ?? [.font: LoomFont.systemFont(ofSize: LoomFont.systemFontSize), .foregroundColor: LoomColor.black]
@@ -43,14 +45,17 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
         page = LoomView(document: LoomAttributedTextDocument.document, trust: .app, rendersInitially: false, hostTextRegistry: texts, usesContextInk: true)
         (page.isEventLess, page.acceptsFocus, page.allowsHitTest) = (true, false, { _ in false })
         page.backgroundToken = "clear"
-        super.init(typeset, history: TextEditorUndoStack(), attributes: attributes, substitutions: .init(quote: false, dash: false, correction: false, replacement: false))
+        super.init(typeset, history: TextEditorUndoStack(), attributes: attributes)
         typeset.onEdit = { [weak self] range, delta, characters, attributes in
             self?.processEdit(range: range, delta: delta, characters: characters, attributes: attributes) { self?.onProcessEditing?(range) }
         }
         Self.editors.insert(self)
     }
 
-    deinit { ([page] + below + above + carets).forEach { $0.removeFromSuperview() } }
+    deinit {
+        stopAsking?()
+        ([page] + below + above + carets).forEach { $0.removeFromSuperview() }
+    }
 
     override func didAttach(to view: LoomView) {
         view.onKeyboardFocus = { [weak self] focused in
@@ -63,6 +68,7 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
         view.addSubview(page)
         view.secrecyChanged = { [weak self] in self?.followSecrecy() }
         followSecrecy()
+        if stopAsking != nil { askSpellerAgain() }
     }
 
     override func didDetach(from view: LoomView) {
@@ -184,8 +190,33 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
         if view?.window != nil { LoomHostMotion.requestFrame(reason: 122) }
     }
 
-    override func checkingResults(in range: NSRange, spelling: Bool, grammar _: Bool, typingAt caret: Int?) -> [LoomTextCheckingSession.CheckResult] {
-        spelling ? misspellings(in: range, typingAt: caret).map { .spelling($0) } : []
+    override func askSpeller<Answer>(isPending: (Answer) -> Bool, _ call: (UInt64) -> Answer) -> Answer {
+        guard let checker else { return call(0) }
+        lines.settle()
+        return checker.ask(Array(string.utf16), isPending: isPending, call) ?? call(0)
+    }
+
+    override func waitForSpeller(_ pending: Bool) {
+        guard pending else { return }
+        checksAgain = true
+        later()
+    }
+
+    func later(_ ask: (() -> Void)? = nil) {
+        if let ask { waiting.append(ask) }
+        guard stopAsking == nil else { return }
+        stopAsking = view?.loomFrames(maxFps: 0) { [weak self] _ in self?.askSpellerAgain() } ?? {}
+    }
+
+    func askSpellerAgain() {
+        stopAsking?()
+        stopAsking = nil
+        let asked = waiting
+        waiting = []
+        asked.forEach { $0() }
+        guard checksAgain else { return }
+        checksAgain = false
+        if !classify([], spells: true, scope: NSRange()).pending { checkSpellingAgain() }
     }
 
     override func substitutions(_ kinds: LoomTextCheckingSession.SubstitutionKinds, in range: NSRange) -> [LoomTextCheckingSession.SubstitutionCandidate] {

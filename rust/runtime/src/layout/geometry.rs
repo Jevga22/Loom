@@ -1,11 +1,11 @@
 use super::page::{Bound, PageLayout};
 use super::tree::{Kind, NIL};
 use super::window::leading_offset;
+use crate::hashing::Map;
 use crate::identity::InstanceId;
 use crate::model::{SlotId, Value};
 use crate::session::{EvaluatedProperty, Event, Input, Kept, Session};
 use crate::values::{Error, Result};
-use std::collections::HashMap;
 use std::ops::Range;
 
 const SCROLL_BINDING: u16 = 228;
@@ -47,10 +47,22 @@ pub(super) struct Report {
     argument: Measured,
 }
 
-fn holds(session: &Session<'_>, reports: &[Report], slot: SlotId, measured: Measured) -> bool {
-    let sent = reports.iter().rev().flat_map(|report| report.writes.iter().rev().flatten());
-    if let Some((_, last)) = sent.into_iter().find(|write| write.0 == slot) {
-        return *last == measured;
+fn holds(
+    session: &Session<'_>,
+    reports: &[Report],
+    last_writes: Option<&Map<SlotId, Measured>>,
+    slot: SlotId,
+    measured: Measured,
+) -> bool {
+    if let Some(last_writes) = last_writes {
+        if let Some(&last) = last_writes.get(&slot) {
+            return last == measured;
+        }
+    } else {
+        let sent = reports.iter().rev().flat_map(|report| report.writes.iter().rev().flatten());
+        if let Some((_, last)) = sent.into_iter().find(|write| write.0 == slot) {
+            return *last == measured;
+        }
     }
     let same = |old: Value, new: Input<'_>| match (old, new) {
         (Value::Int(old), Input::Int(new)) => old == new,
@@ -190,7 +202,7 @@ impl PageLayout {
             Vec::new()
         };
         let mut place_cursor = 0;
-        let mut by_identity: Option<HashMap<InstanceId, usize>> = None;
+        let mut by_identity: Option<Map<InstanceId, usize>> = None;
         let (mut next, mut kept) = (0, kept.iter().peekable());
         while let Some(instance) = instances.get(next) {
             let index = next;
@@ -224,7 +236,7 @@ impl PageLayout {
                 continue;
             }
             let map = by_identity.get_or_insert_with(|| {
-                let mut map = HashMap::with_capacity(old.len());
+                let mut map = Map::with_capacity_and_hasher(old.len(), Default::default());
                 for (i, target) in old.iter().enumerate() {
                     if let Some(target) = target {
                         map.entry(target.identity).or_insert(i);
@@ -282,6 +294,7 @@ impl PageLayout {
     pub(super) fn publish(&mut self, session: &mut Session<'_>) -> Result<bool> {
         let mut reports = std::mem::take(&mut self.scratch.reports);
         reports.clear();
+        let mut last_writes: Option<Map<SlotId, Measured>> = None;
         for at in 0..self.targets.len() {
             let e = self.targets[at].element;
             if self.unseen(e) {
@@ -304,9 +317,23 @@ impl PageLayout {
             });
             let frame = Measured::Frame(now, matches!(kind, Kind::Scroll | Kind::HScroll));
             let position = target.scroll.map(|slot| (slot, Measured::Position(position)));
+            if reports.len() > 8 && last_writes.is_none() {
+                let mut map = Map::with_capacity_and_hasher(reports.len() * 2, Default::default());
+                for report in &reports {
+                    for &(slot, value) in report.writes.iter().flatten() {
+                        map.insert(slot, value);
+                    }
+                }
+                last_writes = Some(map);
+            }
             let writes = [position, geometry.map(|slot| (slot, frame))]
-                .map(|write| write.filter(|&(slot, value)| !holds(session, &reports, slot, value)));
+                .map(|write| write.filter(|&(slot, value)| !holds(session, &reports, last_writes.as_ref(), slot, value)));
             if writes != [None; 2] {
+                if let Some(map) = last_writes.as_mut() {
+                    for &(slot, value) in writes.iter().flatten() {
+                        map.insert(slot, value);
+                    }
+                }
                 reports.push(Report {
                     element: e,
                     writes,

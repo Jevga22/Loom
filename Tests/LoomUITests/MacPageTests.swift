@@ -388,7 +388,7 @@ final class MacPageTests: XCTestCase, PageEvents {
         }
         check(plain, true)
         check(plain, false, acceptsMount: false)
-        check(try LoomCompiler.compile("meta sections = \"pages\"\nText(\"Title\")"), false)
+        check(try LoomCompiler.compile("meta sections = \"pages\"\nText(\"Title\")"), true)
         check(try LoomCompiler.compile("state hidden = false\nVStack { if hidden { TextField(\"Pin\").secure(hidden) } }"), false)
         check(try LoomCompiler.compile(#"TextField("Credential").contentType("password")"#), false)
         check(try LoomCompiler.compile(#"TextField("Public").secure(false)"#), true)
@@ -918,6 +918,220 @@ final class MacPageTests: XCTestCase, PageEvents {
         field.insertText("👋", replacementRange: current)
         XCTAssertEqual(field.selectedRange(), NSRange(location: 2, length: 0))
         field.layoutSubtreeIfNeeded()
+        XCTAssertTrue(failures.isEmpty)
+    }
+
+    @available(macOS 14.0, *)
+    func testPathTextMatchesTheOriginalPageInBothThemesAndAnimatesOnCoreAnimation() throws {
+        let still = try LoomCompiler.compile("""
+            ZStack(alignment: .topLeading) {
+                Text("UQAR EBVW · 0421")
+                    .font(size: 13, weight: "semibold")
+                    .monospaced()
+                    .color(.accent)
+                    .lineLimit(1)
+                    .frame(width: 240, height: 180)
+                    .alongPath(rect: [16, 12, 208, 156], radius: 28, offset: 36, anchor: "center", repeat: 2, tracking: 2, inset: 4, speed: 0)
+            }.frame(width: 240, height: 180)
+            """)
+        let rect = CGRect(x: 0, y: 0, width: 240, height: 180)
+        for theme in [LoomTheme.light, .dark] {
+            var pictures = [Data]()
+            for original in [true, false] {
+                var context = LoomUIContext(theme: theme, localize: { $0 })
+                context.platform.directPage = original ? "off" : nil
+                let app = LoomApplicationPage(id: "path-text", document: still, context: context, initialState: [:], frame: rect, trust: .app)
+                defer { app.page?.close() }
+                XCTAssertEqual(app.view != nil, original)
+                XCTAssertEqual(app.platformView is LoomMacPageView, !original)
+                app.startSources()
+                app.platformView.updateNow()
+                app.view?.waitForBackgroundWork()
+                app.view?.rustPage?.prepareSnapshot()
+                let layer = try XCTUnwrap(app.platformView.layer)
+                let image = try XCTUnwrap(LoomLayerSnapshot.image(of: layer, native: (2, LoomRasterSpace.sRGB)))
+                pictures.append(try XCTUnwrap(image.dataProvider?.data as Data?))
+            }
+            XCTAssertEqual(pictures[0].count, pictures[1].count)
+            XCTAssertTrue(pictures[0].contains { $0 != pictures[0][0] })
+            let maxDiff = zip(pictures[0], pictures[1]).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+            XCTAssertEqual(maxDiff, 0)
+        }
+        let moving = try LoomCompiler.compile("""
+            state tint = "#0052b3"
+            ZStack(alignment: .topLeading) {
+                Text("UQAR EBVW").font(size: 13).color(tint).frame(width: 240, height: 180)
+                    .alongPath(rect: [16, 12, 208, 156], radius: 28, speed: 18)
+            }.frame(width: 240, height: 180)
+            """)
+        let context = LoomUIContext(theme: .light, localize: { $0 })
+        let app = LoomApplicationPage(id: "path-moving", document: moving, context: context, initialState: [:], frame: rect, trust: .app)
+        defer { app.page?.close() }
+        let host = try XCTUnwrap(app.platformView as? LoomMacPageView)
+        app.startSources()
+        host.updateNow()
+        func animatedLetters(in root: CALayer) -> [CALayer] {
+            var stack = [root], found = [CALayer]()
+            while let layer = stack.popLast() {
+                if layer.animation(forKey: TextPathLetters.animationKey) != nil { found.append(layer) }
+                stack += layer.sublayers ?? []
+            }
+            return found
+        }
+        let root = try XCTUnwrap(host.layer)
+        let first = animatedLetters(in: root)
+        XCTAssertGreaterThan(first.count, 4)
+        for layer in first {
+            let move = try XCTUnwrap(layer.animation(forKey: TextPathLetters.animationKey) as? CAKeyframeAnimation)
+            XCTAssertEqual(move.repeatCount, .infinity)
+            XCTAssertNotNil(layer.animation(forKey: LoomTextPathLayout.rotationAnimationKey))
+        }
+        try app.page?.update(.init(reducedMotion: true))
+        host.updateNow()
+        XCTAssertTrue(animatedLetters(in: root).isEmpty)
+        XCTAssertTrue(failures.isEmpty)
+    }
+
+    @available(macOS 14.0, *)
+    func testAudioDocumentMatchesTheOriginalPageInBothThemes() throws {
+        let document = try LoomCompiler.compile("""
+            import audio
+            on chime() { audio.play("builtin:coin") }
+            VStack(spacing: 12) {
+                Text("Craft").font(size: 18, weight: "semibold").color(.text)
+                Rect().fill(.accent).cornerRadius(12).frame(width: 140, height: 48)
+                    .sound("builtin:engine", loop: true, volume: 0)
+            }.frame(width: 240, height: 180).background(.background).audio(rolloff: 0, range: 240)
+            """)
+        let rect = CGRect(x: 0, y: 0, width: 240, height: 180)
+        for theme in [LoomTheme.light, .dark] {
+            var pictures = [Data]()
+            for original in [true, false] {
+                var context = LoomUIContext(theme: theme, localize: { $0 })
+                context.platform.directPage = original ? "off" : nil
+                let app = LoomApplicationPage(id: "audio-visual", document: document, context: context, initialState: [:], frame: rect, trust: .app)
+                defer { app.page?.close() }
+                XCTAssertEqual(app.view != nil, original)
+                XCTAssertEqual(app.platformView is LoomMacPageView, !original)
+                app.startSources()
+                app.platformView.updateNow()
+                app.view?.waitForBackgroundWork()
+                app.view?.rustPage?.prepareSnapshot()
+                let layer = try XCTUnwrap(app.platformView.layer)
+                let image = try XCTUnwrap(LoomLayerSnapshot.image(of: layer, native: (2, LoomRasterSpace.sRGB)))
+                pictures.append(try XCTUnwrap(image.dataProvider?.data as Data?))
+            }
+            XCTAssertEqual(pictures[0].count, pictures[1].count)
+            XCTAssertTrue(pictures[0].contains { $0 != pictures[0][0] })
+            let maxDiff = zip(pictures[0], pictures[1]).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+            XCTAssertEqual(maxDiff, 0)
+        }
+        XCTAssertTrue(failures.isEmpty)
+    }
+
+    @available(macOS 14.0, *)
+    func testShadersMatchTheOriginalPageInBothThemesAndKeepUntrustedLimits() throws {
+        let document = try LoomCompiler.compile("""
+            VStack(spacing: 10) {
+                MetalView("aurora", "#3388ff", "#ff44aa", still: true).frame(width: 180, height: 44)
+                HStack(spacing: 12) {
+                    ZStack { Rect().fill(.accent).cornerRadius(8).frame(width: 72, height: 36) }
+                        .frame(width: 72, height: 36)
+                        .layerEffect("identity", passes: [["blur": 3]])
+                    ZStack { Rect().fill("#e5484d").cornerRadius(8).frame(width: 72, height: 36) }
+                        .frame(width: 72, height: 36)
+                        .colorEffect("grayscale", 1)
+                }
+            }.frame(width: 240, height: 180).background(.background)
+            """)
+        let rect = CGRect(x: 0, y: 0, width: 240, height: 180)
+        func settle() {
+            LoomSoftwarePasses.queue.sync {}
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            LoomSoftwarePasses.queue.sync {}
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        for theme in [LoomTheme.light, .dark] {
+            var pictures = [Data]()
+            for original in [true, false] {
+                var context = LoomUIContext(theme: theme, localize: { $0 })
+                context.platform.directPage = original ? "off" : nil
+                let app = LoomApplicationPage(id: "shader-visual", document: document, context: context, initialState: [:], frame: rect, trust: .app)
+                defer { app.page?.close() }
+                XCTAssertEqual(app.view != nil, original)
+                XCTAssertEqual(app.platformView is LoomMacPageView, !original)
+                app.startSources()
+                app.platformView.updateNow()
+                app.view?.waitForBackgroundWork()
+                app.view?.rustPage?.prepareSnapshot()
+                settle()
+                let layer = try XCTUnwrap(app.platformView.layer)
+                let frames = LoomShaders.snapshotFrames(under: [layer])
+                defer { LoomLayerTransaction.still { frames.forEach { $0.removeFromSuperlayer() } } }
+                let image = try XCTUnwrap(LoomLayerSnapshot.image(of: layer, native: (2, LoomRasterSpace.sRGB)))
+                pictures.append(try XCTUnwrap(image.dataProvider?.data as Data?))
+            }
+            XCTAssertEqual(pictures[0].count, pictures[1].count)
+            XCTAssertTrue(pictures[0].contains { $0 != pictures[0][0] })
+            let maxDiff = zip(pictures[0], pictures[1]).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+            XCTAssertEqual(maxDiff, 0)
+        }
+        let untrustedDoc = try LoomCompiler.compile("""
+            VStack(spacing: 8) {
+                MetalView("aurora", "#3388ff", "#ff44aa", still: true).frame(width: 80, height: 40)
+                ZStack { Rect().fill("#e5484d").frame(width: 60, height: 24) }.colorEffect("grayscale", 1)
+            }.frame(width: 120, height: 90)
+            """, trust: .untrusted)
+        let context = LoomUIContext(theme: .light, localize: { $0 })
+        var mounted: LoomMacPageView?
+        let destination = Destination { page, _, values, _ in
+            let host = LoomMacPageView(page: page, document: untrustedDoc, context: context, values: values,
+                                       frame: CGRect(x: 0, y: 0, width: 120, height: 90), images: nil, trust: .untrusted)
+            try page.attach(host.session)
+            mounted = host
+        }
+        let page = try LoomApp.open(document: "untrusted-shader", in: destination, values: [:], environment: .init(), events: self)
+        defer { page.close() }
+        let host = try XCTUnwrap(mounted)
+        host.apply(.init(), context: nil)
+        host.updateNow()
+        var states = [LoomShaderState]()
+        var stack = [try XCTUnwrap(host.layer)]
+        while let current = stack.popLast() {
+            if let shader = (current as? LoomLayer)?.shader { states.append(shader) }
+            stack += current.sublayers ?? []
+        }
+        XCTAssertEqual(states.count, 2)
+        for state in states {
+            XCTAssertEqual(state.budget, 0.002)
+            XCTAssertNil(state.textureContext)
+        }
+        page.close()
+        for state in states { XCTAssertNil(state.owner?.shader) }
+        let elementDoc = try LoomCompiler.compile("""
+            HStack(spacing: 8) {
+                Rect().fill("#22aa44").frame(width: 24, height: 24).id("swatch")
+                MetalView("aurora", "#3388ff", "#ff44aa", still: true, textures: [["element": "swatch"]]).frame(width: 40, height: 24)
+                ZStack { Rect().fill("#0000ff").frame(width: 24, height: 24) }.shader("no_such_shader")
+            }.frame(width: 140, height: 40)
+            """, trust: .app)
+        let elementApp = LoomApplicationPage(id: "shader-element", document: elementDoc, context: context, initialState: [:],
+                                             frame: CGRect(x: 0, y: 0, width: 140, height: 40), trust: .app)
+        defer { elementApp.page?.close() }
+        let elementHost = try XCTUnwrap(elementApp.platformView as? LoomMacPageView)
+        elementApp.startSources()
+        elementHost.updateNow()
+        let deadline = Date().addingTimeInterval(2)
+        var bound: LoomShaderState?
+        while bound?.inputs?.binding(0) == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            var walk = [try XCTUnwrap(elementHost.layer)]
+            while let current = walk.popLast() {
+                if let shader = (current as? LoomLayer)?.shader, shader.inputs != nil { bound = shader; break }
+                walk += current.sublayers ?? []
+            }
+        }
+        XCTAssertNotNil(bound?.inputs?.binding(0))
         XCTAssertTrue(failures.isEmpty)
     }
 }

@@ -76,7 +76,7 @@ fn told<R>(
             at_glyph: false,
         }),
     };
-    look(layout.speech(true).unwrap(), &layout)
+    look(layout.speech(true, |_| Vec::new()).unwrap(), &layout)
 }
 
 fn texts(speech: &FieldSpeech, text: &str) -> Vec<String> {

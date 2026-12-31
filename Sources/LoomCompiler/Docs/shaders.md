@@ -14,11 +14,11 @@ MetalView("aurora", "accent", "#FF2D55", "#34C759", 0.5, animated: true).frame(w
 | `app` (screens the host ships, or a folder the host runs at app trust) | The 17 built-ins, its own `shader` blocks in Loom shader or full Metal, and shaders the host registers from a package | Not clamped | 8 ms |
 | `user` (overrides, agent documents) and `untrusted` (third-party widgets) | The 17 built-ins and its own `shader` blocks written in Loom shader | Clamped to ±64 | 2 ms |
 
-- A `shader` block is written in **Loom shader**, a safe subset of Metal Shading Language (below), or in full Metal. The compiler tries Loom shader first. A block outside it needs `app` trust; below it the block is a compile error at the first construct outside the subset.
+- A `shader` block is written in **Loom shader**, a safe subset of Metal Shading Language (below), or in full Metal. The compiler tries Loom shader first. Without `app` trust a block outside it is a compile error at the first such construct.
 - Full Metal needs `app` trust at compile time and at render time, and so does a call to a name that is neither a built-in nor a block of the document.
 - A shader that goes over its budget three frames in a row is switched off and the plain view is shown.
 - Without a Metal device, or with an unknown name, the view is plain, except `.layerEffect("identity", passes:)` with only `blur` passes: it is blurred on the CPU off the main thread with equal `within`, `edge` and `linear`.
-- On LoomDesktop (Linux and Windows) Loom shader blocks run on the CPU, as a view effect or a `MetalView` (at most 1,024 pixels a side, fewer when costly) with `passes:` and `textures:` from images, noise and numbers.
+- On LoomDesktop (Linux and Windows) Loom shader blocks run on the CPU, as a view effect or a `MetalView` (at most 1,024 pixels a side, fewer when costly) with `passes:` and `textures:` from images, noise and numbers. A `MetalView` that moves or changes and has neither runs on the graphics card, with the same limits.
 - There, a `LOOM_MATERIAL` in Loom shader shades every pixel of the CPU scene renderer, or blocks of pixels when costly.
 
 ## Built-in shaders
@@ -135,7 +135,7 @@ ZStack {
 }.padding(12).id("cut")
 ```
 
-`"trilinear"` is for an `"asset"` or an `"element"` drawn smaller than its pixels. For an `"asset"` the texture gets mipmaps and is built on the update that mounts the view, so the first frame already has it, and views that name the same image share one texture. The four most recently used stay alive after their last view goes, so a view that remounts with the same image does not rebuild it.
+`"trilinear"` is for an `"asset"` or an `"element"` drawn smaller than its pixels. For an `"asset"` the texture gets mipmaps and is built on the update that mounts the view, so the first frame already has it, and views that name the same image share one texture. The four most recently used stay alive after their last view goes.
 `inputs.sample0(uv, lod)` and `inputs.sample1(uv, lod)` read a chosen mip level, as `log2(texels / pixels)`; the one-argument form lets the GPU pick it.
 
 ```loom

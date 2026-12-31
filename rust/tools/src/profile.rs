@@ -39,7 +39,7 @@ impl Profile {
         Self::load_with(dir, &mut |_, _| {}, &mut |_| {})
     }
 
-    pub(crate) fn load_with(
+    pub fn load_with(
         dir: &Path,
         observe: &mut impl FnMut(&Library, &Value),
         track: &mut impl FnMut(&Path),
@@ -53,29 +53,30 @@ impl Profile {
             .string("name")
             .ok_or("profile name must be text")?
             .into();
+        let text = |key: &str| match value.field(key) {
+            Value::Null => Ok(None),
+            field => field.as_str().map(Some).ok_or_else(|| format!("profile {key} must be text")),
+        };
         let mut resolve = |raw: &str| {
             let path = files::profile_path(dir, raw)?;
             track(&path);
             Ok::<_, String>(path)
         };
-        let read = |path: &Path| read_text(path).map_err(|e| e.to_string());
-        let prelude_path = value.string("prelude").map(&mut resolve).transpose()?;
+        let read = |path: &Path| read_text(path).map_err(|e| format!("{}: {e}", path.display()));
+        let prelude_path = text("prelude")?.map(&mut resolve).transpose()?;
         let prelude = prelude_path.as_deref().map(read).transpose()?;
-        let prelude_docs = value
-            .string("preludeDocs")
+        let prelude_docs = text("preludeDocs")?
             .map(|raw| read(&resolve(raw)?))
             .transpose()?;
         let mut docs = BTreeMap::new();
-        if let Some(entries) = value.field("docs").as_record() {
-            for (name, path) in entries.iter() {
+        if value.field("docs") != &Value::Null {
+            for (name, path) in value.field("docs").as_record().ok_or("profile docs must be an object")?.iter() {
+                let path = path.as_str().ok_or("doc path must be text")?;
                 if !name.is_empty()
                     && name.len() <= 64
                     && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
                 {
-                    docs.insert(
-                        name.to_string(),
-                        read(&resolve(path.as_str().ok_or("doc path must be text")?)?)?,
-                    );
+                    docs.insert(name.to_string(), read(&resolve(path)?)?);
                 }
             }
         }
@@ -90,8 +91,7 @@ impl Profile {
             observe(&lib, &raw);
             libraries.push(lib);
         }
-        let icons = value
-            .string("icons")
+        let icons = text("icons")?
             .map(|raw| icon_table(&resolve(raw)?))
             .transpose()?;
         let mut modules = BTreeMap::new();
@@ -111,13 +111,11 @@ impl Profile {
                 module_paths.insert(name.to_string(), path);
             }
         }
-        let contracts = value
-            .string("contracts")
+        let contracts = text("contracts")?
             .map(|raw| crate::catalog::load(&resolve(raw)?))
             .transpose()?
             .unwrap_or_default();
-        let reference_prelude = value
-            .string("referencePrelude")
+        let reference_prelude = text("referencePrelude")?
             .map(|raw| read(&resolve(raw)?))
             .transpose()?;
         let theme_directory = value
@@ -126,7 +124,7 @@ impl Profile {
             .filter(|raw| {
                 !raw.is_empty()
                     && !raw.starts_with(['/', '\\'])
-                    && raw.as_bytes().get(1) != Some(&b':')
+                    && raw.chars().nth(1) != Some(':')
                     && !Path::new(raw)
                         .components()
                         .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -160,7 +158,7 @@ impl Profile {
     }
 }
 
-pub(crate) fn manifest(path: &Path) -> Result<(Library, Value), String> {
+pub fn manifest(path: &Path) -> Result<(Library, Value), String> {
     let data = files::bytes(path, 2 << 20, false)?;
     let source = std::str::from_utf8(&data).map_err(|_| "Invalid JSON")?;
     let value = json::read(&data, 65_536, 24, true).ok_or("Invalid JSON")?;
@@ -317,6 +315,29 @@ mod tests {
         assert!(Profile::load(&root).is_err());
         fs::write(&path, r#"{"name":"A","name":"B","libraries":[]}"#).unwrap();
         assert!(Profile::load(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_field_of_the_wrong_type_is_an_error_and_a_missing_file_is_named() {
+        let root = std::env::temp_dir().join(format!("loom-profile-fields-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let load = |fields: &str| {
+            let source = format!(r#"{{"name":"Shop","libraries":[],{fields}}}"#);
+            fs::write(root.join("profile.json"), source).unwrap();
+            Profile::load(&root).map(|profile| profile.name)
+        };
+        for key in ["prelude", "preludeDocs", "icons", "contracts", "referencePrelude"] {
+            assert_eq!(load(&format!(r#""{key}":null"#)), Ok("Shop".into()));
+            assert_eq!(load(&format!(r#""{key}":7"#)), Err(format!("profile {key} must be text")));
+        }
+        assert_eq!(load(r#""docs":null"#), Ok("Shop".into()));
+        assert_eq!(load(r#""docs":["a"]"#), Err("profile docs must be an object".into()));
+        assert_eq!(load(r#""docs":{"not a topic":7}"#), Err("doc path must be text".into()));
+        assert_eq!(load(r#""prelude":"é:x""#), Err("é:x is outside the profile".into()));
+        assert!(load(r#""prelude":"none.loom""#).unwrap_err().starts_with("none.loom: "));
+        fs::write(root.join("bad.loom"), [0xff]).unwrap();
+        assert!(load(r#""prelude":"bad.loom""#).unwrap_err().contains("bad.loom: "));
         fs::remove_dir_all(root).unwrap();
     }
 }

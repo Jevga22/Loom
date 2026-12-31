@@ -5,6 +5,9 @@ mod audio;
 mod border;
 mod code_editor;
 mod compiler;
+mod context;
+#[cfg(target_os = "macos")]
+mod core_text;
 mod editor_history;
 mod labels;
 mod language_server;
@@ -95,7 +98,7 @@ const REFUSED_ANSWER: LoomBridgeAnswer = LoomBridgeAnswer::empty(REFUSED);
 const FAILED_ANSWER: LoomBridgeAnswer = LoomBridgeAnswer::empty(FAILED);
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LoomBridgeAnswer {
     pub id: u64,
     length: usize,

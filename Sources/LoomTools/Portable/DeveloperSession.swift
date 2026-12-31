@@ -22,14 +22,12 @@ public final class LoomDeveloperTools {
         strings = root.flatMap { root in profile.tooling.stringsPath.map { LoomPortableCheck.loadStrings(root.appendingPathComponent($0)) } } ?? [:]
     }
 
+    /// The tests beside a screen or in a folder, run by the Rust runner with this program's functions.
     public func test(_ path: URL, filter: String? = nil, scenario selected: String? = nil, screenSource: String? = nil) throws -> LoomTestReport {
-        try withoutReducedMotion {
-            try LoomTestReport.run(path, filter: filter, scenario: selected) { screen in
-                let registry = try self.fixtureRegistry(for: screen)
-                let document = try self.compileFixtureScreen(screen, source: screenSource, registry: registry)
-                return { try self.makeSession(document, scenario: $0, registry: registry) }
-            }
-        }
+        var fields: [String: Any] = ["path": path.path]
+        fields["filter"] = filter
+        fields["scenario"] = selected
+        return try testReport(fields, source: screenSource, registry: registry, trust: trust, prelude: nil, context: nil)
     }
 
     @_spi(LoomDesktop) public func openFixture(_ document: Document, scenario: LoomScenario, registry: LoomLibraries) throws -> LoomTestScreen {
@@ -38,27 +36,6 @@ public final class LoomDeveloperTools {
 
     @_spi(LoomDesktop) public func fixtureRegistry(for screen: URL) throws -> LoomLibraries {
         try LoomPortableCheck.fixtureRegistry(for: screen, base: registry)
-    }
-
-    public func test(fixture file: URL, document: Document, registry: LoomLibraries, trust: LoomTrust = .app,
-                     invoke: (name: String, arguments: [Value])? = nil, filter: String? = nil, context: ((LoomScenario) -> LoomUIContext)? = nil) throws -> LoomTestReport {
-        let blocks = try LoomTestReport.loadFixture(file)
-        let cases = LoomTestReport.filterCases(blocks, filter: filter)
-        let screen = LoomTestReport.fixtureScreen(for: file)
-        let scenarios = try LoomScenarioFile.load(beside: screen)
-        let results = withoutReducedMotion {
-            LoomTestReport.run(cases, file: file.path, selected: nil, scenarios: scenarios) { scenario in
-                let session = try LoomDeveloperSession(document, context: context?(scenario) ?? self.context(for: scenario), registry: registry, scenario: scenario,
-                                                       diagnostics: nil, recordCalls: true, trust: trust)
-                if let invoke {
-                    _ = session.view.runtime.handle(invoke.name, invoke.arguments)
-                    session.settle()
-                }
-                return session
-            }
-        }
-        guard !results.isEmpty else { throw LoomToolError("no tests matched \(filter ?? "the selection")") }
-        return LoomTestReport(tests: results)
     }
 
     public static let standaloneTheme = LoomThemeVocabulary(colors: Array(LoomTheme.light.colors.keys) + Array(LoomTheme.dark.colors.keys),
@@ -74,8 +51,14 @@ public final class LoomDeveloperTools {
         return themes.isEmpty ? Self.standaloneTheme : nil
     }
 
-    @_spi(LoomDesktop) public func compileFixtureScreen(_ file: URL, source text: String? = nil, registry: LoomLibraries) throws -> Document {
-        try LoomTestReport.compileFixture(file, source: text) { try compile(file, source: $0, registry: registry) }
+    /// A screen of a test as the recorder opens it: a module without a view gets an empty one.
+    @_spi(LoomDesktop) public func compileFixtureScreen(_ file: URL, registry: LoomLibraries) throws -> Document {
+        let source = try String(contentsOf: file, encoding: .utf8)
+        do {
+            return try compile(file, source: source, registry: registry)
+        } catch let error as CompileError where error.isViewlessModule {
+            return try compile(file, source: source + "\nSpacer()\n", registry: registry)
+        }
     }
 
     func compile(_ file: URL, source: String? = nil, registry: LoomLibraries? = nil, localizationReferences: (([(key: String, line: Int)]) -> Void)? = nil,

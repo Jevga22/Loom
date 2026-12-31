@@ -18,10 +18,6 @@ public enum LoomTextCheckingSession {
         public static let replacement = SubstitutionKinds(rawValue: 1 << 3)
     }
 
-    public struct SubstitutionSettings: Equatable {
-        public let quote, dash, correction, replacement: Bool
-    }
-
     public enum SubstitutionKind: Int, Equatable { case quote, dash, correction, replacement }
 
     public struct SubstitutionCandidate: Equatable {

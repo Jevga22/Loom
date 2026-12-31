@@ -4,7 +4,6 @@ import LoomCoreAnimationCA
 
 extension LoomLayerHost: LoomHitWalkHost {
     static func localPose(_ e: Element) -> LoomTransform3D? { LoomView.localPose(e) }
-    static func inHitShape(_ e: Element, _ p: CGPoint) -> Bool { LoomView.inHitShape(e, p) }
     func hit(_ e: Element, _ p: CGPoint, _ match: (Element) -> Bool) -> (Element, CGPoint)? { runtime.pageHit(p, match).map { ($0.element, $0.local) } }
 }
 

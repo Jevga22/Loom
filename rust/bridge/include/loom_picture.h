@@ -84,4 +84,5 @@ bool loom_picture_layer_pixels(uint64_t layer, LoomPictureRows rows, const uint8
                                LoomPictureTransform transform, uint32_t flags, LoomPicturePixel tint, LoomPictureCorners clip, float opacity);
 bool loom_picture_layer_ink_image(uint64_t layer, LoomPictureRows rows, const uint8_t *_Nonnull pixels, size_t length,
                                  uint32_t operation, LoomPictureRect frame);
+LoomBridgeAnswer loom_picture_context_render(const uint8_t *_Nullable packet, size_t length);
 #endif

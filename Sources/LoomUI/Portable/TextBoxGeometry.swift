@@ -3,7 +3,11 @@ import LoomApp; import LoomBridge
 import LoomCore
 
 extension TextBox {
-    var supportsPieces: Bool { key.host == nil && spoilers.isEmpty && emojis.isEmpty && images.isEmpty && backgrounds.isEmpty && quotes.isEmpty }
+    func piece(for range: Value, keeping drawn: TextBox? = nil) -> TextBox {
+        guard let range = TextPieceRange(range), key.host == nil, spoilers.isEmpty, emojis.isEmpty, images.isEmpty, backgrounds.isEmpty, quotes.isEmpty, !hasStrike else { return self }
+        if let drawn, drawn.pieceSource == serial, drawn.piece == range, drawn.inkVersion == inkVersion { return drawn }
+        return piece(range)
+    }
 
     func piece(_ range: TextPieceRange) -> TextBox {
         let copy = TextBox(key: key, width: width, lines: lines, origins: origins, size: size, usesNativeFont: usesNativeFont)
@@ -26,10 +30,6 @@ extension TextBox {
         copy.truncationSource = truncationSource
         copy.hostSplitsLetters = hostSplitsLetters
         return copy
-    }
-
-    func isPiece(of source: TextBox, _ range: TextPieceRange) -> Bool {
-        pieceSource == source.serial && piece == range && inkVersion == source.inkVersion
     }
 
     private var geometry: TextLineGeometry<LoomShapedLine> {

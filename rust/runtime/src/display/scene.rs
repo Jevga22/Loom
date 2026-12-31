@@ -5367,7 +5367,8 @@ impl Traversal<'_> {
         let inner_pinned = inner.pinned();
         let chosen = scope.chosen();
         let list = matches!(kind, Kind::Scroll | Kind::List);
-        if !copied && !has_tabs && !slides && picked.is_none() && inner_pinned.is_empty() && chosen.is_none()
+        let holds_child = inner_pinned.iter().any(|&view| self.layout.tree.n(view).parent == e);
+        if !copied && !has_tabs && !slides && picked.is_none() && !holds_child && chosen.is_none()
             && (!list || self.lists_children(e))
         {
             into.listed += usize::from(list);

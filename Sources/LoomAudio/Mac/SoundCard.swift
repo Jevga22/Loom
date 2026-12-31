@@ -3,6 +3,7 @@ import CLoomBridge
 import LoomUI
 
 extension LoomView: LoomAudioHost {}
+extension LoomMacPageView: LoomAudioHost {}
 
 final class SoundCard {
     static var shared: SoundCard? = SoundCard()

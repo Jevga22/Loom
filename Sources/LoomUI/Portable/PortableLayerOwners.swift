@@ -9,7 +9,7 @@ public extension LoomHostLayer {
 
 public extension LoomView {
     func layer(of element: Element) -> SimpleLayer? {
-        mountedLayers.first { $0.element === element && $0.isCurrent }?.view.hosted ?? nativeView(for: element)?.layer
+        (mountedLayer(element) ?? pageSlot(element).flatMap(mountedLayer)).flatMap { $0.isCurrent ? $0.view.hosted : nil } ?? nativeView(for: element)?.layer
     }
 }
 

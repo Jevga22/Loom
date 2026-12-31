@@ -5,6 +5,7 @@ use super::{
 };
 use loom_text_tools::{composed_starts, seam};
 mod rows;
+pub mod walk;
 pub use rows::{LineName, Spot, SpotAsk};
 use std::{
     collections::HashMap,
@@ -633,100 +634,13 @@ impl Label {
             return Ok(());
         }
         let Ask { width, truncation, .. } = progress.ask;
-        let length = self.len();
-        let lines = &mut progress.lines;
-        let mut start = lines.last().map_or(0, |line| line.row.location + line.row.length);
-        while start < length {
-            let ending = if lines.len() as isize + 1 == stacking.ends_at { stacking.end } else { 0 };
-            if ending == stack::WHOLE {
-                let line = self.line(0, length, true)?;
-                progress.truncated = line.ink() > width;
-                lines.push(if progress.truncated {
-                    self.cut(&line, width, &mark(0, true)?, truncation)
-                } else {
-                    line
-                });
-                break;
-            }
-            if ending == stack::LAST {
-                let suggested = self.count(start, width)?;
-                let count = if suggested > 0 { suggested } else { self.composed(start) };
-                let (line, cut) = self.last(start, count, width, truncation, mark)?;
-                lines.push(line);
-                progress.truncated = cut;
-                break;
-            }
-            let mut count = self.count(start, width)?.max(0);
-            if count == 0 {
-                if !stacking.composes {
-                    break;
-                }
-                count = self.composed(start);
-            }
-            if ending != stack::FIT || count >= length - start {
-                lines.push(self.line(start, count, true)?);
-                start += count;
-                continue;
-            }
-            let rest = self.line(start, length - start, true)?;
-            let mark = mark(start + count - 1, true)?;
-            let mut limit = width;
-            let mut result = if rest.row.width > width {
-                self.cut(&rest, limit, &mark, truncation)
-            } else {
-                rest.clone()
-            };
-            if rest.row.width > width {
-                for _ in 0..4 {
-                    let overflow = result.row.width - width;
-                    if !(overflow > 0. && limit - overflow > 1.) {
-                        break;
-                    }
-                    result = self.cut(&rest, limit - overflow, &mark, truncation);
-                    limit -= overflow;
-                }
-            }
-            lines.push(result);
-            progress.truncated = true;
-            break;
+        let room = walk::Room { width, truncation, hard_breaks: true };
+        let mut source = Clusters { label: self, mark, held: None, fitting: 0 };
+        if let Some(truncated) = walk::stack(&mut source, stacking, room, &mut progress.lines)? {
+            progress.truncated = truncated;
         }
         progress.filled = true;
         Ok(())
-    }
-
-    fn last<'a>(
-        &self,
-        start: isize,
-        count: isize,
-        width: f64,
-        truncation: u8,
-        mark: &mut impl FnMut(isize, bool) -> Result<Mark<'a>, Missing>,
-    ) -> Result<(Line, bool), Missing> {
-        let length = self.len();
-        let source = self.line(start, length - start, true)?;
-        let fit = self.fit(start, f64::INFINITY, true)?;
-        let end = fit.first + fit.count;
-        let hard = self
-            .clusters
-            .get(end.wrapping_sub(1))
-            .filter(|cluster| truncation == 0 && fit.count > 0 && cluster.hard != 0)
-            .filter(|cluster| cluster.location + cluster.length < length)
-            .map(|cluster| cluster.location);
-        let mut ellipsis = || mark((length - 1).min(self.cluster_end(start, width)?), false);
-        if let Some(hard) = hard {
-            let paragraph = self.line(start, hard - start, true)?;
-            let mark = ellipsis()?;
-            let room = width.min((paragraph.row.width + mark.line.row.width).ceil());
-            return Ok((self.cut(&paragraph, room, &mark, 0), true));
-        }
-        if source.ink().partial_cmp(&width) != Some(std::cmp::Ordering::Greater) {
-            return Ok((source, false));
-        }
-        let mark = ellipsis()?;
-        if mark.line.row.width > width {
-            return Ok((self.line(start, count, true)?, true));
-        }
-        Ok((self.cut(&source, width, &mark, truncation), true))
     }
 
     fn size(&self, progress: &mut Progress, natural: f64, width: f64) -> Result<f64, Missing> {
@@ -757,6 +671,81 @@ impl Label {
             }
         }
         Ok(progress.size)
+    }
+}
+
+struct Clusters<'s, 'a, F> {
+    label: &'s Label,
+    mark: &'s mut F,
+    held: Option<Mark<'a>>,
+    fitting: isize,
+}
+
+impl<'a, F> walk::LineSource for Clusters<'_, 'a, F>
+where
+    F: FnMut(isize, bool) -> Result<Mark<'a>, Missing>,
+{
+    type Line = Line;
+    type Stop = Missing;
+
+    fn len(&self) -> isize {
+        self.label.len()
+    }
+
+    fn suggested(&mut self, start: isize, width: f64) -> Result<isize, Missing> {
+        self.label.count(start, width)
+    }
+
+    fn cluster_end(&mut self, start: isize, width: f64) -> Result<isize, Missing> {
+        self.label.cluster_end(start, width)
+    }
+
+    fn composed(&mut self, start: isize) -> isize {
+        self.label.composed(start)
+    }
+
+    fn paragraph(&mut self, start: isize) -> Result<(isize, isize), Missing> {
+        let fit = self.label.fit(start, f64::INFINITY, true)?;
+        let end = fit.first + fit.count;
+        let hard = self.label.clusters.get(end.wrapping_sub(1)).filter(|_| fit.count > 0);
+        let length = self.len();
+        Ok(hard.filter(|cluster| cluster.hard != 0).map_or((length, length), |cluster| {
+            (cluster.location, cluster.location + cluster.length)
+        }))
+    }
+
+    fn line(&mut self, start: isize, count: isize) -> Result<Line, Missing> {
+        self.label.line(start, count, true)
+    }
+
+    fn mark(&mut self, at: isize, styled: bool) -> Result<f64, Missing> {
+        let mark = (self.mark)(at, styled)?;
+        let width = mark.line.row.width;
+        self.held = Some(mark);
+        Ok(width)
+    }
+
+    fn cut(&mut self, line: &Line, room: f64, truncation: u8) -> Result<Option<Line>, Missing> {
+        Ok(self.held.as_ref().map(|mark| self.label.cut(line, room, mark, truncation)))
+    }
+
+    fn marked(&mut self) -> Result<Line, Missing> {
+        Ok(self.held.as_ref().map_or_else(Line::default, |mark| mark.line.clone()))
+    }
+
+    fn reaches_last(&mut self, start: isize, width: f64) -> Result<(), Missing> {
+        let suggested = self.label.count(start, width)?;
+        self.fitting = if suggested > 0 { suggested } else { self.label.composed(start) };
+        Ok(())
+    }
+
+    fn overfull(&mut self, start: isize, _width: f64) -> Result<Option<Line>, Missing> {
+        self.label.line(start, self.fitting, true).map(Some)
+    }
+
+    fn measure(&self, line: &Line) -> walk::Measure {
+        let Row { location, length, width, trailing, .. } = line.row;
+        walk::Measure { start: location, length, width, trailing }
     }
 }
 

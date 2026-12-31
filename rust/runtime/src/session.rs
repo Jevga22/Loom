@@ -1483,6 +1483,12 @@ impl<'a> Turn<'a, '_> {
                         {
                             game.plan(&args, Values { constants: &self.doc.constants, arena: &self.state.arena });
                         }
+                        if name == "g3d.sculpt" && self.hosts.sculpts.is_new() {
+                            let values = Values { constants: &self.doc.constants, arena: &self.state.arena };
+                            if let Some(scene) = self.hosts.scene_called(name, &args, values)? {
+                                scene.action(name, &args, values);
+                            }
+                        }
                     }
                     #[cfg(feature = "probe")]
                     let clock_order = self.next_clock_order()?;
@@ -2809,7 +2815,9 @@ impl<'a> Session<'a> {
             && self.frame.arena.used_bytes() < self.compact_at
             && (keep_rows || !events.iter().any(|event| matches!(event, Event::Refresh)));
         let recorded = crate::journal::count();
+        self.hosts.sculpts.begin();
         loop {
+            self.hosts.sculpts.rerun();
             let mut next = if reuse {
                 self.reused_frame()
             } else {
@@ -2965,7 +2973,7 @@ impl<'a> Session<'a> {
                     && let Some(id) = self.document.functions.get(*function as usize)
                     && let Some(name) = self.document.constants.string(*id)
                 {
-                    if name.starts_with("g3d.") && let Some(scene) = self.hosts.scene_called(name, args, self.values())? {
+                    if name.starts_with("g3d.") && name != "g3d.sculpt" && let Some(scene) = self.hosts.scene_called(name, args, self.values())? {
                         scene.action(name, args, self.values());
                     } else if name.starts_with("p2d.")
                         && let Some(link) = &self.hosts.game_queries

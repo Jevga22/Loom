@@ -6,8 +6,6 @@ final class NotedListMovesTests: XCTestCase {
     private final class Page {
         let session: LoomLayoutSession
         var moves = LoomNotedListMoves()
-        var shown: [Element] = []
-        var updates: [LoomAnimatedUpdate] = []
         var isDrawn = false
         private(set) lazy var runtime = session.runtime
 
@@ -26,11 +24,8 @@ final class NotedListMovesTests: XCTestCase {
 
         func row(_ key: Int) -> Element? { runtime.lazyForEaches.first?.children.first { runtime.rowKey(of: $0) == .int(key) } }
 
-        func part(_ key: Int) throws -> Element { try XCTUnwrap(row(key)?.drawnParts.first) }
-
         func move(_ key: Int, to index: Int) {
-            session.flushed = { [unowned self] result, _ in shown += moves.note(result.lazyRowMoves) { _ in isDrawn } }
-            session.onAnimatedUpdate = { [unowned self] in updates.append($0) }
+            session.flushed = { [unowned self] result, _ in moves.note(result.lazyRowMoves) { _ in isDrawn } }
             XCTAssertTrue(runtime.applyListOps("rows", [.move(key: .int(key), to: index)]))
             runtime.animateNextFlush(0.4)
             layout()
@@ -50,29 +45,27 @@ final class NotedListMovesTests: XCTestCase {
             XCTAssertEqual(fades.first?.incoming != nil, comes, name)
             XCTAssertTrue(fades.first?.incoming === (comes ? page.row(key) : nil), name)
             XCTAssertTrue(fades.isEmpty || fades[0].outgoing === old, name)
-            XCTAssertEqual(page.shown.count, key < 5 ? 1 : 0, name)
         }
     }
 
     func testARowThatLeavesFadesWhereTheScrollCarriesIt() throws {
-        let page = try Page(offset: 200), old = try page.part(12), frame = old.frame
+        let page = try Page(offset: 200), old = page.row(12)
         page.move(12, to: 2)
         XCTAssertEqual(page.runtime.root.scrollOffset.y, 220)
-        XCTAssertEqual(page.moves.crossfades(in: page.runtime, whenSeenThroughout: false).map(\.scrollShift), [20])
-        let fade = try XCTUnwrap(page.moves.fades(in: page.runtime).first)
-        XCTAssertTrue(fade.host === page.runtime.lazyForEaches.first?.layoutParent)
-        XCTAssertEqual(fade.leaving.map(\.frame), [frame.offsetBy(dx: 0, dy: 20)])
-        XCTAssertTrue(fade.leaving.first?.element === old)
-        XCTAssertTrue(fade.coming.isEmpty)
+        let fade = try XCTUnwrap(page.moves.crossfades(in: page.runtime, whenSeenThroughout: false).first)
+        XCTAssertEqual(fade.scrollShift, 20)
+        XCTAssertTrue(fade.outgoing === old)
+        XCTAssertNil(fade.incoming)
     }
 
     func testARowThatWaitsOutsideTheScreenOnlyComes() throws {
         let page = try Page()
         XCTAssertNotNil(page.row(5))
         page.move(5, to: 1)
-        let fade = try XCTUnwrap(page.moves.fades(in: page.runtime).first)
-        XCTAssertTrue(fade.leaving.isEmpty)
-        XCTAssertEqual(fade.coming.map(ObjectIdentifier.init), [ObjectIdentifier(try page.part(5))])
+        let fade = try XCTUnwrap(page.moves.crossfades(in: page.runtime, whenSeenThroughout: false).first)
+        XCTAssertFalse(fade.visibleOrigin)
+        XCTAssertNotNil(fade.incoming)
+        XCTAssertTrue(fade.incoming === page.row(5))
     }
 
     func testARowThatWasNotDrawnEntersFromTheNearestEdge() throws {
@@ -98,19 +91,7 @@ final class NotedListMovesTests: XCTestCase {
         let page = try Page()
         page.move(1, to: 40)
         let list = try XCTUnwrap(page.runtime.lazyForEaches.first)
-        XCTAssertTrue(page.moves.note([LoomLazyRowMove(list: list, key: .int(1), row: page.row(3), oldOffset: 60)]).isEmpty)
+        page.moves.note([LoomLazyRowMove(list: list, key: .int(1), row: page.row(3), oldOffset: 60)])
         XCTAssertEqual(page.moves.crossfades(in: page.runtime, whenSeenThroughout: false).map(\.visibleOrigin), [true])
-        XCTAssertEqual(page.moves.rows(in: page.runtime).count, 0)
-    }
-
-    func testAMovedRowIsLiftedInEveryList() throws {
-        for (axis, list) in [("", "List"), ("(.horizontal)", "HList")] {
-            let page = try Page(axis: axis, list: list)
-            page.session.hostRules.moveBackdrop = "card"
-            page.move(3, to: 1)
-            let row = ObjectIdentifier(try page.part(3))
-            XCTAssertEqual(page.moves.rows(in: page.runtime).map(ObjectIdentifier.init), [row], list)
-            XCTAssertEqual(page.updates.flatMap(\.lifted).map(ObjectIdentifier.init), [row], list)
-        }
     }
 }

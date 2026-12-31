@@ -38,7 +38,6 @@ final class SecretTextTests: DesktopTextTestCase {
     private func holds(_ screen: Screen, _ text: String) -> Bool {
         let type = screen.type
         return (Array(type.blocks.keys) + type.layouts.keys).contains { $0.spans.contains { $0.text == text } }
-            || type.splits.values.joined().contains { $0.spans.contains { $0.text == text } }
             || retained.contains(text)
     }
 

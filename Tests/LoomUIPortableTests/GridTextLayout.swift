@@ -41,7 +41,7 @@ final class GridEditor: LoomTextEditor {
     private(set) var caret: [TextEditorPaint] = []
 
     init(_ text: String = "", columns: Int = 10) {
-        super.init(grid, history: TextEditorUndoStack(), attributes: [:], substitutions: .init(quote: false, dash: false, correction: false, replacement: false))
+        super.init(grid, history: TextEditorUndoStack(), attributes: [:])
         size.width = CGFloat(columns) * GridTextLayout.cell.width
         caretBlinkInterval = 0
         grid.onEdit = { [weak self] range, delta, characters, _ in self?.processEdit(range: range, delta: delta, characters: characters, attributes: false) }

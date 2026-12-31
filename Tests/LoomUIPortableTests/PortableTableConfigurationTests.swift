@@ -75,38 +75,5 @@ final class PortableTableConfigurationTests: XCTestCase {
         XCTAssertFalse(view.aboveNativesInScrolls)
         XCTAssertFalse(view.liftsContentOverMedia)
     }
-
-    func testSuppressRowMotionHoldsRowPlacesUnlessMovingRowsIsAsked() throws {
-        for suppress in [false, true] {
-            let table = suppress ? "meta table = [\"suppressRowMotion\": true]\n" : ""
-            let view = try view("""
-            \(table)meta structuralAnimation = 0.3
-            state rows = [1, 2, 3]
-            ScrollView { List(spacing: 0) { for row in rows key row { Rect().frame(width: 50, height: 20).id("row" + str(row)) } } }.frame(height: 100).id("list")
-            """)
-            view.configureTable(from: view.runtime.document)
-            view.updateNow()
-            var seen: [LoomAnimatedUpdate] = []
-            view.surface.session.onAnimatedUpdate = { seen.append($0) }
-            view.runtime.set("rows", numbers([9, 1, 2, 3]))
-            view.updateNow()
-            let moved = seen.flatMap { $0.places.map(\.element.style.id) }
-            if suppress {
-                XCTAssertFalse(seen.isEmpty, "\(suppress)")
-                XCTAssertFalse(moved.contains("row1"), "\(suppress) \(moved)")
-                XCTAssertFalse(moved.contains("row2"), "\(suppress) \(moved)")
-                XCTAssertFalse(moved.contains("row3"), "\(suppress) \(moved)")
-                view.runtime.set("rows", numbers([8, 9, 1, 2, 3]))
-                seen.removeAll()
-                view.updateNow(movingRows: 0.3)
-                let asked = seen.flatMap { $0.places.map(\.element.style.id) }
-                XCTAssertTrue(asked.contains("row1"), "\(suppress) \(asked)")
-            } else {
-                XCTAssertTrue(moved.contains("row1"), "\(suppress) \(moved)")
-                XCTAssertTrue(moved.contains("row2"), "\(suppress) \(moved)")
-                XCTAssertTrue(moved.contains("row3"), "\(suppress) \(moved)")
-            }
-        }
-    }
 }
 #endif

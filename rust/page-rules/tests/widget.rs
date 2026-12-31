@@ -262,6 +262,57 @@ fn model_assets() {
     allowed(&model);
 }
 
+#[test]
+fn literal_model_kind_with_dynamic_or_duplicate_fields_is_refused() {
+    let expr = |code: Vec<Instr>| {
+        let mut document =
+            page(vec![Node::new(NodeKind::Vstack, vec![Prop::new(PropKey::Node3d, PropValue::Expr(0))], vec![])]);
+        document.state = vec![StateSlot { name: "s".into(), initial: Value::Int(1) }];
+        document.exprs = vec![Expr::new(code)];
+        document
+    };
+    refused(
+        &expr(vec![
+            Instr::Push(Value::string("model")),
+            Instr::Slot(0),
+            Instr::MakeRecord([Rc::from("kind"), Rc::from("scale")].into()),
+        ]),
+        UNSUPPORTED,
+    );
+    refused(
+        &expr(vec![
+            Instr::Slot(0),
+            Instr::Push(Value::string("model")),
+            Instr::MakeRecord([Rc::from("scale"), Rc::from("kind")].into()),
+        ]),
+        UNSUPPORTED,
+    );
+    refused(
+        &expr(vec![
+            Instr::Push(Value::string("model")),
+            Instr::Push(Value::Int(1)),
+            Instr::Push(Value::Int(2)),
+            Instr::Binary(loom_compiler::BinaryOp::Add),
+            Instr::MakeRecord([Rc::from("kind"), Rc::from("scale")].into()),
+        ]),
+        UNSUPPORTED,
+    );
+    refused(
+        &expr(vec![
+            Instr::Push(Value::string("box")),
+            Instr::Push(Value::string("model")),
+            Instr::MakeRecord([Rc::from("kind"), Rc::from("kind")].into()),
+        ]),
+        UNSUPPORTED,
+    );
+    allowed(&expr(vec![
+        Instr::Push(Value::string("box")),
+        Instr::Slot(0),
+        Instr::MakeRecord([Rc::from("kind"), Rc::from("scale")].into()),
+    ]));
+    allowed(&expr(vec![Instr::Slot(0), Instr::MakeRecord([Rc::from("kind")].into())]));
+}
+
 fn tilemap(change: &str, value: Value) -> Value {
     let pixels = record(&[("pixels", record(&[("w", Value::Int(1))]))]);
     let mut fields = vec![

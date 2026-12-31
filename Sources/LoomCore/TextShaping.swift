@@ -9,6 +9,11 @@ public struct LoomLineMetrics: Equatable {
     public let leading: CGFloat
 
     public var inkWidth: CGFloat { width - trailingWhitespace }
+
+    public init(width: CGFloat, trailingWhitespace: CGFloat, ascent: CGFloat, descent: CGFloat, leading: CGFloat) {
+        (self.width, self.trailingWhitespace) = (width, trailingWhitespace)
+        (self.ascent, self.descent, self.leading) = (ascent, descent, leading)
+    }
 }
 
 public struct LoomLineCaret: Equatable {

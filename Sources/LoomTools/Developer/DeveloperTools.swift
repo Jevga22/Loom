@@ -4,18 +4,6 @@ import LoomCompiler
 @_spi(LoomTools) import LoomUI
 
 extension LoomDeveloperTools {
-    func withoutReducedMotion<T>(_ body: () throws -> T) rethrows -> T {
-        let reduceMotion = LoomAccessibilityDisplay.reduceMotion
-        let reduceTransparency = LoomAccessibilityDisplay.reduceTransparency
-        LoomAccessibilityDisplay.reduceMotion = { false }
-        LoomAccessibilityDisplay.reduceTransparency = { false }
-        defer {
-            LoomAccessibilityDisplay.reduceMotion = reduceMotion
-            LoomAccessibilityDisplay.reduceTransparency = reduceTransparency
-        }
-        return try body()
-    }
-
     public func tree(_ screen: URL, scenario name: String? = nil, element: String? = nil, question: String? = nil, tokens: Int? = nil, width: Double? = nil) throws -> [[String: Any]] {
         var scenario = try LoomScenarioFile.load(beside: screen).resolve(name)
         try LoomTestState.validateWidth(width)

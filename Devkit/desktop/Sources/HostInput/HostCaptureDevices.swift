@@ -10,18 +10,23 @@ package final class HostCaptureDevices: PlatformCaptureDevices {
         var bytes = [UInt8](repeating: 0, count: length)
         return String(decoding: loom_file_picture_copy(&bytes, length) ? bytes : [], as: UTF8.self)
     }
+    var listing = { HostCaptureDevices.answer(loom_capture_devices()) }
+    var rates: (String, String) -> (known: String, changed: Bool) = {
+        let rates = loom_sound_rates($0, $1)
+        return (HostCaptureDevices.answer(rates.length), rates.changed)
+    }
     package var microphones: [PlatformCaptureInput] { list("microphone").map { HostCaptureInput($0[1], $0[2], capturesVideo: false) } }
     package var defaultMicrophone: PlatformCaptureInput? { list("microphone").first { $0[3] == "default" }.map { HostCaptureInput($0[1], $0[2], capturesVideo: false) } }
     package var defaultAudioOutputID: String { list("output").first { $0[3] == "default" }?[1] ?? "" }
     package var audioOutputs: [PlatformAudioOutput] { list("output").map { PlatformAudioOutput(id: (UInt32($0[3]) ?? 0) << 8 | (UInt32($0[4]) ?? 0), uniqueID: $0[1], localizedName: $0[2]) } }
     package func cameras(includingMuxed: Bool) -> [PlatformCaptureInput] { list("camera").map { HostCaptureInput($0[1], $0[2], capturesVideo: true) } }
 
-    private func list(_ kind: String) -> [[String]] { Self.answer(loom_capture_devices()).split(separator: "\n").map { $0.components(separatedBy: "\t") }.filter { $0.count == 5 && $0[0] == kind } }
+    private func list(_ kind: String) -> [[String]] { listing().split(separator: "\n").map { $0.components(separatedBy: "\t") }.filter { $0.count == 5 && $0[0] == kind } }
 
     package func observeChanges(on queue: DispatchQueue, _ handler: @escaping () -> Void) -> PlatformObservation {
         var isKnown = false
         let watch = PlatformWatch<String>(queue: queue) { _ in (isKnown ? handler : {})(); isKnown = true }
-        let refresh = { [weak watch] in watch?.refresh { $0(Self.answer(loom_capture_devices())) } ?? () }
+        let refresh = { [weak watch, listing] in watch?.refresh { $0(listing()) } ?? () }
         refresh()
         watch.follow(PlatformBlockObservation.repeating(every: 3, after: 3, refresh))
         return watch
@@ -29,13 +34,13 @@ package final class HostCaptureDevices: PlatformCaptureDevices {
 
     package func observeSampleRates(of outputs: [PlatformAudioOutput], _ handler: @escaping () -> Void) -> PlatformObservation {
         let outputs = outputs.map { "\($0.id >> 8)\t\($0.id & 255)" }.joined(separator: "\n")
-        var known = Self.answer(loom_sound_rates(outputs, "").length)
+        var known = rates(outputs, "").known
         guard !known.isEmpty else { return PlatformBlockObservation {} }
         let watch = PlatformWatch<String>(queue: .main) { _ in handler() }
-        watch.follow(PlatformBlockObservation.repeating(every: 3, after: 3) { [weak watch] in
-            let rates = loom_sound_rates(outputs, known)
-            known = Self.answer(rates.length)
-            if rates.changed { watch?.refresh { $0(known) } }
+        watch.follow(PlatformBlockObservation.repeating(every: 3, after: 3) { [weak watch, rates] in
+            let answer = rates(outputs, known)
+            known = answer.known
+            if answer.changed { watch?.refresh { $0(known) } }
         })
         return watch
     }

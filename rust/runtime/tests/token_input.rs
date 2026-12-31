@@ -360,13 +360,16 @@ fn a_disabled_or_busy_field_keeps_its_tokens() {
     window.key("backspace");
     window.key("backspace");
     assert_eq!((window.log().as_str(), window.chosen), ("", None));
+    window.people(&[]);
+    window.key("backspace");
+    assert_eq!(window.log(), "");
 }
 
 #[test]
 fn a_field_that_declines_the_focus_still_loses_tokens_through_their_crosses() {
     let mut window = Window::open();
     assert!(window.click(BODIES[1], QUIET));
-    assert!(!window.focused());
+    assert_eq!((window.chosen, window.focused()), (None, false));
     assert!(window.click(CLEARS[1], QUIET));
     assert_eq!((window.log().as_str(), window.focused()), ("quiet 2", false));
 }

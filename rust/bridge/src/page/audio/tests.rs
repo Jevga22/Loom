@@ -154,6 +154,10 @@ impl Screen {
     }
 
     fn open(source: &str, trust: u32) -> Self {
+        Self::open_with(source, trust, 0)
+    }
+
+    fn open_with(source: &str, trust: u32, flags: i64) -> Self {
         let speaker = desk::own().unwrap_or_else(desk::offline);
         let numbers = |numbers: &[f64]| {
             numbers
@@ -164,7 +168,7 @@ impl Screen {
         };
         let settings = [
             numbers(&[200., 100., 0., 1., 2.]),
-            vec![Input::Int(0), Input::Null, Input::Int(1)],
+            vec![Input::Int(flags), Input::Null, Input::Int(1)],
         ]
         .concat();
         let queries = ["audio.duration", "audio.playing", "audio.voices"].map(|name| {
@@ -2258,4 +2262,48 @@ Rect().frame(width: 20, height: 20)
     desk::rest(&speaker);
     assert_eq!(calls("resume"), 1);
     assert_eq!(calls("resume"), 0);
+}
+
+#[test]
+fn direct_mac_page_plays_and_follows_audio_without_requesting_frames() {
+    use crate::mac_display::{open_with_controls, slide_tests::accept};
+    let source = r##"
+import audio
+import scroll
+on go() { scroll.toOffset("strip", 200) }
+on hit() { audio.play("builtin:coin") }
+ScrollView(.horizontal) {
+    HStack(spacing: 0) {
+        Rect().fill("#224466").frame(width: 200, height: 100)
+        Rect().fill("#3388ff").frame(width: 50, height: 100).id("horn").sound("builtin:hum", loop: true)
+        Rect().fill("#224466").frame(width: 200, height: 100)
+    }
+}.id("strip").frame(width: 200, height: 100).audio(range: 200)
+"##;
+    let screen = Screen::open_with(source, APP, 16 | (1 << 25));
+    screen.work(|live| live.display_link = true);
+    let display = open_with_controls(true).id;
+    let show = |now| crate::border::loom_ca_present(display, screen.page, 2., 0, Some(accept), now);
+    assert_eq!(show(0.), 1);
+    assert_eq!(show(0.), 0);
+    assert_eq!(screen.work(|live| live.page.host_motion_schedule()), (false, f64::INFINITY));
+    assert_eq!(screen.voices(), 1);
+    assert_eq!(flat(screen.place("horn")), [225., 50.]);
+    assert!(screen.turns() > 1.5);
+    screen.call("go");
+    assert_eq!(show(0.) & 4, 4);
+    for frame in 1..80 {
+        let _ = show(f64::from(frame) / 60.);
+    }
+    assert_eq!(show(0.), 0);
+    assert_eq!(flat(screen.place("horn")), [25., 50.]);
+    let after = screen.turns();
+    assert!(after < 0.7, "{after}");
+    screen.call("hit");
+    assert_eq!(screen.voices(), 2);
+    let speaker = screen.speaker.clone();
+    drop(screen);
+    assert!(crate::free(display));
+    desk::render(&speaker, 0.2);
+    assert_eq!(desk::render(&speaker, 0.1), [0.; 2]);
 }

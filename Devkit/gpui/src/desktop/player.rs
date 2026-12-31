@@ -386,6 +386,8 @@ enum Work {
     Withdraw(u32),
     Shutdown(mpsc::Sender<()>),
     #[cfg(test)]
+    Gate(mpsc::Sender<()>, mpsc::Receiver<()>),
+    #[cfg(test)]
     Sync(mpsc::Sender<()>),
 }
 
@@ -889,6 +891,11 @@ fn worker() -> &'static mpsc::Sender<Work> {
                             withdraw_now(connection);
                         }
                         let _ = done.send(());
+                    }
+                    #[cfg(test)]
+                    Work::Gate(entered, release) => {
+                        let _ = entered.send(());
+                        let _ = release.recv();
                     }
                     #[cfg(test)]
                     Work::Sync(done) => {
@@ -1754,5 +1761,79 @@ mod tests {
         assert_eq!(h.take_calls(), ["export"]);
         assert_eq!(h.player.as_ref().unwrap().title, "Next");
         assert_eq!(h.send(Input::Next), Some(Command::NextTrack));
+    }
+
+    #[test]
+    fn metadata_strips_combining_mark_nul() {
+        let mut h = Harness::new();
+        let raw = LoomPlayerItem {
+            title: "T\0\u{0301}itle".as_bytes().into(),
+            artist: "A\0\u{0301}rtist".as_bytes().into(),
+            has_artist: true,
+            ..item(LoomPlayerState::Playing)
+        };
+        let (parsed, _) = raw.read();
+        let step = h.lifecycle.publish(parsed, h.clock);
+        h.run(step);
+        let p = h.player.as_ref().unwrap();
+        assert_eq!(p.title, "T\u{0301}itle");
+        assert_eq!(p.artists, ["A\u{0301}rtist"]);
+        assert!(!p.title.as_bytes().contains(&0));
+        assert!(!p.artists[0].as_bytes().contains(&0));
+    }
+
+    #[test]
+    fn withdraw_releases_an_active_or_pending_export() {
+        static COMMANDS: Mutex<Vec<Kind>> = Mutex::new(Vec::new());
+        extern "C" fn record_command(event: LoomPlayerEvent) {
+            if event.kind != Kind::Lost {
+                COMMANDS.lock().unwrap().push(event.kind);
+            }
+        }
+
+        let _one = ONE_PLAYER.lock().unwrap();
+        for immediate in [true, false] {
+            let mut h = Harness::new();
+            h.accepts_at_once = immediate;
+            h.publish_default();
+            h.clear();
+            if !immediate {
+                h.reply_first(true);
+            }
+            assert_eq!(h.take_calls(), ["export", "withdraw"]);
+            assert_eq!(h.send(Input::Play), None);
+
+            COMMANDS.lock().unwrap().clear();
+            let (_daemon, address) = bus::testing::daemon();
+            let desktop = bus::testing::client(&address);
+            let bus_proxy = zbus::blocking::fdo::DBusProxy::new(&desktop).unwrap();
+            let bus_name = zbus::names::BusName::try_from(name()).unwrap();
+            let connection = connect(bus::testing::client(&address), record_command).unwrap();
+            if immediate {
+                assert!(publish_sync(connection, item(LoomPlayerState::Playing)));
+                assert!(bus_proxy.name_has_owner(bus_name.clone()).unwrap());
+                loom_player_withdraw(connection);
+                drain_worker();
+            } else {
+                let (entered_tx, entered_rx) = mpsc::channel();
+                let (release_tx, release_rx) = mpsc::channel();
+                worker().send(Work::Gate(entered_tx, release_rx)).unwrap();
+                entered_rx.recv_timeout(bus::PATIENCE).unwrap();
+                assert!(loom_player_publish(connection, Some(&item(LoomPlayerState::Playing)), None));
+                assert_eq!(player(connection, |p| (p.exported, p.lifecycle.pending_generation.is_some())), Some((false, true)));
+                loom_player_withdraw(connection);
+                assert_eq!(player(connection, |p| p.lifecycle.pending_generation.is_none()), Some(true));
+                release_tx.send(()).unwrap();
+                drain_worker();
+            }
+            assert_eq!(
+                player(connection, |p| (p.exported, p.lifecycle.shown.is_none(), p.lifecycle.pending_generation.is_none(), p.shown.clone())),
+                Some((false, true, true, Content::default()))
+            );
+            assert!(!bus_proxy.name_has_owner(bus_name).unwrap());
+            Controls(Listener { connection, event: record_command }).play();
+            assert!(COMMANDS.lock().unwrap().is_empty());
+            lock().take();
+        }
     }
 }

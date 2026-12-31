@@ -17,4 +17,17 @@ final class TextPieceLayoutTests: XCTestCase {
         XCTAssertNil(TextPieceRange(.list([.int(-TextPieceRange.limit - 1), .int(3)])))
         XCTAssertEqual(TextPieceRange(.list([.int(-TextPieceRange.limit), .int(3)])), TextPieceRange(from: -TextPieceRange.limit, to: 3))
     }
+
+    func testTheBoxOfAStyleIsThePieceThatItAsksFor() {
+        let text = TextSystem(theme: .light)
+        var style = Style()
+        style.apply(.text, .string("Kowalski"))
+        let whole = text.box(style, font: FontSpec(), foreground: nil, maxWidth: 200)
+        style.apply(.glyphRange, .list([.int(2), .int(5)]))
+        let piece = text.box(style, font: FontSpec(), foreground: nil, maxWidth: 200)
+        XCTAssertEqual(piece.piece, TextPieceRange(from: 2, to: 5))
+        XCTAssertEqual(piece.size, whole.size)
+        style.apply(.strikethrough, .bool(true))
+        XCTAssertNil(text.box(style, font: FontSpec(), foreground: nil, maxWidth: 200).piece)
+    }
 }

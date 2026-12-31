@@ -113,23 +113,6 @@ final class TypesetterTests: TypesetterTestCase {
         (0..<Int.random(in: 1...9, using: &random)).map { _ in samples.randomElement(using: &random)! + ["", "", " ", " ", "  "].randomElement(using: &random)! }.joined()
     }
 
-    func testLinesKeptForOtherWidthsAreTheLinesOfAFreshLayout() {
-        var random = SplitMix(state: 5), kept = 0
-        for _ in 0..<4000 {
-            let text = Self.sample(&random), shaper = MeasuredShaper(), width = CGFloat(Double.random(in: 1...260, using: &random))
-            let breaker = LoomClusterText([.init(text, style: LoomClusterStyle(font: .systemFont(ofSize: 13)))], shaper: shaper).breaker()
-            func ends(_ width: CGFloat) -> [Int] { shaper.ends(text) { breaker.count(at: $0, width: width) } }
-            let made = ends(width), starts = [0] + made.dropLast()
-            guard let range = breaker.widths(keeping: zip(starts, made).map { NSRange(location: $0, length: $1 - $0) }, at: width) else { continue }
-            kept += 1
-            let last = min(range.upperBound.nextDown, range.lowerBound + 400)
-            for other in [range.lowerBound, last] + (0..<12).map({ _ in CGFloat.random(in: range.lowerBound...last, using: &random) }) {
-                XCTAssertEqual(ends(other), made, "\(text.debugDescription) \(width) \(other)")
-            }
-        }
-        XCTAssertGreaterThan(kept, 1000)
-    }
-
     func testStackedLinesFitTheirOwnWidth() {
         for (text, width) in [("a \u{A0}", 10), ("a b b\u{A0}", 60)] as [(String, CGFloat)] {
             let label = LoomClusterText([.init(text, style: LoomClusterStyle(font: .systemFont(ofSize: 13)))], shaper: MeasuredShaper())
@@ -361,7 +344,7 @@ final class TypesetterTests: TypesetterTestCase {
         XCTAssertEqual(fixed.size.height, 30)
     }
 
-    func testATextIsSplitOnceForAllItsWidths() throws {
+    func testATextLaidOutBeforeIsLaidOutAsByAFreshTypesetter() throws {
         let spans = [Span(text: "Plain text at 12:45\n", face: face), Span(text: "שלום עולם one ", face: face, ink: Ink(1, 0, 0), kern: 0.5),
                      Span(text: "\u{fffc}", face: face, attachment: 17), Span(text: " 日本語のテキスト 👩‍👩‍👧", face: face, gap: 3)]
         for (limit, truncation) in [(0, Typesetter.Truncation.end), (2, .end), (1, .middle)] {
@@ -375,57 +358,6 @@ final class TypesetterTests: TypesetterTestCase {
                 XCTAssertEqual((0..<made.lines).map { made.start($0)..<made.end($0) }, (0..<alone.lines).map { alone.start($0)..<alone.end($0) })
             }
         }
-        XCTAssertEqual(Set(type.splits.values.joined().map { $0.spans.map(\.text).joined() }), [spans.map(\.text).joined(), "\u{2026}"])
-    }
-
-    func testASplitTextIsForgottenAfterAFewFrames() throws {
-        _ = block("some words", width: 60)
-        let first = try XCTUnwrap(type.splits.values.first?.first)
-        for _ in 0..<8 { type.sweep() }
-        XCTAssertTrue(type.splits.isEmpty)
-        _ = block("some words", width: 50)
-        XCTAssertTrue(type.splits.values.first?.first === first)
-        for _ in 0..<16 { type.sweep() }
-        _ = block("some words", width: 40)
-        XCTAssertFalse(type.splits.values.first?.first === first)
-    }
-
-    func testAStreamedTextDoesNotShapeItsOldRunsAgain() {
-        let bold = Face(family: Palette.system, size: 14, weight: 700), old = "The part that is there"
-        func stream(_ end: String) { _ = type.block(.init(spans: [Span(text: old, face: face), Span(text: end, face: bold)], width: 200)) }
-        stream(" and")
-        for _ in 0..<8 { type.sweep() }
-        #if LOOM_CAPTURE
-        var retained = Set<String>()
-        type.shaper.onRetainedParagraph = { retained.insert($0) }
-        #endif
-        stream(" and more")
-        #if LOOM_CAPTURE
-        XCTAssertTrue(retained.contains(" and more"))
-        XCTAssertFalse(retained.contains(old))
-        #endif
-        XCTAssertFalse(type.splits.isEmpty)
-    }
-
-    func testAStreamedTextIsForgottenWhenItIsGone() {
-        func stream(_ end: String) { _ = type.block(.init(spans: [Span(text: "one ", face: face), Span(text: end, face: face, kern: 1)], width: 60)) }
-        stream("two")
-        weak var first = type.splits.values.first?.first
-        XCTAssertNotNil(first)
-        for _ in 0..<200 { type.sweep() }
-        XCTAssertNil(first)
-        for index in 0..<200 {
-            stream("\(index)")
-            type.sweep()
-        }
-        XCTAssertLessThanOrEqual(type.splits.values.joined().count, 8)
-    }
-
-    func testOnlySoMuchSplitTextIsKept() {
-        let part = String(repeating: "word ", count: 1000)
-        for index in 0..<10 { _ = block("\(index)" + part, limit: 1) }
-        XCTAssertEqual(type.splits.values.joined().count, Typesetter.splitCapacity / 5001)
-        XCTAssertEqual(block("9" + part, limit: 1).end(0), 5001)
     }
 
     func testShapingIsSharedBetweenColorsAndForgetsOldText() {
@@ -516,7 +448,7 @@ final class TypesetterTests: TypesetterTestCase {
         XCTAssertTrue(block("WWWW" + ending, width: 900) === wide)
     }
 
-    func testRandomTextsAreLaidOutAsWithoutTheirPaint() {
+    func testRandomTextsAreLaidOutAsWithoutTheirPaint() throws {
         var random = SplitMix(state: 7)
         let faces = [face, face, face, Face(family: Palette.system, size: 14, weight: 700), Face(family: Palette.system, size: 19, weight: 400)]
         let words = ["the", "AVATAR", "office", "встреча", "на", "مرحبا", "بالعالم", "שלום", "(12:45)", "日本語", "👩‍👩‍👧", "e\u{301}te\u{301}", "-5%", "a\u{a0}b", "\n", "extraordinarily"]
@@ -540,7 +472,8 @@ final class TypesetterTests: TypesetterTestCase {
                                      base: Bool.random(using: &random) ? face : nil, editing: Bool.random(using: &random), natural: Bool.random(using: &random))
             let plain = key.unpainted
             if plain.spans.count < spans.count { shared += 1 }
-            let expected = TextLayout(key, type: type), made = TextLayout(plain, type: type)
+            var rows = [LoomLaidLine](repeating: LoomLaidLine(), count: 16)
+            let expected = try Typesetter(palette: type.palette, images: type.images).block(key).layout, made = TextLayout(plain, shaper: type.shaper, rows: &rows)
             XCTAssertEqual(made.size, expected.size, "\(index)")
             XCTAssertEqual(made.truncated, expected.truncated, "\(index)")
             XCTAssertEqual(made.bounds, expected.bounds, "\(index)")

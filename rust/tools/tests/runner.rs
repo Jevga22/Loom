@@ -3690,3 +3690,24 @@ fn developer_run_applies_the_host_profile_and_trust() {
         assert_eq!(result.is_ok(), allowed, "{name}: {result:?}");
     }
 }
+
+#[test]
+fn a_test_file_names_its_screen_and_filters_its_tests() {
+    let dir = support::Folder::new();
+    let file = dir.join("chat.test.loom");
+    fs::write(dir.join("chat.loom"), r#"Text(env.rtl ? "right" : "left").id("a")"#).unwrap();
+    fs::write(dir.join("chat.mock.json"), r#"{"direction":"rtl"}"#).unwrap();
+    fs::write(&file, "").unwrap();
+    let run = |filter| runner::run(&file, &Environment::default(), filter, None);
+    let empty = run(None).unwrap().summary();
+    assert!(empty.starts_with("0 passed, 1 failed") && empty.ends_with("expected at least one test"), "{empty}");
+    fs::write(
+        &file,
+        "test \"Send Message\" { expect(element(\"a\").text == \"right\") }\ntest \"Scroll List\" { expect(true) }",
+    )
+    .unwrap();
+    for (filter, passed) in [(None, 2), (Some(""), 2), (Some("send"), 1)] {
+        assert_eq!(run(filter).unwrap().summary(), format!("{passed} passed, 0 failed"), "{filter:?}");
+    }
+    assert_eq!(run(Some("missing")).err().as_deref(), Some("no tests matched missing"));
+}

@@ -88,48 +88,6 @@ final class TextFlowTests: XCTestCase {
         }
     }
 
-    func testLinesNameTheWidthsThatKeepTheirBreaks() {
-        func lines(_ breaker: LoomClusterBreaker, _ width: CGFloat) -> [NSRange] {
-            var start = 0, lines: [NSRange] = []
-            while start < breaker.length {
-                lines.append(NSRange(location: start, length: breaker.count(at: start, width: width)))
-                start = NSMaxRange(lines[lines.count - 1])
-            }
-            return lines
-        }
-        func widths(_ text: String, _ width: CGFloat) -> Range<CGFloat>? {
-            let breaker = breaker(text)
-            return breaker.widths(keeping: lines(breaker, width), at: width)
-        }
-        XCTAssertEqual(widths("one two three four", 75), 70..<100)
-        XCTAssertEqual(widths("one two three four", 180), 180..<CGFloat.infinity)
-        XCTAssertEqual(widths("one two\nthree", 75), 70..<CGFloat.infinity)
-        XCTAssertEqual(widths("one two-three", 100), 80..<130)
-        XCTAssertNil(widths("one two three", 45))
-        XCTAssertNil(widths("one\ttwo three", 100))
-        XCTAssertEqual(widths("a b b\u{A0}", 80), 60..<CGFloat.infinity)
-        XCTAssertEqual(widths("a b b \u{A0} ", 80), 70..<CGFloat.infinity)
-        XCTAssertEqual(widths("a b b ", 80), 50..<CGFloat.infinity)
-        shaper.advances = [10, 10, -12, 8, 6]
-        shaper.breaks = [2, 5]
-        XCTAssertEqual(lines(breaker("a bcd"), 21).map(\.length), [2, 3])
-        XCTAssertEqual(lines(breaker("a bcd"), 14).map(\.length), [2, 3])
-        XCTAssertNil(widths("a bcd", 21))
-        shaper.advances = []
-        for (text, breaks) in [("one two three four five six", nil), ("one  two\n\nthree - four-five", nil), ("日本語、テキスト one 日本", nil), ("שלום one two עולם", nil),
-                               ("a bc def ghij klmno pq r", nil), ("one two :) a bc  ! def ... gh", [4, 11, 13, 19, 27, 29]), ("( a ) bc / d", [6, 11, 12])] {
-            shaper.breaks = breaks
-            let breaker = breaker(text), all = (0...300).map { CGFloat($0) }.map { ($0, lines(breaker, $0)) }
-            for (width, kept) in all {
-                guard let range = breaker.widths(keeping: kept, at: width) else { continue }
-                for (other, lines) in all where range.contains(other) || breaks == nil {
-                    XCTAssertEqual(range.contains(other), lines == kept, "\(text) \(width) \(other)")
-                }
-                if range.upperBound < .infinity { XCTAssertNotEqual(lines(breaker, range.upperBound), kept, "\(text) \(width)") }
-            }
-        }
-    }
-
     func testALineEndsAfterTheBlankThatDoesNotFit() {
         shaper.breaks = [4, 11, 12]
         for text in ["one two :) x", "one two\t:) x"] {

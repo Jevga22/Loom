@@ -61,7 +61,7 @@ public final class LoomAgentTools: LoomEditingTools {
             let id = try screenId(["id": string(args, "screen")])
             guard let source = host.source(of: id) else { throw LoomToolError("Screen unavailable") }
             let file = (host as? LoomDirectoryHost)?.screenURL(id) ?? screenPlace(id)
-            return try LoomDeveloperTools(trust: host.overrideTrust).runnerBudget(screen: file, source: source, registry: host.overrideLibraries, trust: host.overrideTrust, prelude: fullPrelude, context: host.context)
+            return try LoomDeveloperTools(trust: host.overrideTrust).runnerBudget(screen: file, source: source, registry: host.overrideLibraries, trust: host.overrideTrust, prelude: fullPrelude, context: { _ in self.host.context })
         case "loom_diff":
             let id = try screenId(args)
             let before = try historical(id, args, "version")

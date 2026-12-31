@@ -25,7 +25,7 @@ final class AccessibilityLabelTests: XCTestCase {
         let row = try XCTUnwrap(host.accessibilityChildren()?.first as? LoomAccessibilityElement)
         let item = try XCTUnwrap(row.rustItem)
         var geometry = host.session.handle?.observe([.string("linkFrame"), .int(Int(truncatingIfNeeded: item.revision)),
-            .int(Int(item.place.instance)), .int(6), .int(11)])
+            .int(Int(item.instance)), .int(6), .int(11)])
         let word = try XCTUnwrap(geometry?.rect())
         XCTAssertGreaterThan(word.width, 10)
         let frame = host.convert(word.offsetBy(dx: host.convert(window.convertFromScreen(row.accessibilityFrame()), from: nil).minX,

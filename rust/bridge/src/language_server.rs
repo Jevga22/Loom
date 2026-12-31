@@ -37,11 +37,6 @@ mod tool_catalog;
 #[cfg(feature = "language-server")]
 use loom_tools::agent::catalog as tool_catalog;
 #[cfg(not(feature = "language-server"))]
-#[path = "../../tools/src/agent/task/goal.rs"]
-mod goal;
-#[cfg(feature = "language-server")]
-use loom_tools::agent::task::goal;
-#[cfg(not(feature = "language-server"))]
 #[allow(dead_code)]
 #[path = "../../tools/src/theme_export.rs"]
 mod theme_export;
@@ -55,12 +50,7 @@ mod deliveries;
 mod scenarios;
 pub(crate) mod live;
 mod mockups;
-pub(crate) mod manifest;
-#[cfg(not(feature = "language-server"))]
-#[path = "../../tools/src/profile/manifest.rs"]
-mod schema;
-#[cfg(feature = "language-server")]
-use loom_tools::profile::manifest as schema;
+mod manifest;
 mod sheets;
 #[cfg(feature = "language-server")]
 use loom_tools::budget;
@@ -76,6 +66,8 @@ use loom_tools::find as matching;
 #[cfg(all(test, feature = "page-tests"))]
 #[path = "../../tools/tests/support/mod.rs"]
 mod support;
+#[cfg(feature = "page-tests")]
+mod profiles;
 #[cfg(feature = "page-tests")]
 mod runs;
 
@@ -204,11 +196,7 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
             return live::input(input);
         }
         if kind == 2 {
-            return Some(manifest::read(input).unwrap_or_else(|message| {
-                let mut bytes = vec![1];
-                bytes.extend_from_slice(message.as_bytes());
-                bytes
-            }));
+            return manifest::standard();
         }
         let result = if kind == 3 {
             fixtures::plan(input)?
@@ -217,7 +205,6 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
             let request = loom_compiler::json::read(input, 2_000_032, 12, true)?;
             match request.string("operation")? {
                 "toolSpecs" => tool_catalog::bind(&request),
-                "layoutTask" => goal::hosted(&request),
                 "live" => live::call(&request),
                 "mockup" => mockups::call(&request),
                 "step" => fixtures::call(&request),
@@ -250,10 +237,6 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
                         if request.string("operation") == Some("screens") {
                             return Some(Ok(screens(request.string("root")?)));
                         }
-                        if request.string("operation") == Some("testFiles") {
-                            let path = std::path::Path::new(request.string("path")?);
-                            return Some(discovery::test_files(path, path).map(paths));
-                        }
                         if request.string("operation") == Some("budget") {
                             return Some(budgets::call(&request));
                         }
@@ -265,6 +248,10 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
                         }
                         if request.string("operation") == Some("matches") {
                             return Some(matches(&request));
+                        }
+                        #[cfg(feature = "page-tests")]
+                        if let Some(result) = profiles::call(&request) {
+                            return Some(result);
                         }
                         #[cfg(feature = "page-tests")]
                         if let Some(result) = runs::call(&request, &questions) {

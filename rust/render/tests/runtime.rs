@@ -1735,6 +1735,75 @@ ZStack { PieChart(items, text: "").frame(width: 300, height: 200).disabled(true)
 }
 
 #[test]
+fn a_handler_reads_the_ground_it_has_just_sculpted() {
+    use loom_compiler::{Options, libraries::Libraries};
+    use loom_render::scene_pictures::ScenePictures;
+    use loom_runtime::page::{Page, Surface};
+    use loom_runtime::session::{Event, Input};
+    let libraries = Libraries::standard();
+    let source = r#"
+import g3d
+state height = 0
+on key(code, down) {
+    if down { g3d.sculpt("field", 0, 0, 2, 1) }
+    height = g3d.height(0, 0, "field") ?? -1
+}
+Scene3D(shadows: false) {
+    Terrain(size: [8, 8]).id("field")
+}.frame(width: 64, height: 64)
+"#;
+    let bytes = loom_compiler::compile(
+        source,
+        &Options {
+            trust: loom_compiler::Trust::App,
+            prelude: None,
+            libraries: &libraries,
+            resolver: None,
+            source_id: None,
+            lints: false,
+            pixels: false,
+        },
+    )
+    .unwrap()
+    .document
+    .encoded()
+    .unwrap();
+    let surface = Surface {
+        viewport: Size {
+            width: 64.,
+            height: 64.,
+        },
+        ..Surface::default()
+    };
+    let bindings = [loom_runtime::host::NamedBinding {
+        name: "g3d.sculpt",
+        kind: loom_runtime::host::Kind::Action,
+        access: Trust::App,
+        min_arguments: 5,
+        max_arguments: 5,
+        replies: &[],
+    }];
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &bindings, surface, &mut Lines).unwrap();
+    let mut scenes = ScenePictures::default();
+    scenes
+        .prepare_frame(&page.snapshot().unwrap(), 1., true)
+        .unwrap();
+    for (down, now) in [(true, 1. / 30.), (false, 2. / 30.)] {
+        let frame = page
+            .step(
+                &[Event::Handler("key", &[Input::Text("up"), Input::Bool(down)])],
+                &[],
+                Surface { now, ..surface },
+                &mut Lines,
+            )
+            .unwrap();
+        let state = frame.session.state();
+        assert_eq!(frame.session.values().double(state[0]), Some(1.), "down {down}");
+        scenes.prepare_frame(&frame, 1., true).unwrap();
+    }
+}
+
+#[test]
 fn scene_body_query_reads_the_current_simulation() {
     use loom_compiler::{Options, libraries::Libraries};
     use loom_render::scene_pictures::ScenePictures;

@@ -57,7 +57,11 @@ pub(crate) fn mentions_pixels(e: &Ast) -> bool {
 pub(crate) fn names_any(e: &Ast, names: &std::collections::HashSet<String>) -> bool {
     match e {
         Ast::Ident(name, _) => names.contains(name),
-        Ast::Call(_, args, _) | Ast::Interpolation(args) | Ast::List(args) => args.iter().any(|a| names_any(a, names)),
+        Ast::Call(call, args, _) => {
+            crate::ops::method_owner(call).is_some_and(|owner| names.contains(owner))
+                || args.iter().any(|a| names_any(a, names))
+        }
+        Ast::Interpolation(args) | Ast::List(args) => args.iter().any(|a| names_any(a, names)),
         Ast::Record(fields) => fields.iter().any(|f| names_any(&f.1, names)),
         Ast::Unary(_, x) | Ast::Field(x, _, _) | Ast::Lambda(_, x, _) => names_any(x, names),
         Ast::Binary(_, a, b) | Ast::Index(a, b) => names_any(a, names) || names_any(b, names),
