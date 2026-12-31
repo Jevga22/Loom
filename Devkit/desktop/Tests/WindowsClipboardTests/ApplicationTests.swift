@@ -1,7 +1,7 @@
 #if LOOM_PLATFORM_SERVICES
 import Foundation
 import PlatformServices
-@testable import PlatformWindows
+import PlatformWindows
 import XCTest
 @testable import WindowsClipboard
 #if os(Windows)
@@ -10,23 +10,20 @@ import WinSDK
 #endif
 
 final class ApplicationTests: XCTestCase {
-    private let watch = WindowsWindowWatch(.init(foreground: true, shown: true))
-    private var report: (UInt64) -> Void = { _ in }
+    private var tell: (UInt64, Bool, Bool, Bool) -> Void = { _, _, _, _ in }
     private var end: () -> Void = {}
-    private var refresh: () -> Void = {}
-    private var isAllowed = true
-    private var isInFront = false
-    private var pending: [() -> Void]?
     private var requests: [String] = []
-    private var flashes: [WindowsTaskbarFlash] = []
     private var events: [PlatformApplicationEvent] = []
 
-    private func run(watching watch: WindowsWindowWatch? = nil, _ body: @escaping (WindowsHostApplication, WindowsApplication) throws -> Void) {
-        var control = HostWindowControl(observe: { (self.report, self.end) = ($0, $1) }, activate: { self.requests.append("activate \($0)"); return self.isAllowed },
-                                        isInFront: { self.isInFront }, later: { self.pending?.append($0) ?? $0() }, hide: { self.requests.append("hide") }, quit: { self.requests.append("quit") })
-        if let watch { (control.watch, control.refresh) = ({ _ in watch }, { _ in self.refresh() }) }
-        let taskbar = Taskbar(badge: WindowsTaskbarBadge { $1(true) }) { self.flashes.append($0) }
-        let host = WindowsHostApplication(base: Platform.current.application, makeStatusItem: nil, appearance: nil, taskbar: taskbar, control: control)
+    private lazy var control = HostWindowControl(
+        observe: { (self.tell, self.end) = ($0, $1) }, badge: { self.requests.append("badge \($0)") }, flash: { self.requests.append("flash \($0)") },
+        activate: { self.requests.append("activate") }, hide: { self.requests.append("hide") }, quit: { self.requests.append("quit") })
+
+    private func report(_ window: UInt64 = 7, active: Bool = false, visible: Bool = true, minimized: Bool = false) { tell(window, active, visible, minimized) }
+
+    private func run(_ body: @escaping (WindowsHostApplication, WindowsApplication) throws -> Void) {
+        let host = WindowsHostApplication(base: Platform.current.application, makeStatusItem: nil, appearance: nil, control: control)
+        requests = []
         let center = NotificationCenter(), application = WindowsApplication(host: host, center: center)
         let tokens = PlatformApplicationEvent.allCases.map { event in center.observe([application.notification(event)]) { self.events.append(event) } }
         defer { tokens.forEach { $0.cancel() } }
@@ -45,39 +42,22 @@ final class ApplicationTests: XCTestCase {
     }
 
     func testTheApplicationFollowsItsWindow() {
-        run(watching: watch) { [self] host, application in
+        run { [self] host, application in
             XCTAssertFalse(application.isActive || application.isVisible)
-            report(7)
+            report(active: true)
             let window = try XCTUnwrap(host.windows.first)
             XCTAssertTrue(application.isActive && application.isVisible)
-            watch.update(.init(foreground: false, shown: true))
+            report()
             XCTAssertTrue(!application.isActive && application.isVisible)
             XCTAssertEqual(take(), [.didFinishLaunching, .didBecomeActive, .didChangeOcclusionState, .willResignActive, .didResignActive])
-            refresh = { self.watch.update(.init(foreground: false, shown: true, occluded: true)) }
-            report(7)
+            report(visible: false)
             XCTAssertTrue(host.windows.count == 1 && host.windows.first === window)
             XCTAssertFalse(application.isVisible || application.isHidden)
             XCTAssertEqual(take(), [.didChangeOcclusionState])
         }
         XCTAssertEqual(take(), [.willTerminate])
-        watch.update(.init(foreground: true, shown: true))
+        report(active: true)
         XCTAssertTrue(events.isEmpty)
-    }
-
-    func testTheApplicationStaysActiveWhileTheFrontMovesBetweenItsWindows() {
-        run(watching: watch) { [self] _, application in
-            report(7)
-            for front in [true, false] {
-                _ = take()
-                pending = []
-                watch.update(.init(foreground: true, shown: true))
-                watch.update(.init(foreground: false, shown: true, dpi: front ? 144 : 96))
-                XCTAssertTrue(application.isActive)
-                isInFront = front
-                pending?.forEach { $0() }
-                XCTAssertEqual(take(), front ? [] : [.willResignActive, .didResignActive])
-            }
-        }
     }
 
     func testTheEndOfTheSessionIsReportedOnce() {
@@ -90,66 +70,72 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(requests, ["quit"])
     }
 
-    func testOnlyAWindowThatTheAppMinimizedIsHidden() {
-        run(watching: watch) { [self] _, application in
-            let shown = WindowsWindowWatch.Snapshot(foreground: true, shown: true)
-            let minimized = WindowsWindowWatch.Snapshot(foreground: false, shown: true, minimized: true)
-            report(7)
-            watch.update(minimized)
+    func testOnlyAWindowThatTheAppPutAwayIsHidden() {
+        run { [self] _, application in
+            let shown = { self.report(active: true) }, minimized = { self.report(visible: false, minimized: true) }
+            shown()
+            minimized()
             XCTAssertFalse(application.isHidden || application.isVisible)
-            watch.update(shown)
+            shown()
             _ = take()
 
             application.hide()
-            watch.update(.init(foreground: false, shown: true))
+            report()
             XCTAssertFalse(application.isHidden)
-            watch.update(minimized)
+            minimized()
             XCTAssertTrue(application.isHidden)
             application.activate(ignoringOtherApps: true)
             XCTAssertTrue(application.isHidden)
-            watch.update(shown)
+            shown()
             XCTAssertTrue(application.isActive && !application.isHidden)
             XCTAssertEqual(take(), [.willResignActive, .didResignActive, .didHide, .didChangeOcclusionState, .didUnhide, .didBecomeActive, .didChangeOcclusionState])
-            watch.update(minimized)
+            minimized()
             XCTAssertFalse(application.isHidden)
-            watch.update(shown)
+            shown()
 
             application.hide()
             application.activate(ignoringOtherApps: false)
-            watch.update(minimized)
+            minimized()
             XCTAssertFalse(application.isHidden)
             application.hide()
             XCTAssertTrue(application.isHidden)
-            XCTAssertEqual(requests, ["hide", "activate 7", "hide", "activate 7", "hide"])
+            shown()
+            report(visible: false)
+            XCTAssertFalse(application.isHidden)
+            application.hide()
+            XCTAssertTrue(application.isHidden)
+            shown()
+            XCTAssertFalse(application.isHidden)
+            XCTAssertEqual(requests, ["hide", "activate", "hide", "activate", "hide", "hide"])
         }
     }
 
-    func testTheKeyWindowIsWatchedUntilItCloses() {
-        run(watching: watch) { [self] host, application in
-            report(7)
+    func testTheKeyWindowIsObservedUntilItCloses() {
+        run { [self] host, application in
+            report(active: true)
             let key = try XCTUnwrap(application.keyWindow)
             var seen: [PlatformWindowEvent] = [], closed = 0
             let tokens = [application.observeWindow(key, PlatformWindowEvent.allCases) { seen.append($0) },
                           try XCTUnwrap(key as? WindowsParentWindow).observeClose { closed += 1 }]
             defer { tokens.forEach { $0.cancel() } }
             XCTAssertEqual((key as? WindowsParentWindow)?.windowHandle, 7)
-            watch.update(.init(foreground: true, shown: true, dpi: 144))
-            watch.update(.init(foreground: false, shown: true, dpi: 144))
+            report(8)
+            XCTAssertEqual(host.activeWindowHandle, 8)
             XCTAssertNil(application.keyWindow)
             XCTAssertEqual(application.windowState(key), PlatformWindowState(isVisible: true, isOrderedIn: true))
-            watch.update(.init(foreground: false, shown: true, minimized: true, dpi: 144))
+            report(visible: false, minimized: true)
             XCTAssertTrue(application.windowState(key).isMinimized)
-            watch.close()
-            XCTAssertEqual(seen, [.scale, .focus, .minimization, .occlusion, .close])
+            report(0, visible: false)
+            XCTAssertEqual(seen, [.focus, .minimization, .occlusion, .close])
             XCTAssertEqual(closed, 1)
-            XCTAssertTrue(host.windows.isEmpty)
+            XCTAssertTrue(host.windows.isEmpty && host.activeWindowHandle == 0)
             XCTAssertEqual(application.windowState(key), PlatformWindowState())
         }
     }
 
     func testAnObservationCancelledOnAnotherThreadEndsOnTheMainThread() {
-        run(watching: watch) { [self] host, _ in
-            report(7)
+        run { [self] host, _ in
+            report()
             let window = try XCTUnwrap(host.windows.first as? WindowsParentWindow)
             var closed = 0
             func cancelElsewhere() {
@@ -165,42 +151,37 @@ final class ApplicationTests: XCTestCase {
             DispatchQueue.main.async { drained.fulfill() }
             wait(for: [drained], timeout: 5)
             cancelElsewhere()
-            watch.close()
+            report(0, visible: false)
             XCTAssertEqual(closed, 1)
         }
     }
 
     func testRequestsReachTheWindow() {
-        let watch = WindowsWindowWatch(.init(foreground: false, shown: true))
-        var enabled: [Bool] = []
-        watch.controls = (setEnabled: { enabled.append($0); return true }, focus: { XCTFail("The host brings the window to the front") })
-        run(watching: watch) { [self] host, application in
+        run { [self] _, application in
             application.activateCooperatively()
-            XCTAssertEqual(flashes, [.times(3)])
-            report(7)
+            XCTAssertEqual(requests, ["activate", "flash 3"])
+            report()
             application.activateCooperatively()
-            XCTAssertEqual(application.requestUserAttention(.critical), 1)
-            XCTAssertEqual(flashes, [.times(3), .untilForeground])
-            let window = try XCTUnwrap(host.windows.first)
-            host.focus(window)
-            host.focus(self)
-            XCTAssertTrue(host.setEnabled(false, for: window))
-            XCTAssertFalse(host.setEnabled(false, for: self))
-            XCTAssertEqual(enabled, [false])
-            isAllowed = false
-            application.activate(ignoringOtherApps: true)
-            XCTAssertEqual(flashes, [.times(3), .untilForeground, .times(3)])
+            XCTAssertEqual(application.requestUserAttention(.informational), 1)
+            XCTAssertEqual(application.requestUserAttention(.critical), 2)
             application.terminate()
             application.terminate()
-            XCTAssertEqual(requests, ["activate 0", "activate 7", "activate 7", "activate 7", "quit"])
+            XCTAssertEqual(requests, ["activate", "flash 3", "activate", "flash 3", "flash 0", "quit"])
         }
+    }
+
+    func testTheLabelBecomesTheCountOfTheTaskbarButton() {
+        let base = Platform.current.application, application = WindowsPlatform(FakeOwner(), window: control).application
+        defer { base.dockBadgeLabel = nil }
+        for label in ["3", "250", "new", "-1", nil] { application.dockBadgeLabel = label }
+        XCTAssertEqual(requests, ["badge 0", "badge 3", "badge 250", "badge 0", "badge 0", "badge 0"])
     }
 
     func testThePlatformRunsTheLoopInItsApplication() {
         let saved = Platform.current
         defer { Platform.install(saved) }
         XCTAssertTrue(WindowsPlatform.run { !Platform.current.application.isRunning })
-        Platform.install(WindowsPlatform(FakeOwner(), taskbar: Taskbar(badge: WindowsTaskbarBadge { $1(true) }) { _ in }))
+        Platform.install(WindowsPlatform(FakeOwner(), window: control))
         XCTAssertTrue(WindowsPlatform.run { Platform.current.application.isRunning })
         XCTAssertFalse(Platform.current.application.isRunning)
     }
@@ -212,7 +193,7 @@ final class ApplicationTests: XCTestCase {
 
     func testTheWindowsGetTheIconOfTheApplicationAndItsReset() {
         var icons: [PlatformApplicationIcon?] = []
-        let host = WindowsHostApplication(base: Platform.current.application, makeStatusItem: nil, appearance: nil, taskbar: nil, control: HostWindowControl(icon: { icons.append($0) }))
+        let host = WindowsHostApplication(base: Platform.current.application, makeStatusItem: nil, appearance: nil, control: HostWindowControl(icon: { icons.append($0) }))
         let icon = Icon()
         host.icon = icon
         XCTAssertTrue(host.icon === icon)
@@ -248,31 +229,6 @@ final class ApplicationTests: XCTestCase {
         }
         XCTAssertTrue(loom_host_run(title, 300, 200, { _, _, _, _ in }, { _, _, _, _, _, _ in }, { _, _, _, _, _ in }, { _, _, _ in }))
         XCTAssertEqual(icons, [[true, true], [false, false]])
-    }
-
-    func testANativeWindowIsWatchedUntilItIsDestroyed() throws {
-        let window = try XCTUnwrap(CreateWindowExW(DWORD(WS_EX_NOACTIVATE), Array("STATIC".utf16) + [0], nil, DWORD(WS_OVERLAPPEDWINDOW), 0, 0, 80, 80, nil, nil, nil, nil))
-        run { [self] host, application in
-            report(UInt64(UInt(bitPattern: GetDesktopWindow())))
-            report(0)
-            XCTAssertTrue(host.windows.isEmpty)
-            report(UInt64(UInt(bitPattern: window)))
-            let opened = try XCTUnwrap(host.windows.first)
-            XCTAssertEqual(application.windowState(opened), PlatformWindowState())
-            XCTAssertTrue(host.setEnabled(false, for: opened))
-            XCTAssertFalse(IsWindowEnabled(window))
-            SetWindowLongW(window, GWL_STYLE, GetWindowLongW(window, GWL_STYLE) | WS_MINIMIZE)
-            XCTAssertFalse(application.windowState(opened).isMinimized)
-            report(UInt64(UInt(bitPattern: window)))
-            XCTAssertTrue(application.windowState(opened).isMinimized)
-            XCTAssertTrue(host.windows.count == 1 && host.windows.first === opened)
-            var closed = 0
-            let token = application.observeWindow(opened, [.close]) { _ in closed += 1 }
-            defer { token.cancel() }
-            XCTAssertTrue(DestroyWindow(window))
-            XCTAssertEqual(closed, 1)
-            XCTAssertTrue(host.windows.isEmpty)
-        }
     }
     #endif
 }

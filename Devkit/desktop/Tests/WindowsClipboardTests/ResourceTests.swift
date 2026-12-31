@@ -60,7 +60,7 @@ final class ResourceTests: XCTestCase {
     }
 
     func testWindowsListsTheProgramWhileItKeepsTheDisplayOn() throws {
-        let application = WindowsApplication(host: WindowsHostApplication(base: Platform.current.application, makeStatusItem: nil, appearance: nil, taskbar: nil))
+        let application = WindowsApplication(host: WindowsHostApplication(base: Platform.current.application, makeStatusItem: nil, appearance: nil))
         let name = ProcessInfo.processInfo.processName
         let existing = try powerRequests()
         XCTAssertFalse(existing.contains(name))

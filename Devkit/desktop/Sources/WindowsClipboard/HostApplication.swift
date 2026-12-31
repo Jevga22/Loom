@@ -4,45 +4,25 @@ import Foundation
 import HostInput
 import PlatformServices
 import PlatformWindows
-#if os(Windows)
-import WinSDK
-#endif
 
 struct HostWindowControl {
-    var observe: (@escaping (UInt64) -> Void, @escaping () -> Void) -> Void = { changed, ending in
+    var observe: (@escaping (UInt64, Bool, Bool, Bool) -> Void, @escaping () -> Void) -> Void = { changed, ending in
         #if os(Windows)
         (WindowsHostApplication.changed, WindowsHostApplication.ending) = (changed, ending)
-        loom_window_observe({ WindowsHostApplication.changed?($0) }, { WindowsHostApplication.ending?() })
+        loom_window_observe({ WindowsHostApplication.changed?($0, $1, $2, $3) }, { WindowsHostApplication.ending?() })
         #endif
     }
-    var watch: (UInt64) -> WindowsWindowWatch? = { handle in
+    var badge: (Int32) -> Void = { count in
         #if os(Windows)
-        return HWND(bitPattern: UInt(handle)).flatMap { WindowsWindowWatch(window: $0) }
-        #else
-        return nil
+        _ = loom_taskbar_badge(UInt32(count), count == 0 ? "" : WindowsPlatform.describeUnread(count))
         #endif
     }
-    var refresh: (UInt64) -> Void = { handle in
+    var flash: (UInt32) -> Void = { times in
         #if os(Windows)
-        SendMessageW(HWND(bitPattern: UInt(handle)), UINT(WM_DWMCOMPOSITIONCHANGED), 0, 0)
+        loom_taskbar_flash(times)
         #endif
     }
-    var activate: (UInt64) -> Bool = { handle in
-        #if os(Windows)
-        if let window = HWND(bitPattern: UInt(handle)), !IsWindowEnabled(window) {
-            if IsIconic(window) { ShowWindow(window, SW_RESTORE) }
-            return SetForegroundWindow(GetLastActivePopup(window))
-        }
-        #endif
-        loom_host_activate_main()
-        return true
-    }
-    #if os(Windows)
-    var isInFront: () -> Bool = loom_window_in_front
-    #else
-    var isInFront = { false }
-    #endif
-    var later: (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }
+    var activate: () -> Void = loom_host_activate_main
     var hide: () -> Void = loom_host_hide
     var quit: () -> Void = {
         loom_host_quit()
@@ -51,18 +31,13 @@ struct HostWindowControl {
     var icon: (PlatformApplicationIcon?) -> Void = HostWindowIcon.show
 }
 
-final class WindowsHostApplication: WindowsWindowWatchHost {
-    fileprivate static var changed: ((UInt64) -> Void)?
+final class WindowsHostApplication: WindowsApplicationHost, DesktopWindowWatchHost {
+    fileprivate static var changed: ((UInt64, Bool, Bool, Bool) -> Void)?
     fileprivate static var ending: (() -> Void)?
 
     private final class Window: WindowsParentWindow {
-        let windowHandle: UInt64
-        let watch: WindowsWindowWatch
-
-        init(handle: UInt64, watch: WindowsWindowWatch) {
-            windowHandle = handle
-            self.watch = watch
-        }
+        let watch = DesktopWindowWatch(initial: .init(focused: false, shown: false, scale: 1))
+        var windowHandle: UInt64 = 0
 
         func observeClose(_ handler: @escaping () -> Void) -> PlatformObservation {
             let observation = watch.observe([.close]) { _ in handler() }
@@ -73,22 +48,18 @@ final class WindowsHostApplication: WindowsWindowWatchHost {
     private let base: PlatformApplication
     private let make: () -> PlatformStatusItem?
     private let appearance: WindowsAppearanceCenter?
-    private let taskbar: Taskbar?
     private let control: HostWindowControl
     private var loop: (() -> Void)?
     private var window: Window?
-    private var following: PlatformObservation?
     private weak var application: WindowsApplication?
     private var isHiding = false
 
-    init(base: PlatformApplication, makeStatusItem: (() -> PlatformStatusItem?)?, appearance: WindowsAppearanceCenter?, taskbar: Taskbar?,
-         control: HostWindowControl = HostWindowControl()) {
+    init(base: PlatformApplication, makeStatusItem: (() -> PlatformStatusItem?)?, appearance: WindowsAppearanceCenter?, control: HostWindowControl = HostWindowControl()) {
         self.base = base
         self.appearance = appearance
-        self.taskbar = taskbar
         self.control = control
         make = makeStatusItem ?? base.makeStatusItem
-        taskbar?.badge.update(base.dockBadgeLabel)
+        showBadge()
     }
 
     func run(_ application: WindowsApplication, _ loop: @escaping () -> Bool) -> Bool {
@@ -101,55 +72,51 @@ final class WindowsHostApplication: WindowsWindowWatchHost {
 
     func run(_ application: WindowsApplication) {
         self.application = application
-        control.observe({ [weak self] in self?.show($0) }, { [weak self] in self?.application?.sessionWillEnd() })
+        control.observe({ [weak self] in self?.follow($0, active: $1, visible: $2, minimized: $3) }, { [weak self] in self?.application?.sessionWillEnd() })
         loop?()
         self.application = nil
-        following = nil
         window = nil
     }
 
-    private func show(_ handle: UInt64) {
-        if window?.windowHandle == handle { return control.refresh(handle) }
-        guard application != nil, let watch = control.watch(handle) else { return }
-        window = Window(handle: handle, watch: watch)
-        following = watch.observe(PlatformWindowEvent.allCases) { [weak self] in self?.follow($0) }
-        follow(watch.state.isVisible ? .occlusion : .focus)
-    }
-
-    private func follow(_ event: PlatformWindowEvent) {
-        guard event != .close, let state = window?.watch.state else {
+    private func follow(_ handle: UInt64, active: Bool, visible: Bool, minimized: Bool) {
+        guard let application else { return }
+        let was = window?.watch.state ?? PlatformWindowState()
+        if visible, !was.isVisible { isHiding = false }
+        if handle == 0 {
+            window?.watch.close()
             window = nil
-            return
+        } else {
+            let window = window ?? Window()
+            self.window = window
+            window.windowHandle = handle
+            window.watch.update(.init(focused: active, shown: true, minimized: minimized, occluded: !visible, scale: 1))
         }
-        if event == .minimization, !state.isMinimized { isHiding = false }
-        if !state.isMinimized, !state.isKey, application?.isActive == true { control.later { [weak self] in self?.settle() } } else { settle() }
-        if event == .occlusion { application?.occlusionChanged() }
+        application.update(active: active, hidden: isHiding && !visible)
+        if was.isVisible != visible { application.occlusionChanged() }
         loom_host_signal()
     }
 
-    private func settle() {
-        let state = window?.watch.state
-        application?.update(active: state?.isKey == true || control.isInFront(), hidden: isHiding && state?.isMinimized == true)
-    }
-
     func activate(force: Bool) -> Bool {
-        if window?.watch.state.isMinimized != true { isHiding = false }
-        return control.activate(window?.windowHandle ?? 0) && window != nil
-    }
-    func focus(_ window: AnyObject) {
-        if window === self.window { _ = activate(force: true) }
+        if application?.isVisible == true { isHiding = false }
+        control.activate()
+        return window != nil
     }
     func hide() {
         isHiding = true
         control.hide()
-        follow(.focus)
+        if let state = window?.watch.state { application?.update(active: state.isKey, hidden: !state.isVisible) }
     }
     func quit() { control.quit() }
-    func flashTaskbar(_ flash: WindowsTaskbarFlash) { taskbar?.flash(flash) }
+    func flashTaskbar(_ flash: WindowsTaskbarFlash) {
+        if case let .times(count) = flash { control.flash(UInt32(count)) } else { control.flash(0) }
+    }
+    func setEnabled(_ enabled: Bool, for window: AnyObject) -> Bool { false }
+    func focus(_ window: AnyObject) {}
+    func lastUsed(of windows: [AnyObject]) -> AnyObject? { nil }
 
     var windows: [AnyObject] { window.map { [$0] } ?? [] }
     var activeWindowHandle: UInt64 { window?.windowHandle ?? 0 }
-    func windowWatch(for window: AnyObject) -> WindowsWindowWatch? { window === self.window ? self.window?.watch : nil }
+    func desktopWindowWatch(for window: AnyObject) -> DesktopWindowWatching? { window === self.window ? self.window?.watch : nil }
 
     func makeStatusItem() -> PlatformStatusItem? { make() }
     var effectiveAppearance: PlatformAppearance { appearance?.effectiveAppearance ?? base.effectiveAppearance }
@@ -160,9 +127,10 @@ final class WindowsHostApplication: WindowsWindowWatchHost {
         get { base.dockBadgeLabel }
         set {
             base.dockBadgeLabel = newValue
-            taskbar?.badge.update(newValue)
+            showBadge()
         }
     }
+    private func showBadge() { control.badge(max(0, base.dockBadgeLabel.flatMap { Int32($0) } ?? 0)) }
     var icon: PlatformApplicationIcon? {
         get { base.icon }
         set {

@@ -196,15 +196,14 @@ pub fn closed(id: u32) {
         let shielded = open.remove(at).shielded;
         (shielded, open.iter().find(|pane| pane.id == FRONT.get()).or(open.last()).map(|pane| pane.id))
     });
+    if let Some(next) = next && FRONT.get() == id {
+        FRONT.set(next);
+    }
+    #[cfg(target_os = "windows")]
+    super::window_handle::tell();
     match next {
-        Some(next) => {
-            if FRONT.get() == id {
-                FRONT.set(next);
-            }
-            if CURRENT.get() == id {
-                select(next);
-            }
-        }
+        Some(next) if CURRENT.get() == id => select(next),
+        Some(_) => {}
         None if !is_opening() => return,
         None => Kept::default().swap(),
     }

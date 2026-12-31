@@ -739,9 +739,9 @@ static inline bool loom_notify_icon_post(bool (*_Nonnull send)(uint32_t id, cons
     return send(id, icon, tooltip, (LoomNotifyIconEntries){entries, count}, (LoomClipboardBytes){text, length});
 }
 void loom_notify_icon_remove(uint32_t id);
-bool loom_taskbar_badge(const char *_Nonnull text, const char *_Nonnull description);
+bool loom_taskbar_badge(uint32_t count, const char *_Nonnull description);
 void loom_taskbar_flash(uint32_t times);
-void loom_window_observe(void (*_Nonnull changed)(uint64_t window), void (*_Nonnull ending)(void));
+void loom_window_observe(void (*_Nonnull changed)(uint64_t window, bool active, bool visible, bool minimized), void (*_Nonnull ending)(void));
 void loom_workspace_observe(void (*_Nonnull sleeping)(bool sleeping));
 void loom_session_observe(uint32_t id, void (*_Nonnull event)(uint32_t id, uint32_t kind, uint32_t value));
 void loom_session_stop(void);
@@ -840,7 +840,6 @@ static inline LoomRecorded loom_microphone_copy(uint32_t id, int16_t *_Nonnull d
 typedef struct { int32_t x, y, width, height; } LoomWebArea;
 typedef struct { const LoomWebArea *_Nonnull data; size_t length; } LoomWebAreas;
 uint64_t loom_window_handle(uint32_t id);
-bool loom_window_in_front(void);
 bool loom_web_available(void);
 void loom_web_observe(bool (*_Nonnull allows)(uint32_t id, uint64_t navigation, int32_t kind, uint32_t flags, const char *_Nonnull url),
                       bool (*_Nonnull takes)(uint32_t id, uint32_t key, uint32_t modifiers),

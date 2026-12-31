@@ -1680,7 +1680,9 @@ pub fn settle(window: &mut Window, cx: &mut App) {
     if pending.activate {
         #[cfg(target_os = "linux")]
         super::activation::activate(window);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        super::window_handle::activate(window);
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         window.activate_window();
     }
     if pending.attention {
@@ -2534,8 +2536,6 @@ fn report_presence(window: &Window) {
 fn note_presence(window: &Window) {
     ACTIVE.set(window.is_window_active() && window.is_visible());
     panes::report(window);
-    #[cfg(target_os = "windows")]
-    super::window_handle::report(window);
 }
 
 fn tell_presence() {
@@ -2543,6 +2543,8 @@ fn tell_presence() {
     for changed in PRESENCE.with_borrow(Vec::clone) {
         changed(active, visible);
     }
+    #[cfg(target_os = "windows")]
+    super::window_handle::tell();
 }
 
 fn tell_presence_after_the_next_window(window: &Window, cx: &App) {
