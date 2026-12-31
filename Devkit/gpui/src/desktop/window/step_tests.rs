@@ -4860,6 +4860,15 @@ fn icons_paths_and_groups_move_with_a_transparent_strip() {
 
 const HIDDEN_WORDS: &str = r#"Text(spans: [["text": "private", "spoiler": true]]).frame(width: 100, height: 20)"#;
 
+const HIDDEN_PHOTO: &str = r##"ZStack { Rect().fill("#e05050").frame(width: 24, height: 20) }
+    .fill("#204060").frame(width: 100, height: 60).cornerRadius(12).clip().particles(style: "spoiler", revealed: false)"##;
+
+const HIDDEN_ROWS: &str = r##"VStack(spacing: 0) {
+    for row in [1, 2] key row {
+        Rect().fill("#204060").frame(width: 100, height: 40).particles(style: "spoiler", revealed: false).transition("|fade/1/linear")
+    }
+}.cornerRadius(12).clip()"##;
+
 fn open_words(document: &str, scale: f64, flags: u8) -> u64 {
     let options = loom_compiler::Options {
         trust: loom_compiler::Trust::App, prelude: None, libraries: &loom_compiler::libraries::Libraries::standard(),
@@ -4875,11 +4884,12 @@ fn open_words(document: &str, scale: f64, flags: u8) -> u64 {
 }
 
 #[test]
-fn moving_word_dust_in_the_scene_matches_redrawing_the_page() {
+fn moving_dust_in_the_scene_matches_redrawing_the_page() {
     let _guard = exclusive();
     crate::desktop::text::tests::install_bundled();
-    let document = HIDDEN_WORDS;
-    for (is_dark, at) in [(false, [0., 0., 1., 1.]), (true, [7., 11., 1., 1.])] {
+    for (document, is_dark, at) in [HIDDEN_WORDS, HIDDEN_PHOTO, HIDDEN_ROWS].into_iter()
+        .flat_map(|document| [(document, false, [0., 0., 1., 1.]), (document, true, [7., 11., 1., 1.])])
+    {
         let page = Page { open: open_words, document, is_dark, at, ..PAGE };
         let mut stand = PageStand::new(page, 2.);
         let id = SPINS.get().unwrap().0;
@@ -4899,7 +4909,7 @@ fn moving_word_dust_in_the_scene_matches_redrawing_the_page() {
         let before = STAGED.get();
         for (tick, frame) in frames.iter().enumerate() {
             if tick > 0 { emoji_tick(&mut reference, tick as u32); }
-            assert!(*frame == reference.0.pixels(), "{tick}, {is_dark}");
+            assert!(*frame == reference.0.pixels(), "{tick}, {is_dark}, {document}");
         }
         REFUSES.set(false);
         assert_eq!(STAGED.get() - before, 33);
@@ -4907,7 +4917,7 @@ fn moving_word_dust_in_the_scene_matches_redrawing_the_page() {
 }
 
 #[test]
-fn moving_word_dust_leaves_the_media_deadline_and_sleeps_when_hidden() {
+fn moving_dust_of_words_and_photos_leaves_the_page_alone_and_sleeps_when_hidden() {
     let _guard = exclusive();
     crate::desktop::text::tests::install_bundled();
     let document = r#"VStack(spacing: 0) {
@@ -4917,10 +4927,11 @@ fn moving_word_dust_leaves_the_media_deadline_and_sleeps_when_hidden() {
     for is_behind in [false, true] {
         let mut stand = PageStand::new(Page { open: open_words, document, is_behind, ..PAGE }, 2.);
         let id = SPINS.get().unwrap().0;
-        assert_eq!(loom_bridge::page_wait(id, 10., true).unwrap().is_infinite(), is_behind);
-        let before = STAGED.get();
+        assert!(loom_bridge::page_wait(id, 10., true).unwrap().is_infinite());
+        let (before, first) = (STAGED.get(), stand.0.pixels());
         for tick in 1..=30 { emoji_tick(&mut stand, tick); }
-        assert_eq!(STAGED.get() - before, if is_behind { 0 } else { 10 });
+        assert_eq!(STAGED.get(), before);
+        assert_eq!(stand.0.pixels() == first, is_behind);
     }
 }
 

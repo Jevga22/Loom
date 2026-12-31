@@ -28,6 +28,21 @@ pub struct Speck {
     pub alpha: f64,
 }
 
+#[derive(Clone)]
+pub struct DustLoop {
+    pub(super) dust: MediaDust,
+    pub(super) frame: Frame,
+    pub(super) clip: Frame,
+    pub(super) holes: Vec<Shell>,
+    pub(super) time: f64,
+}
+
+impl DustLoop {
+    pub fn specks(&self, elapsed: f64, draw: impl FnMut(Speck)) {
+        self.dust.specks(self.frame, self.time + elapsed, &self.holes, self.clip, draw);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Clock {
     pub now: f64,

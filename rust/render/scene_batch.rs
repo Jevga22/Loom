@@ -3221,7 +3221,7 @@ impl Painter<'_> {
             Step::RowLabel { label, frame } => self.row_label(batch, canvas, label, frame),
             Step::Dust { specks, opacity, .. } => {
                 let specks = specks.slice(&self.scene.specks).ok_or(Error::Index)?;
-                super::desktop_dust::media(batch, specks, canvas.t, canvas.alpha * opacity)
+                super::desktop_dust::media(batch, specks, canvas.t, canvas.alpha * opacity, scene.dust_loop_at(at).zip(scene.dust_wait()))
             }
             Step::Spark { art, spot, scale, side, tint, color } => {
                 if scale == 0. { return Ok(()); }

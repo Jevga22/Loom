@@ -426,6 +426,7 @@ pub struct Scene {
     turns_at: Option<f64>,
     fins: Vec<super::spinner::Fins>,
     arcs: Vec<(usize, super::Endless)>,
+    dust_loops: Vec<(usize, super::DustLoop)>,
     picture_turns: Vec<(usize, PictureTurn)>,
     fade_turns: Vec<(usize, super::FadeTurn)>,
     scrollers: Vec<(usize, super::ScrollerFade)>,
@@ -751,6 +752,11 @@ impl Scene {
 
     pub fn dust_wait(&self) -> Option<f64> { self.dust_clock.wake() }
 
+    pub fn dust_loop_at(&self, command: usize) -> Option<&super::DustLoop> {
+        let index = self.dust_loops.binary_search_by_key(&command, |known| known.0).ok()?;
+        Some(&self.dust_loops[index].1)
+    }
+
     pub(crate) fn click_pie(
         &mut self,
         id: InstanceId,
@@ -981,6 +987,7 @@ impl Scene {
         let origins = self.turn_origins.partition_point(|known| known.0 < first)..self.turn_origins.len();
         let fins = self.fins.partition_point(|fins| (fins.first as usize) < first)..self.fins.len();
         let arcs = self.arcs.partition_point(|known| known.0 < first)..self.arcs.len();
+        let dusts = self.dust_loops.partition_point(|known| known.0 < first)..self.dust_loops.len();
         let scrollers = self.scrollers.partition_point(|known| known.0 < first)..self.scrollers.len();
         let playing = self.playing.partition_point(|known| known.0 < first)..self.playing.len();
         for copy in 1..copies.count {
@@ -1022,6 +1029,10 @@ impl Scene {
                 let (command, arc) = self.arcs[at];
                 self.arcs.push((command + shift, arc));
             }
+            for at in dusts.clone() {
+                let (command, dust) = self.dust_loops[at].clone();
+                self.dust_loops.push((command + shift, dust));
+            }
             for at in origins.clone() {
                 let (command, origin) = self.turn_origins[at];
                 self.turn_origins.push((command + shift, origin));
@@ -1056,6 +1067,7 @@ impl Scene {
         self.cleanup = None;
         self.fins.clear();
         self.arcs.clear();
+        self.dust_loops.clear();
         self.picture_turns.clear();
         self.fade_turns.clear();
         self.scrollers.clear();
@@ -5438,10 +5450,15 @@ impl PageLayout {
         }
         let start = pen.into.specks.len() as u32;
         let Scene { specks, dust_clock, .. } = &mut *pen.into;
-        dust.specks(frame, dust_clock.now, &holes, clip, |speck| specks.push(speck));
+        let cycle = super::DustLoop { dust, frame, clip, holes, time: dust_clock.now };
+        cycle.specks(0., |speck| specks.push(speck));
         let specks = TableRange { start, count: pen.into.specks.len() as u32 - start };
+        if self.renders_frames && !pen.unseen {
+            pen.into.breaks += 1;
+            pen.into.dust_loops.push((pen.into.commands.len(), cycle));
+        }
         pen.put(Step::Dust { specks, frame, opacity });
-        pen.dusts(false);
+        pen.dusts(self.renders_frames);
     }
 
     fn cover(&self, parent: u32, scene: &Scene, holes: &mut Vec<Shell>) {

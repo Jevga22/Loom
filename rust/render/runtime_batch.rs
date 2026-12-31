@@ -207,6 +207,7 @@ pub(super) fn attached(batch: &Batch<'_>, list: DisplayList<'_>, place: Affine) 
 pub(super) enum Dust {
     Hosted(HostedDust, super::Frame),
     Words(super::desktop_dust::Words),
+    Media(loom_render::drawing::DustLoop, f64),
 }
 
 pub(in super::super) struct DustStep {
@@ -244,6 +245,7 @@ impl DustStep {
                 }).map_or(-1., |()| wait)
             }
             Dust::Words(words) => words.play(&mut batch, transform, self.opacity, elapsed),
+            Dust::Media(cycle, wait) => super::desktop_dust::play_media(&mut batch, cycle, transform, self.opacity, elapsed).map_or(-1., |()| *wait),
         }
     }
 }
@@ -252,7 +254,7 @@ fn hosted_dust(batch: &mut Batch<'_>, dust: &HostedDust, frame: super::Frame, tr
     let count = dust.count()?;
     batch.spend(count)?;
     let wait = dust.wait(dust.time);
-    let part = batch.dust_start(transform, opacity, wait);
+    let part = batch.dust_start(transform, opacity, wait, false);
     batch.plain_quads(transform, opacity, count, |quads| dust.draw(frame, |rect, ink| quads.push(rect, ink)))?;
     if let Some(start) = part {
         batch.keep_dust(start, transform, opacity, wait, Dust::Hosted(dust.clone(), frame));
@@ -263,10 +265,10 @@ fn hosted_dust(batch: &mut Batch<'_>, dust: &HostedDust, frame: super::Frame, tr
 type DustStart = (usize, gpui::Bounds<gpui::Pixels>);
 
 impl Batch<'_> {
-    pub(super) fn dust_start(&self, transform: Affine, opacity: f64, wait: f64) -> Option<DustStart> {
+    pub(super) fn dust_start(&self, transform: Affine, opacity: f64, wait: f64, cuts: bool) -> Option<DustStart> {
         #[cfg(test)]
         if host::cycle::REFUSES.get() { return None; }
-        let separate = wait.is_finite() && opacity > 0. && transform.straight() && self.blend.is_none() && (self.depth == 0 || !self.keeps_wholes);
+        let separate = wait.is_finite() && opacity > 0. && transform.straight() && self.blend.is_none() && (cuts || self.depth == 0 || !self.keeps_wholes);
         stage(|s| (separate && s.can_play()).then_some((s.frame.items.len(), *s.clips.last()?)))
     }
 

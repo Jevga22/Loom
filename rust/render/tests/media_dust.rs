@@ -114,7 +114,7 @@ Rect().fill("#446688").frame(width: 120, height: 80).cornerRadius(12).clip()
     .onTap { shown = true }
 "##);
     let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], leaf(0., false), &mut Blank).unwrap();
-    let wake = |page: &Page<'_>| page.snapshot().unwrap().display.drawing().unwrap().wake;
+    let wake = |page: &Page<'_>| page.snapshot().unwrap().display.drawing().unwrap().frame_wake();
     let dust = emitting(&page).unwrap();
     assert_eq!(wake(&page), Some(1. / 30.));
     let point = Point { x: 60., y: 40. };
@@ -128,6 +128,38 @@ Rect().fill("#446688").frame(width: 120, height: 80).cornerRadius(12).clip()
     assert_eq!(wake(&page), Some(1. / 60.));
     page.step(&[], &[], leaf(0.31, false), &mut Blank).unwrap();
     assert_eq!(wake(&page), None);
+}
+
+#[test]
+fn dust_goes_on_as_the_page_would_draw_it() {
+    let row = |x: f64| format!(r##"ZStack {{ Rect().fill("#ff0000").frame(width: 20, height: 20) }}.frame(width: 50, height: 60).margin(leading: {x}){DUST}"##);
+    let bytes = compiled(&format!("HStack(spacing: 0) {{ {} {} }}", row(0.), row(10.)));
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], leaf(0., false), &mut Blank).unwrap();
+    let cycles = |page: &Page<'_>| {
+        let snapshot = page.snapshot().unwrap();
+        let scene = snapshot.display.drawing().unwrap();
+        scene.commands.iter().enumerate().filter_map(|(at, command)| match command.step {
+            Step::Dust { specks, .. } => Some((specks.slice(&scene.specks).unwrap().to_vec(), scene.dust_loop_at(at).cloned())),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    page.step(&[], &[], leaf(3., false), &mut Blank).unwrap();
+    let first = cycles(&page);
+    assert_eq!((first.len(), page.snapshot().unwrap().display.drawing().unwrap().wake), (2, None));
+    for later in [0., 0.1, 1., 7.5] {
+        page.step(&[], &[], leaf(3. + later, false), &mut Blank).unwrap();
+        for ((_, cycle), (expected, _)) in first.iter().zip(cycles(&page)) {
+            let mut specks = Vec::new();
+            cycle.as_ref().unwrap().specks(later, |speck| specks.push(speck));
+            assert!(!specks.is_empty() && specks == expected, "{later}");
+        }
+    }
+    page.step(&[], &[], leaf(11., true), &mut Blank).unwrap();
+    assert_eq!(page.snapshot().unwrap().display.drawing().unwrap().frame_wake(), None);
+    let still = Surface { renders_frames: false, ..leaf(12., false) };
+    page.step(&[], &[], still, &mut Blank).unwrap();
+    assert!(cycles(&page).iter().all(|(_, cycle)| cycle.is_none()));
+    assert_eq!(page.snapshot().unwrap().display.drawing().unwrap().wake, Some(1. / 30.));
 }
 
 #[test]

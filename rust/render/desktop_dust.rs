@@ -3,6 +3,7 @@ use loom_render::word_dust::{self, MAX_SPECKS, SIDE, area, specks, visible_words
 #[cfg(test)]
 use loom_render::word_dust::{MAX_STREAMS, Random, twinkle};
 use loom_render::{
+    drawing::DustLoop,
     geometry::{Affine, Edges},
     runtime::{Display, Rgba, Size, Speck, packed},
 };
@@ -91,7 +92,7 @@ pub(super) fn paint(
     ));
     let (visible, total, rate) = visible_words(words, mask, size);
     if let Some(wait) = display.drawing().and_then(|scene| scene.dust_wait()).filter(|_| total > 0. && opacity > 0. && color[3] > 0.) {
-        if let Some(start) = batch.dust_start(transform, opacity, wait) {
+        if let Some(start) = batch.dust_start(transform, opacity, wait, false) {
             let words = Words { visible: visible.collect(), density: (total, rate), color, time, wait };
             paint_at(batch, words.visible.iter().copied(), words.density, transform, color, opacity, time)?;
             batch.keep_dust(start, transform, opacity, wait, super::runtime_batch::Dust::Words(words));
@@ -256,8 +257,29 @@ pub(super) fn media(
     specks: &[Speck],
     transform: Affine,
     opacity: f64,
+    cycle: Option<(&DustLoop, f64)>,
 ) -> Result<(), Error> {
-    if opacity <= 0. || specks.is_empty() {
+    if opacity <= 0. {
+        return Ok(());
+    }
+    let Some((cycle, wait)) = cycle else { return paint_media(batch, specks, transform, opacity) };
+    let part = batch.dust_start(transform, opacity, wait, true);
+    batch.is_refused.set(batch.is_refused.get() | part.is_none());
+    paint_media(batch, specks, transform, opacity)?;
+    if let Some(start) = part {
+        batch.keep_dust(start, transform, opacity, wait, super::runtime_batch::Dust::Media(cycle.clone(), wait));
+    }
+    Ok(())
+}
+
+pub(super) fn play_media(batch: &mut Batch<'_>, cycle: &DustLoop, transform: Affine, opacity: f64, elapsed: f64) -> Result<(), Error> {
+    let mut specks = Vec::new();
+    cycle.specks(elapsed, |speck| specks.push(speck));
+    paint_media(batch, &specks, transform, opacity)
+}
+
+fn paint_media(batch: &mut Batch<'_>, specks: &[Speck], transform: Affine, opacity: f64) -> Result<(), Error> {
+    if specks.is_empty() {
         return Ok(());
     }
     batch.spend(specks.len())?;
@@ -705,7 +727,7 @@ mod tests {
             ];
             for &(name, t, clip, rounds) in media_cases {
                 let (new_scene, _) = run_on_stage(scale, clip, rounds, |b| {
-                    media(b, &media_specks, t, 0.8)
+                    media(b, &media_specks, t, 0.8, None)
                 });
                 let (old_scene, _) = run_on_stage(scale, clip, rounds, |b| {
                     old_media(b, &media_specks, t, 0.8)
@@ -765,7 +787,7 @@ mod tests {
             old_media(b, &media_specks, Affine::IDENTITY, 0.8)
         });
         let (new_media_scene, new_media_cuts) = run_on_stage(1.0, None, &[rounded_media], |b| {
-            media(b, &media_specks, Affine::IDENTITY, 0.8)
+            media(b, &media_specks, Affine::IDENTITY, 0.8, None)
         });
         assert_eq!(flatten(&new_media_scene), flatten(&old_media_scene));
         assert!(old_media_cuts > 300, "old_media_cuts={old_media_cuts}");

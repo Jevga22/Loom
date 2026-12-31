@@ -147,7 +147,7 @@ pub use outline::{Outline, PathSource};
 mod sparks;
 pub use sparks::ParticleLoop;
 mod media_dust;
-pub use media_dust::Speck;
+pub use media_dust::{DustLoop, Speck};
 mod shader;
 mod shader_glide;
 mod shimmer;

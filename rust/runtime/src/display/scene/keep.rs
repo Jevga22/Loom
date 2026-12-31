@@ -398,6 +398,7 @@ impl Scene {
         while self.loops.pop_if(|known| known.0 >= at as usize).is_some() {}
         while self.fins.pop_if(|fins| fins.first + super::super::spinner::Fins::COUNT > at).is_some() {}
         while self.arcs.pop_if(|known| known.0 >= at as usize).is_some() {}
+        while self.dust_loops.pop_if(|known| known.0 >= at as usize).is_some() {}
         while self.picture_turns.pop_if(|known| known.0 >= at as usize).is_some() {}
         while self.kept_ranges.pop_if(|kept| kept.first + kept.count > at).is_some() {}
     }
