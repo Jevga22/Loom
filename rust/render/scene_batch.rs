@@ -202,7 +202,8 @@ impl ParticleStep {
     }
 
     pub(in super::super) fn fixed_image(&self) -> bool {
-        self.asset.is_some() && matches!(&self.playing, Played::Scene(drawing::Playing::Particles(particles)) if particles.constant_tint())
+        self.asset.is_some() && self.clips.is_empty()
+            && matches!(&self.playing, Played::Scene(drawing::Playing::Particles(particles)) if particles.constant_tint())
     }
 
     #[cfg(target_os = "android")]
@@ -233,22 +234,17 @@ impl ParticleStep {
         canvas.t.tx += f64::from(by.x);
         canvas.t.ty += f64::from(by.y);
         let mut batch = Batch::new(DisplayList::default(), false);
-        let particles = match &self.playing {
-            Played::Sweep(sweep, from) => return if sweep.put(from + time - self.start, by) { FRAME } else { -1. },
-            Played::Lit(record, lights, _) => return host::part::carried(by, || Self::through(record, lights, time)),
-            Played::Scene(drawing::Playing::Particles(particles)) => particles,
-            Played::Scene(drawing::Playing::Shimmer(shimmer)) => return self.shine(shimmer, &mut batch, canvas, time).unwrap_or(-1.),
-            _ if self.clips.is_empty() => return self.leaf(&mut batch, canvas, time).unwrap_or(-1.),
+        match &self.playing {
+            Played::Sweep(sweep, from) => if sweep.put(from + time - self.start, by) { FRAME } else { -1. },
+            Played::Lit(record, lights, _) => host::part::carried(by, || Self::through(record, lights, time)),
+            Played::Scene(drawing::Playing::Shimmer(shimmer)) => self.shine(shimmer, &mut batch, canvas, time).unwrap_or(-1.),
+            _ if self.clips.is_empty() => self.leaf(&mut batch, canvas, time).unwrap_or(-1.),
             _ => {
                 batch.depth = self.clips.len();
                 batch.clips[..batch.depth].copy_from_slice(&self.clips);
-                return host::part::carried(by, || self.leaf(&mut batch, self.canvas, time).unwrap_or(-1.));
+                host::part::carried(by, || self.leaf(&mut batch, self.canvas, time).unwrap_or(-1.))
             }
-        };
-        let picture = self.asset.as_ref().map(|asset| (asset, asset.size));
-        particles.sample(time - self.start, |spot, scale, side, tint, color| {
-            Painter::spark(&mut batch, canvas, picture, spot, scale, side, tint, color).is_ok()
-        }).unwrap_or(-1.)
+        }
     }
 
     fn through(record: &host::Frame, lights: &[Light], time: f64) -> f64 {
@@ -280,6 +276,12 @@ impl ParticleStep {
 
     fn leaf(&self, batch: &mut Batch<'_>, canvas: Canvas, time: f64) -> Result<f64, Error> {
         let (shown, shade_of) = match &self.playing {
+            Played::Scene(drawing::Playing::Particles(particles)) => {
+                let picture = self.asset.as_ref().map(|asset| (asset, asset.size));
+                return particles.sample(time - self.start, |spot, scale, side, tint, color| {
+                    Painter::spark(batch, canvas, picture, spot, scale, side, tint, color).is_ok()
+                }).ok_or(Error::Geometry);
+            }
             Played::Scene(drawing::Playing::Leaf(leaf)) => (leaf.sample(time - self.start), leaf.shade.as_ref()),
             Played::Scene(drawing::Playing::Line(line)) => (Some(line.sample(time - self.start)), None),
             Played::Scene(drawing::Playing::Voice(voice)) => return self.voice(voice, batch, canvas, time),
@@ -1349,6 +1351,11 @@ impl Painter<'_> {
                     let area = RoundedRect::pixels(shape, stage(|s| f64::from(s.scale))).rect;
                     batch.clips[..batch.depth].iter().all(|clip| !clip.reaches(area) || clip.holds(area))
                 };
+                let reach = |particles: &drawing::ParticleLoop, art: &ImageAsset| particles.bounds(Some([art.size.width, art.size.height]));
+                let art = match step {
+                    Step::Spark { art: Some(id), .. } => self.frame.resources.particle_art(id),
+                    _ => None,
+                };
                 let between = match playing {
                     drawing::Playing::Particles(_) => false,
                     drawing::Playing::Shimmer(shimmer) => self.between(command.element, shimmer.shell().frame, canvas),
@@ -1357,7 +1364,7 @@ impl Painter<'_> {
                 };
                 let separate = end <= range_end && (canvas.alpha == 1. || matches!(playing, drawing::Playing::Shimmer(_))) && !canvas.mixing && canvas.t.straight()
                     && match playing {
-                        drawing::Playing::Particles(_) => batch.depth == 0 || !batch.keeps_wholes,
+                        drawing::Playing::Particles(particles) => batch.depth == 0 || !batch.keeps_wholes || art.is_none_or(|art| uncut(reach(particles, art))),
                         drawing::Playing::Shimmer(shimmer) => batch.depth == 0 || !batch.keeps_wholes || uncut(shimmer.shell().frame),
                         drawing::Playing::Leaf(leaf) => canvas.refused.is_none()
                             && (!between && matches!(leaf.step, Step::Fill { .. } | Step::Shade { .. }) || uncut(leaf.reach())),
@@ -1371,12 +1378,14 @@ impl Painter<'_> {
                     if host::cycle::REFUSES.get() { return None; }
                     (separate && s.can_play()).then_some((s.frame.items.len(), *s.clips.last()?))
                 }) {
-                    batch.spend(end - at - 1)?;
-                    let asset = match step {
-                        Step::Spark { art: Some(id), .. } => self.frame.resources.particle_art(id).cloned(),
-                        _ => None,
+                    let is_whole = match playing {
+                        drawing::Playing::Particles(particles) => art.is_some_and(|art| uncut(reach(particles, art))),
+                        drawing::Playing::Shimmer(_) => true,
+                        _ => false,
                     };
-                    let clips = if matches!(playing, drawing::Playing::Particles(_) | drawing::Playing::Shimmer(_)) { Box::default() } else { batch.clips[..batch.depth].into() };
+                    let clips = if is_whole { Box::default() } else { batch.clips[..batch.depth].into() };
+                    let asset = art.cloned();
+                    batch.spend(end - at - 1)?;
                     let outline = matches!(step, Step::Path { .. }).then(|| self.under_leaf(step, at..at + 1, canvas).t);
                     let outline = outline.map(|t| [t.tx - canvas.t.tx, t.ty - canvas.t.ty]);
                     let mut draw = ParticleStep { playing: Played::Scene(playing.clone()), start, canvas, asset, between, clips, outline };

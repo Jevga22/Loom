@@ -5487,7 +5487,69 @@ fn a_light_in_a_group_moves_without_the_page_and_matches_full_frames() {
     assert!(report.is_empty(), "\n{report}");
 }
 
-const LEAVES_WHILE_IT_PLAYS: [&str; 9] = [
+const SPARKS_IN_ROUNDS: [(&str, bool); 9] = [
+    (r##"ZStack { Rect().fill("#ffffff").frame(width: 110, height: 70) Rect().particles(size: 6, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 30, height: 20) }
+        .frame(width: 110, height: 70).cornerRadius(16).clip()"##, true),
+    (r##"state n = 0
+    ZStack { if n == 0 { ZStack { Rect().fill("#ffffff").frame(width: 110, height: 70) Rect().particles(size: 6, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 30, height: 20) }
+        .frame(width: 110, height: 70).cornerRadius(16).clip().transition("|fade/1/linear") } }"##, true),
+    (r##"ZStack { Rect().fill("#ffffff").frame(width: 60, height: 40) Rect().particles(size: 6, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 50, height: 30) }
+        .frame(width: 60, height: 40).cornerRadius(16).clip()"##, true),
+    (r##"state n = 0
+    ZStack { if n == 0 { ZStack { Rect().fill("#ffffff").frame(width: 60, height: 40) Rect().particles(size: 6, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 50, height: 30) }
+        .frame(width: 60, height: 40).cornerRadius(16).clip().transition("|fade/1/linear") } }"##, true),
+    (r##"state n = 0
+    ZStack { if n == 0 { ZStack { Rect().fill("#ffffff").frame(width: 110, height: 70) Rect().particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#0000ff", "#0000ff"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 20, height: 10) }
+        .frame(width: 110, height: 70).cornerRadius(16).clip().transition("|fade/1/linear") } }"##, true),
+    (r##"state n = 0
+    ZStack { if n == 0 { ZStack { Rect().fill("#ffffff").frame(width: 110, height: 70) Rect().particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 20, height: 10) }
+        .frame(width: 110, height: 70).cornerRadius(16).clip().transition("|fade/1/linear") } }"##, true),
+    (r##"ZStack { Rect().fill("#ffffff").frame(width: 60, height: 40) Rect().particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#0000ff", "#0000ff"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 50, height: 30) }
+        .frame(width: 60, height: 40).cornerRadius(16).clip()"##, true),
+    (r##"state n = 0
+    ZStack { if n == 0 { ZStack { Rect().fill("#ffffff").frame(width: 60, height: 40) Rect().particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#0000ff", "#0000ff"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 50, height: 30) }
+        .frame(width: 60, height: 40).cornerRadius(16).clip().transition("|fade/1/linear") } }"##, false),
+    (r##"state n = 0
+    ZStack { if n == 0 { ZStack { ZStack { Rect().fill("#ffffff").frame(width: 100, height: 60) Rect().particles(size: 6, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 50, height: 30) }
+        .frame(width: 100, height: 60).cornerRadius(24).clip() }.frame(width: 60, height: 60).cornerRadius(30).clip().transition("|fade/1/linear") } }"##, true),
+];
+
+#[test]
+fn sparks_in_a_rounded_view_move_without_the_page_and_match_full_frames() {
+    let _guard = exclusive();
+    crate::desktop::text::tests::install_bundled();
+    star_picture(true);
+    let mut report = String::new();
+    for (document, plays) in SPARKS_IN_ROUNDS {
+        for (scale, at) in [(1., [7.5, 3., 1., 1.]), (1.25, [0., 0., 1., 1.]), (2., [7.5, 3., 1., 1.])] {
+            let page = Page { open: open_words, document, at, ..PAGE };
+            let steps = [2, 6, 11, 24, 39, 49, 80, 120];
+            let shown = |refuses: bool| {
+                REFUSES.set(refuses);
+                let mut stand = PageStand::new(page, scale);
+                stand.0.pass(moment(1));
+                let before = (STAGED.get(), ADVANCED.get());
+                let pixels = steps.map(|step| {
+                    stand.0.pass(moment(step));
+                    stand.0.pixels()
+                });
+                REFUSES.set(false);
+                (pixels, (STAGED.get(), ADVANCED.get()) == before)
+            };
+            let ((own, rests), (whole, _)) = (shown(false), shown(true));
+            assert!(own.windows(2).any(|pair| pair[0] != pair[1]), "{document}");
+            if rests != plays { report += &format!("rests {rests}, scale {scale}, {document}\n"); }
+            for (step, (own, whole)) in steps.into_iter().zip(own.iter().zip(&whole)) {
+                let worst = own.iter().zip(whole).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or_default();
+                if worst > 0 { report += &format!("{worst} at step {step}, scale {scale}, {document}\n"); }
+            }
+        }
+    }
+    star_picture(false);
+    assert!(report.is_empty(), "\n{report}");
+}
+
+const LEAVES_WHILE_IT_PLAYS: [&str; 11] = [
     r##"state n = 0
     ZStack { if n == 0 { Spinner().color("#ffffff").frame(width: 40, height: 40).transition("|fade/0.4/linear") } }"##,
     r##"state n = 0
@@ -5524,6 +5586,12 @@ const LEAVES_WHILE_IT_PLAYS: [&str; 9] = [
     r##"state n = 0
     ZStack { if n == 0 { GlassWave(level: 0.6, max: 1, seed: 3, rest: 20, colors: ["#0078ff", "#59c7f8"]).frame(width: 110, height: 50)
         .transition("|fade/0.4/linear") } }"##,
+    r##"state n = 0
+    ZStack { if n == 0 { ZStack { Rect().fill("#ffffff").frame(width: 60, height: 40) Rect().particles(size: 6, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 50, height: 30) }
+        .frame(width: 60, height: 40).cornerRadius(16).clip().transition("|fade/0.4/linear") } }"##,
+    r##"state n = 0
+    ZStack { if n == 0 { ZStack { Rect().fill("#ffffff").frame(width: 110, height: 70) Rect().particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#0000ff", "#0000ff"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 20, height: 10) }
+        .frame(width: 110, height: 70).cornerRadius(16).clip().transition("|fade/0.4/linear") } }"##,
 ];
 
 #[test]
@@ -5538,6 +5606,7 @@ fn what_the_window_plays_goes_on_while_its_view_leaves() {
     }
     let _guard = exclusive();
     crate::desktop::text::tests::install_bundled();
+    star_picture(true);
     for (document, scale) in LEAVES_WHILE_IT_PLAYS.into_iter().flat_map(|document| [(document, 1.), (document, 1.5)]) {
         let shown = |leaves: bool| {
             let mut stand = PageStand::new(Page { open: open_words, document, ..PAGE }, scale);
@@ -5561,6 +5630,7 @@ fn what_the_window_plays_goes_on_while_its_view_leaves() {
             assert!(worst < 3., "{worst} at {at}, scale {scale}, {document}");
         }
     }
+    star_picture(false);
     let slid = [
         r##"state n = 0
         ZStack { Rect().fill("#ffffff").frame(width: 120, height: 80) if n == 0 {
