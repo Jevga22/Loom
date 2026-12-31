@@ -1749,6 +1749,10 @@ impl DesktopPages {
         self.last().is_some_and(DesktopPage::plays)
     }
 
+    pub(crate) fn next_frame(&self) -> Option<f64> {
+        self.last().and_then(DesktopPage::next_frame)
+    }
+
     #[cfg(feature = "capture")]
     pub(crate) fn watch_swap(&mut self, handle: u64, remember: bool) -> Option<[bool; 4]> {
         let (_, _, page) = self.pages.iter().find(|(id, _, page)| *id == handle && !page.is_guarded())?;
@@ -2401,6 +2405,11 @@ impl DesktopPage {
     pub(crate) fn plays(&self) -> bool {
         self.root.plays()
             || self.children.iter().enumerate().any(|(i, (_, _, page))| self.active_children.has(i) && page.plays())
+    }
+
+    pub(crate) fn next_frame(&self) -> Option<f64> {
+        let children = self.children.iter().enumerate().filter(|(i, _)| self.active_children.has(*i)).map(|(_, child)| &child.2);
+        std::iter::once(&self.root).chain(children).filter_map(|page| page.players.next_frame()).reduce(f64::min)
     }
 
     pub(crate) fn wait(&self, handle: u64, time: f64) -> f64 {

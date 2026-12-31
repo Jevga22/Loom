@@ -33,6 +33,7 @@ pub struct MediaPlayers {
     loops: Vec<(u32, frame_pictures::ResidentLoop, bool)>,
     reserved: HashMap<u64, frame_pictures::Reservation>,
     retained: bool,
+    next_frame: Option<f64>,
     generation: u64,
     owner: u64,
     pub options: u8,
@@ -102,6 +103,7 @@ impl MediaPlayers {
         self.loops.clear();
         for slot in self.reserved.values_mut() { slot.shown = false; }
         self.retained = false;
+        self.next_frame = None;
         if self.owner != 0 {
             frame_pictures::begin(self.owner, is_active || self.options & 1 != 0);
         }
@@ -246,7 +248,7 @@ impl MediaPlayers {
 
     pub(crate) fn retain_loops(&mut self, is_staged: impl Fn(u32) -> bool, mut play: impl FnMut(u32, frame_pictures::ResidentLoop, f64) -> bool) {
         let mut playing = HashSet::new();
-        self.retained = true;
+        (self.retained, self.next_frame) = (true, None);
         for &(id, cycle, in_view) in &self.loops {
             if !in_view && !is_staged(id) { continue; }
             self.retained &= if !playing.insert(id) {
@@ -259,9 +261,16 @@ impl MediaPlayers {
                     Some(_) => 0.,
                     None => f64::INFINITY,
                 };
-                play(id, cycle, wait)
+                let plays = play(id, cycle, wait);
+                let waits = !plays && wait > 0. && wait.is_finite();
+                if waits { self.next_frame = Some(self.next_frame.map_or(wait, |next| next.min(wait))); }
+                plays || waits
             };
         }
+    }
+
+    pub(crate) fn next_frame(&self) -> Option<f64> {
+        self.next_frame
     }
 
     pub fn moves(&self) -> bool {
