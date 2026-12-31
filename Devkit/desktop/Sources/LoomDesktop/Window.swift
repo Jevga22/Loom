@@ -109,7 +109,7 @@ enum Desktop {
             return running {
                 #if os(Windows)
                 if file != nil, willTerminate == hostWillTerminate {
-                    loom_window_observe({ _ in }, { NotificationCenter.default.post(name: Desktop.hostWillTerminate, object: nil) })
+                    loom_window_observe({ _, _, _, _ in }, { NotificationCenter.default.post(name: Desktop.hostWillTerminate, object: nil) })
                 }
                 defer { loom_host_hold_main_queue(true) }
                 #endif

@@ -135,9 +135,17 @@ pub fn watch(cx: &mut App) {
     .detach();
 }
 
+fn label(count: u32) -> String {
+    match count {
+        0 => String::new(),
+        1..100 => count.to_string(),
+        _ => "99+".into(),
+    }
+}
+
 #[ffi_export]
-pub fn loom_taskbar_badge(text: char_p::Ref<'_>, description: char_p::Ref<'_>) -> bool {
-    let (text, description) = (text.to_str().to_owned(), description.to_str().to_owned());
+pub fn loom_taskbar_badge(count: u32, description: char_p::Ref<'_>) -> bool {
+    let (text, description) = (label(count), description.to_str().to_owned());
     if !text.is_empty() {
         notify_icon::ensure_host();
     }
@@ -198,10 +206,7 @@ mod tests {
             let (done, told) = channel();
             window.run_ui_thread(move || {
                 let start = Instant::now();
-                let taken = ["", "2", "3"].map(|count| {
-                    let text = char_p::new(count);
-                    loom_taskbar_badge(text.as_ref(), text.as_ref())
-                });
+                let taken = [0, 2, 3].map(|count| loom_taskbar_badge(count, char_p::new("").as_ref()));
                 let _ = done.send((taken, start.elapsed()));
                 Ok(())
             });
@@ -254,6 +259,11 @@ mod tests {
         cx.update(watch);
         cx.run_until_parked();
         assert!(!cx.driver().advance_clock_to_next_timer());
+    }
+
+    #[test]
+    fn counts_above_99_share_a_label() {
+        assert_eq!([0, 3, 99, 100, 250].map(label), ["", "3", "99", "99+", "99+"]);
     }
 
     #[test]

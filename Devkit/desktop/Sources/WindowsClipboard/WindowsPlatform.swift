@@ -76,7 +76,7 @@ public final class WindowsPlatform: HostServices {
     public var biometricsAvailable: Bool { base.biometricsAvailable }
     #endif
 
-    init(_ clipboard: WindowsClipboardTransport, notifications: PlatformNotifications? = nil, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil, appearance: WindowsAppearanceCenter? = nil, taskbar: Taskbar? = nil,
+    init(_ clipboard: WindowsClipboardTransport, notifications: PlatformNotifications? = nil, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil, appearance: WindowsAppearanceCenter? = nil, window: HostWindowControl? = nil,
          secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: WindowsKeyboardLanguages? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil,
          filePreviews: WindowsFilePreviewBus? = nil, links: WindowsLinkHandler? = nil, microphone: WindowsMicrophoneHost? = nil, callSound: WindowsCallSoundHost? = nil, address: @escaping () -> Data? = { nil },
          base: PlatformServicing = Platform.current, isolatedHelpers: IsolatedBackend? = nil) {
@@ -90,8 +90,8 @@ public final class WindowsPlatform: HostServices {
                       selectionDidChange: keyboard?.keyboardSelectionDidChange, shortcuts: shortcuts)
         } ?? base.input
         let items = tray.map { StatusItems(owner: $0, title: ProcessInfo.processInfo.processName) }
-        let appHost = items == nil && appearance == nil && taskbar == nil ? nil
-            : WindowsHostApplication(base: base.application, makeStatusItem: items?.make, appearance: appearance, taskbar: taskbar)
+        let appHost = items == nil && appearance == nil && window == nil ? nil
+            : WindowsHostApplication(base: base.application, makeStatusItem: items?.make, appearance: appearance, control: window ?? HostWindowControl())
         host = appHost
         application = appHost.map { WindowsApplication(host: $0) } ?? base.application
         accessibility = appearance.map {
@@ -212,7 +212,7 @@ public final class WindowsPlatform: HostServices {
         let notifications = HostToastBus.connect(app: app, name: name, icon: icon).map { WindowsNotificationCenter(bus: $0, deliver: onMain) }
         let platform = WindowsPlatform(ClipboardTransport(), notifications: notifications, idle: { idle.current }, tray: NativeTray.shared,
                                        appearance: WindowsAppearanceCenter(source: HostAppearance(), deliver: onMain),
-                                       taskbar: .host(describeUnread: { describeUnread($0) }), secrets: secrets(app: app, earlier: earlier), webViews: webViews(app: app),
+                                       window: HostWindowControl(), secrets: secrets(app: app, earlier: earlier), webViews: webViews(app: app),
                                        keyboard: HostKeyboard.connect(), shortcuts: WindowsGlobalShortcuts(host: HostShortcuts(), onMain: onMain),
                                        links: program.map { WindowsLinkHandler(executable: $0, registry: HostRegistry()) }, microphone: microphone, address: address,
                                        base: (Platform.current as? WindowsPlatform)?.base ?? Platform.current, isolatedHelpers: ProcessIsolatedBackend(directory: IsolatedHelper.programs))
