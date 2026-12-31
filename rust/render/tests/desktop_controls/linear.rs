@@ -4,7 +4,7 @@ use crate::{
 };
 use loom_motion::{Curve, Rect};
 use loom_runtime::{
-    display::{Effect, Step},
+    display::{Effect, LineLoop, Playing, Step},
     layout::{box_model::Size, tree::Kind},
     model::Frame,
     page::Surface,
@@ -325,6 +325,90 @@ fn resizing_a_bar_without_a_begin_keeps_its_clock_even_after_it_finishes() {
         assert_eq!(screen.width_at(time), 300.);
         assert_eq!(screen.wait(), None);
     }
+}
+
+impl Screen {
+    fn line(&self) -> Option<(usize, std::sync::Arc<LineLoop>)> {
+        let shown = self.page.snapshot().unwrap();
+        let scene = shown.display.drawing().unwrap();
+        (0..scene.commands.len()).find_map(|at| match scene.playing_at(at) {
+            Some((_, _, Playing::Line(line))) => Some((at, line.clone())),
+            _ => None,
+        })
+    }
+
+    fn step(&self, at: usize) -> Step {
+        self.page.snapshot().unwrap().display.drawing().unwrap().commands[at].step
+    }
+
+    fn page_wake(&self) -> Option<f64> {
+        self.page.snapshot().unwrap().display.drawing().unwrap().wake
+    }
+}
+
+#[test]
+fn a_line_that_grows_in_the_window_shows_what_the_page_draws_at_that_moment() {
+    for (options, playback) in [
+        ("[:]", r#".playback(["duration": 9])"#),
+        (r#"["round": true, "align": "center"]"#, r#".playback(["duration": 20, "speed": 2, "offset": 1])"#),
+        (r#"["round": true, "radius": 0]"#, r#".playback(["duration": 9]).padding(leading: 7, trailing: 5)"#),
+    ] {
+        for backing in [1., 1.5, 2.] {
+            let mut place = surface(200., 40.);
+            place.grid.backing = backing;
+            let mut screen = open_in(&bar(options, playback), "", place);
+            screen.frame_at(1.);
+            let (at, line) = screen.line().unwrap();
+            let mut widths = Vec::new();
+            for step in 0..200 {
+                let later = f64::from(step) * 0.0513;
+                screen.frame_at(1. + later);
+                let shown = line.sample(later);
+                assert_eq!(shown.step, screen.step(at), "{options} at {later}");
+                let Step::Fill { shell, .. } = shown.step else { panic!() };
+                assert!(shell.frame.width <= line.track.width);
+                widths.push(shell.frame.width);
+            }
+            widths.dedup();
+            assert!(widths.len() > 100, "{}", widths.len());
+            assert_eq!((widths.last(), line.sample(20.).wait), (Some(&line.track.width), f64::INFINITY));
+            assert!(screen.line().is_none() && screen.page_wake().is_none());
+        }
+    }
+}
+
+#[test]
+fn a_page_with_a_growing_line_wakes_only_where_something_else_changes() {
+    let mut screen = open(&bar(r#"["ranges": [[0.2, 0.4]], "preview": 0.6]"#, r#".playback(["duration": 10])"#));
+    for (time, wake) in [(1., 1.), (2., 2.), (4., 2.), (6., 4.), (9., 1.)] {
+        screen.frame_at(time);
+        assert!(screen.line().is_some());
+        assert!(near(screen.page_wake().unwrap(), wake, 1e-9), "{time}: {:?}", screen.page_wake());
+        assert!(near(screen.wait().unwrap(), 0.05, 1e-9));
+    }
+    for (options, modifiers) in [
+        (r#"["scrubber": "icon.videoPlayerScrubber"]"#, r#".playback(["duration": 10])"#),
+        ("[:]", r#".playback(["duration": 10, "offset": 5, "speed": -1])"#),
+    ] {
+        let mut screen = open(&bar(options, modifiers));
+        screen.frame_at(1.);
+        assert!(screen.line().is_none(), "{options}");
+        assert_eq!(screen.page_wake(), screen.wait());
+    }
+}
+
+#[test]
+fn a_line_that_stops_playing_glides_from_where_the_window_left_it() {
+    let clock = r#"state clock = ["duration": 10]"#;
+    let mut screen = open_in(&bar("[:]", &format!(".playback(clock){LINEAR}")), clock, surface(200., 40.));
+    screen.frame_at(1.);
+    assert!(screen.line().is_some());
+    screen.set_at(6., "clock", Input::Null);
+    assert_eq!(screen.progress(), 120.);
+    screen.frame_at(6.1);
+    assert_eq!(screen.progress(), 85.);
+    screen.frame_at(6.3);
+    assert_eq!(screen.progress(), 50.);
 }
 
 #[test]

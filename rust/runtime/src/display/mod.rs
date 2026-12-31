@@ -154,6 +154,7 @@ mod shimmer;
 pub use shimmer::ShimmerLoop;
 mod leaf;
 pub use leaf::{Leaf, LeafLoop};
+pub use linear_bar::LineLoop;
 mod space;
 mod theme;
 mod defaults;

@@ -5116,6 +5116,33 @@ fn a_mark_moves_without_the_page_and_matches_full_frames() {
 }
 
 #[test]
+fn a_playing_line_grows_without_the_page() {
+    let _guard = exclusive();
+    let document = r##"ZStack(alignment: .topLeading) {
+        Slider(0, lineWidth: 6).linear(["round": true]).playback(["duration": 3.5, "begin": 9.5])
+            .tint("#ff4040").background("#00000033").frame(width: 130, height: 12)
+    }.frame(width: 150, height: 30)"##;
+    for scale in [1., 2.] {
+        let page = Page { open: open_words, document, at: [7.5, 3., 1., 1.], ..PAGE };
+        let mut stand = PageStand::new(page, scale);
+        stand.0.pass(moment(1));
+        let before = (STAGED.get(), ADVANCED.get());
+        let steps = [2, 8, 14, 20, 26, 32, 38];
+        let shown = steps.map(|step| {
+            stand.0.pass(moment(step));
+            stand.0.pixels()
+        });
+        assert_eq!((STAGED.get(), ADVANCED.get()), before, "scale {scale}");
+        drop(stand);
+        let widths = shown.each_ref().map(|image| image.chunks_exact(4).filter(|p| p[1] < 100 && p[0].abs_diff(p[2]) > 100).count());
+        assert!(widths[0] > 0 && widths.windows(2).all(|pair| pair[0] < pair[1]), "scale {scale}: {widths:?}");
+        for (step, image) in steps.into_iter().zip(&shown) {
+            assert!(page_without_turns(page, scale, moment(step)) == *image, "step {step}, scale {scale}");
+        }
+    }
+}
+
+#[test]
 fn a_mark_keeps_its_place_when_the_window_is_built_around_its_page() {
     let _guard = exclusive();
     crate::desktop::text::tests::install_bundled();

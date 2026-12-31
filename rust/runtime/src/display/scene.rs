@@ -125,6 +125,7 @@ pub enum Playing {
     Particles(Arc<super::ParticleLoop>),
     Shimmer(super::ShimmerLoop),
     Leaf(Arc<super::LeafLoop>),
+    Line(Arc<super::LineLoop>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
