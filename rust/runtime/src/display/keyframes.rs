@@ -302,6 +302,10 @@ impl Keyframes {
             && self.numbers.iter().map(|numbers| &numbers.segments).chain(self.path.iter().map(|path| &path.segments)).all(Segments::stays_between)
     }
 
+    pub(super) fn carries(&self) -> bool {
+        self.channel_mask & !(Channel::X.bit() | Channel::Y.bit()) == 0 && self.path.is_none() && self.plays_apart(Kind::Rect)
+    }
+
     pub(super) fn keeps_size(&self) -> bool {
         self.channel_mask & (Channel::Width.bit() | Channel::Height.bit()) == 0
     }

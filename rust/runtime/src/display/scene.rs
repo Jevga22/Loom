@@ -3463,16 +3463,22 @@ impl Traversal<'_> {
         let (kind, own, leaf) = (node.kind, node.frame, node.kids.count == 0);
         let transparent = kind.transparent();
         if has_effects && matches!(kind, Kind::Media | Kind::VStack | Kind::ZStack | Kind::HStack)
-            && !is_alone && !self.native_loops && self.movers.has_motion(e)
+            && !is_alone && !self.native_loops
             && matches!(self, Self::Layout(_)) && scope.pass.includes.is_none()
-            && self.effects.get(&e).and_then(|fx| fx.motions.as_ref()).is_some_and(|motion| motion.scrub.is_none())
+            && self.effects.get(&e).and_then(|fx| fx.motions.as_ref()).is_some_and(|motion| {
+                motion.scrub.is_none() && (self.movers.has_motion(e) || motion.keyframes.as_ref().is_some_and(|keys| keys.carries()))
+            })
         {
             let mut wake = None;
             let frame = if self.paints[e as usize].insets { self.layer(e, own) } else { own };
             let shown = self.moved(e, kind, frame, scope, &mut wake);
-            let start = into.commands.len();
+            let (start, first) = (into.commands.len(), into.playing.len());
             self.compose_layer_slow(e, scope, false, true, PreMoved::Known(shown), into);
             if let Some(wait) = wake {
+                if self.carry_leaves(e, shown, scope, (start, first), into).is_some() {
+                    into.turns_at = Some(into.turns_at.map_or(wait, |at| at.min(wait)));
+                    return;
+                }
                 if wait == FRAME && self.movers.lag == 0. && self.movers.tail == 0.
                     && let Some(stage) = scope.stage()
                     && !self.movers.clocks.above(&self.layout.tree, e)
@@ -3721,7 +3727,36 @@ impl Traversal<'_> {
             now,
             step,
             shade,
+            carrier: None,
         })
+    }
+
+    fn views_in(&self, e: u32) -> usize {
+        self.layout.tree.children(e).iter().map(|&child| if self.layout.tree.n(child).kind.transparent() { self.views_in(child) } else { 1 }).sum()
+    }
+
+    fn carry_leaves(&self, e: u32, shown: Option<Shown>, scope: &Scope<'_>, (start, first): (usize, usize), into: &mut Scene) -> Option<()> {
+        let node = self.layout.tree.n(e);
+        let now = scope.stage().filter(|_| self.movers.lag == 0. && self.movers.tail == 0.)?.time;
+        let motion = self.movers.motions.get(&e).filter(|m| !m.has_running_tracks() && !self.movers.clocks.above(&self.layout.tree, e))?;
+        let track = motion.playing().filter(|t| !t.is_paused() && t.source.carries())?.clone();
+        let (pose, mut at) = match into.commands.get(start)?.step {
+            Step::Group { effect: Effect::Transform(pose), end } if end as usize == into.commands.len() => (pose, start + 1),
+            _ => (Affine::moved(0., 0.), start),
+        };
+        let mut carrier = super::leaf::Carrier { track, rest: shown?.turn.offset, is_mirrored: node.has(bit::MIRRORED) };
+        carrier.rest = carrier.place(carrier.track.progress(now)?);
+        let is_alone = [pose.a, pose.b, pose.c, pose.d] == [1., 0., 0., 1.]
+            && (pose.tx - carrier.rest[0]).abs() < 1e-6 && (pose.ty - carrier.rest[1]).abs() < 1e-6
+            && into.playing.len() - first == self.views_in(e)
+            && into.playing[first..].iter().all(|(from, end, playing)| {
+                std::mem::replace(&mut at, *end) == *from && matches!(playing, Playing::Leaf(leaf) if leaf.carrier.is_none())
+            });
+        if !is_alone || at != into.commands.len() { return None; }
+        for (.., playing) in &mut into.playing[first..] {
+            if let Playing::Leaf(leaf) = playing { Arc::make_mut(leaf).carrier = Some(carrier.clone()); }
+        }
+        Some(())
     }
 
     fn compose_layer_slow(&mut self, e: u32, scope: &Scope<'_>, is_alone: bool, has_effects: bool, pre_moved: PreMoved, into: &mut Scene) {

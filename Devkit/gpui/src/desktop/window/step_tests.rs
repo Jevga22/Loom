@@ -5608,7 +5608,7 @@ fn sparks_in_a_rounded_view_move_without_the_page_and_match_full_frames() {
     assert!(report.is_empty(), "\n{report}");
 }
 
-const LEAVES_WHILE_IT_PLAYS: [&str; 13] = [
+const LEAVES_WHILE_IT_PLAYS: [&str; 14] = [
     r##"state n = 0
     ZStack { if n == 0 { Spinner().color("#ffffff").frame(width: 40, height: 40).transition("|fade/0.4/linear") } }"##,
     r##"state n = 0
@@ -5658,6 +5658,14 @@ const LEAVES_WHILE_IT_PLAYS: [&str; 13] = [
     ZStack { if n == 0 { ZStack {
         Rect().fill("#20a040").frame(width: 90, height: 40)
         Rect().fill("#ffffff").frame(width: 60, height: 30).particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#0000ff", "#0000ff"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).cornerRadius(15).clip()
+    }.transition("|fade/0.4/linear") } }"##,
+    r##"state n = 0
+    ZStack { if n == 0 { ZStack(alignment: .topLeading) {
+        Rect().fill("#20a040").frame(width: 90, height: 40)
+        ZStack(alignment: .topLeading) {
+            Circle().fill("#ffffff").frame(width: 10, height: 10).keyframes(x: [0, 14], duration: 0.6, repeat: true, autoreverse: true)
+            Rect().fill("#ff4040").frame(width: 6, height: 16).margin(leading: 24).keyframes(y: [0, 8], duration: 0.45, repeat: true, autoreverse: true)
+        }.frame(width: 40, height: 30).keyframes(x: [0, 44], duration: 0.8, repeat: true, autoreverse: true, curve: "linear")
     }.transition("|fade/0.4/linear") } }"##,
 ];
 
@@ -5750,7 +5758,7 @@ fn a_shimmer_draws_nothing_while_it_rests_or_the_window_is_hidden() {
     assert!((1..=60).contains(&presented), "{presented}");
 }
 
-const PLAYED_ALONE: [&str; 11] = [
+const PLAYED_ALONE: [&str; 13] = [
     r##"ZStack(alignment: .topLeading) {
         for arc in [["M4 13 C4 13 4 13 4 13", "M8.6 11.5 C9 12.5 9 13.5 8.6 14.5"], ["M13.5 10 C14.2 12 14.2 14 13.5 16", "M18 8.4 C19 11.4 19 14.6 18 17.6"]] key arc[0] {
             Path(arc[1]).contentMode("original").border("#ff4040", 3).lineCap("round").frame(width: 26, height: 20)
@@ -5791,6 +5799,19 @@ const PLAYED_ALONE: [&str; 11] = [
     }.frame(width: 80, height: 40).gradient(colors: ["#3390ec", "#ec33a0"], start: [0, 1], end: [1, 0]).cornerRadius(20).clip()"##,
     r##"Circle().frame(width: 40, height: 40).gradient(type: "radial", colors: ["#ffffff", "#ff4040"]).keyframes(x: [0, 25], opacity: [1, 0.4], duration: 1.3, repeat: true, autoreverse: true)"##,
     r##"Spacer().frame(width: 12, height: 12).background("#ff4040").cornerRadius(6).keyframes(opacity: [1, 0.3, 1], duration: 1.5, repeat: true)"##,
+    r##"ZStack(alignment: .topLeading) {
+        for x in [5, 13] {
+            Path("M7 6 C7 9.3 5.4 12 3.5 12 C1.6 12 0 9.3 0 6 C0 2.7 1.6 0 3.5 0 C5.4 0 7 2.7 7 6 Z M6 6 C6 8.8 4.9 11 3.5 11 C2.1 11 1 8.8 1 6 C1 3.2 2.1 1 3.5 1 C4.9 1 6 3.2 6 6 Z")
+                .contentMode("original").fillRule("evenOdd").fill("#ff4040").frame(width: 7, height: 12).margin(leading: x - 3.5, top: 4)
+                .keyframes(path: ["M7 6 C7 9.3 5.4 12 3.5 12 C1.6 12 0 9.3 0 6 C0 2.7 1.6 0 3.5 0 C5.4 0 7 2.7 7 6 Z M6 6 C6 8.8 4.9 11 3.5 11 C2.1 11 1 8.8 1 6 C1 3.2 2.1 1 3.5 1 C4.9 1 6 3.2 6 6 Z", "M7 6 C7 8.8 5.4 11 3.5 11 C1.6 11 0 8.8 0 6 C0 3.2 1.6 1 3.5 1 C5.4 1 7 3.2 7 6 Z M6 6 C6 8.2 4.9 10 3.5 10 C2.1 10 1 8.2 1 6 C1 3.8 2.1 2 3.5 2 C4.9 2 6 3.8 6 6 Z"], duration: 0.5, repeat: true, autoreverse: true)
+            Circle().fill("#ff4040").frame(width: 4, height: 4).margin(leading: x - 2, top: 8)
+                .keyframes(x: [-1.5, 1.5, 1.5, -1.5, -1.5], times: [0, 0.2521, 0.5042, 0.7563, 1], duration: 2, repeat: true)
+        }
+    }.frame(width: 24, height: 20).keyframes(x: [-1, 0, 1, 0, -0.9667], times: [0, 0.2521, 0.5042, 0.7563, 1], curve: "linear", duration: 2, repeat: true)"##,
+    r##"ZStack(alignment: .topLeading) {
+        Rect().fill("#ff4040").cornerRadius(2).frame(width: 30, height: 12).margin(leading: 4, top: 4).keyframes(x: [0, 30], opacity: [1, 0.4], duration: 0.7, repeat: true, autoreverse: true)
+        Rect().fill("#4040ff80").frame(width: 6, height: 20).margin(leading: 40).anchor(.center).keyframes(height: [20, 6, 20], duration: 1.1, repeat: true)
+    }.frame(width: 80, height: 30).keyframes(x: [0, 12.3], y: [0, 25], duration: 0.9, repeat: true, autoreverse: true)"##,
 ];
 
 #[test]

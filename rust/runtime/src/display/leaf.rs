@@ -21,6 +21,33 @@ pub struct LeafLoop {
     pub(super) now: f64,
     pub step: Step,
     pub shade: Option<(GradientShape, Box<[(f64, Rgba)]>)>,
+    pub(super) carrier: Option<Carrier>,
+}
+
+#[derive(Clone)]
+pub(super) struct Carrier {
+    pub track: Track,
+    pub rest: [f64; 2],
+    pub is_mirrored: bool,
+}
+
+impl Carrier {
+    pub fn place(&self, progress: f64) -> [f64; 2] {
+        let across = self.track.value(Channel::X, progress).map(|x| if self.is_mirrored { -x } else { x });
+        [across.unwrap_or(self.rest[0]), self.track.value(Channel::Y, progress).unwrap_or(self.rest[1])]
+    }
+
+    fn sample(&self, time: f64) -> Option<([f64; 2], f64)> {
+        let progress = self.track.progress(time)?;
+        let [x, y] = self.place(progress);
+        Some(([x - self.rest[0], y - self.rest[1]], self.track.rest_at(time, progress, |_| true).unwrap_or(0.)))
+    }
+}
+
+fn ends(track: &Track, channel: Channel, rest: f64, is_mirrored: bool) -> [f64; 2] {
+    let values = track.source.tracks().find(|(own, ..)| *own == channel).map(|(_, values, _)| values);
+    let end = |of: fn(f64, f64) -> f64| values.and_then(|values| values.iter().copied().reduce(of));
+    end(f64::min).zip(end(f64::max)).map_or([rest; 2], |(low, high)| if is_mirrored && channel == Channel::X { [-high, -low] } else { [low, high] })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,16 +66,20 @@ impl LeafLoop {
         let value = |channel| self.track.value(channel, progress);
         let [left, top] = self.shown.turn.offset;
         let across = value(Channel::X).map(|x| if self.is_mirrored { -x } else { x });
+        let (carried, wait) = match &self.carrier {
+            Some(carrier) => carrier.sample(time)?,
+            None => ([0.; 2], f64::INFINITY),
+        };
         let path = match &self.track.source.path {
             Some(path) => Some(path.sample(progress)?),
             None => None,
         };
         Some(Leaf {
-            offset: [across.unwrap_or(left), value(Channel::Y).unwrap_or(top)],
+            offset: [across.unwrap_or(left) + carried[0], value(Channel::Y).unwrap_or(top) + carried[1]],
             opacity: value(Channel::Opacity).map_or(self.shown.opacity, |value| value.clamp(0., 1.)),
             step: self.step(value(Channel::Width), value(Channel::Height)),
             path,
-            wait: self.track.rest_at(time, progress, |_| true).unwrap_or(0.).max(FRAME),
+            wait: self.track.rest_at(time, progress, |_| true).unwrap_or(0.).min(wait).max(FRAME),
         })
     }
 
@@ -88,12 +119,15 @@ impl LeafLoop {
     }
 
     pub fn reach(&self) -> Frame {
-        let ends = |channel, rest: f64| {
-            let values = self.track.source.tracks().find(|(own, ..)| *own == channel).map(|(_, values, _)| values);
-            let end = |of: fn(f64, f64) -> f64| values.and_then(|values| values.iter().copied().reduce(of));
-            end(f64::min).zip(end(f64::max)).map_or([rest; 2], |(low, high)| if self.is_mirrored && channel == Channel::X { [-high, -low] } else { [low, high] })
-        };
-        let [[left, right], [top, bottom]] = [(Channel::X, 0), (Channel::Y, 1)].map(|(channel, axis)| ends(channel, self.shown.turn.offset[axis]));
+        let ends = |channel, rest| ends(&self.track, channel, rest, self.is_mirrored);
+        let [[left, right], [top, bottom]] = [(Channel::X, 0), (Channel::Y, 1)].map(|(channel, axis)| {
+            let [low, high] = ends(channel, self.shown.turn.offset[axis]);
+            self.carrier.as_ref().map_or([low, high], |carrier| {
+                let rest = carrier.rest[axis];
+                let [least, most] = self::ends(&carrier.track, channel, rest, carrier.is_mirrored);
+                [low + least - rest, high + most - rest]
+            })
+        });
         let [[_, width], [_, height]] = [ends(Channel::Width, self.rest.width), ends(Channel::Height, self.rest.height)];
         let Frame { x, y, width, height } = match self.step(Some(width), Some(height)) {
             Step::Fill { shell, .. } | Step::Shade { shell, .. } => shell.frame,
