@@ -39,8 +39,8 @@ pub struct DustLoop {
 
 impl DustLoop {
     pub fn reach(&self) -> Frame {
-        let Frame { x, y, width, height } = self.frame;
-        Frame { x: x - OUTSET, y: y - OUTSET, width: width + OUTSET * 2., height: height + OUTSET * 2. }
+        let (Frame { x, y, width, height }, outset) = (self.frame, self.dust.outset());
+        Frame { x: x - outset, y: y - outset, width: width + outset * 2., height: height + outset * 2. }
     }
 
     pub fn specks(&self, elapsed: f64, draw: impl FnMut(Speck)) {
@@ -151,6 +151,10 @@ impl MediaDust {
         Ok(Some(Self { revealed: flag("revealed")?, stationary: flag("stationary")?, limit }))
     }
 
+    fn outset(self) -> f64 {
+        if self.stationary { 0. } else { OUTSET }
+    }
+
     pub(super) fn shown(self) -> f64 {
         if self.revealed { 0. } else { 1. }
     }
@@ -159,7 +163,7 @@ impl MediaDust {
         if bounds.width <= 0. || bounds.height <= 0. {
             return;
         }
-        let (outset, density) = if self.stationary { (0., 0.016) } else { (OUTSET, 0.02) };
+        let (outset, density) = (self.outset(), if self.stationary { 0.016 } else { 0.02 });
         let (width, height) = (bounds.width + outset * 2., bounds.height + outset * 2.);
         let births = (width * height * density).min(MOST_BIRTHS).min(self.limit.map_or(f64::INFINITY, |most| most / LIFETIME));
         if births <= 0. || !births.is_finite() || !time.is_finite() {
@@ -226,6 +230,19 @@ mod tests {
         let moving = specks(MediaDust { stationary: false, ..DUST }, &[]);
         assert!(moving.len() > still.len() && !moving.iter().all(is_inside));
         assert!(specks(MediaDust { limit: Some(300.), ..DUST }, &[]).len() < 300);
+    }
+
+    #[test]
+    fn dust_reaches_as_far_as_its_specks_and_no_farther_when_it_stays_still() {
+        let clip = Frame { x: 0., y: 0., width: 400., height: 400. };
+        for (stationary, reach) in [(true, AREA), (false, Frame { x: -10., y: 0., width: 140., height: 120. })] {
+            let dust = DustLoop { dust: MediaDust { stationary, ..DUST }, frame: AREA, clip, holes: Vec::new(), time: 40. };
+            assert_eq!(dust.reach(), reach);
+            dust.specks(0., |speck| {
+                let [right, bottom] = [speck.x + speck.side - reach.x - reach.width, speck.y + speck.side - reach.y - reach.height];
+                assert!(speck.x >= reach.x && speck.y >= reach.y && right <= 1e-9 && bottom <= 1e-9, "{speck:?}");
+            });
+        }
     }
 
     #[test]
