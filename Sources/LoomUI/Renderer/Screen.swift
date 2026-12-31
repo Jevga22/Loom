@@ -798,7 +798,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         made.flushed = { [weak self, weak made] _, _ in
             if let self, let made, self.type.spoilers.cover(outside: made.runtime.root) { self.spoilersChanged?() }
         }
-        made.willMoveRows = { [weak self] rows in for row in rows { self?.painter.rowMoves.pictures[ObjectIdentifier(row)] = self.flatMap { FlightPicture.taken(of: row, in: $0) } } }
         SystemDisplay.adopt(made.runtime, given: state)
         if document.meta["requires"] == nil, !document.handlers.contains(where: { $0.name == Document.openingMetaHandler }) {
             self.state = [:]

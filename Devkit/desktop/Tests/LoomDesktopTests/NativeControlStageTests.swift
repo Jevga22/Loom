@@ -161,7 +161,8 @@ final class NativeControlStageTests: OpenStageTestCase {
         })
         let (view, screen) = try show("""
         state log = []
-        TextField("Password").secretField("password").onChange { log = log + [newValue] }.onTap { log = log + ["sent"] }.id("password")
+        state busy = false
+        TextField("Password").disabled(busy).secretField("password").onChange { log = log + [newValue] }.onTap { log = log + ["sent"] }.id("password")
         """, context)
         draw()
         let secret = view.secretField("password")
@@ -177,6 +178,16 @@ final class NativeControlStageTests: OpenStageTestCase {
         XCTAssertEqual(view.runtime.value(of: "log"), .list([LoomSecretEdit.report("hunter2")]))
         secret.submit()
         XCTAssertEqual(sent, ["hunter2"])
+        view.runtime.set("busy", .bool(true))
+        screen.unfocus()
+        draw()
+        view.runtime.set("busy", .bool(false))
+        draw()
+        XCTAssertNil(view.focusedFieldId)
+        view.shake(id: "password")
+        draw()
+        XCTAssertEqual(screen.hostedPage?.observe([.string("shaking"), .string("password"), .bool(false)])?.firstFlag, true)
+        XCTAssertEqual(view.focusedFieldId, "password")
     }
 
     func testAPageInASlotKeepsTheCaretWhenThePageAroundItChanges() throws {

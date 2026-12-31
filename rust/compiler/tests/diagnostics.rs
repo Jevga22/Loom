@@ -1015,3 +1015,25 @@ fn valid_and_dynamic_patterns_do_not_warn() {
         assert!(found.is_empty(), "{pattern}: {found:?}");
     }
 }
+
+#[test]
+fn a_value_named_like_an_import_takes_methods() {
+    for page in [
+        "func a(text) = text.split(\",\")\nText(a(\"x,y\").count)",
+        "func a(text) = text.trim()\nstate s = \" x \"\nText(a(s))",
+        "component Row(text) { Text(text.upper()) }\nstate s = \"x\"\nRow(s)",
+        "state xs = [\"a\"]\nText(xs.map(text => text.upper()).count)",
+        "func a(s) {\n let text = s\n return text.upper()\n}\nText(a(\"x\"))",
+        "state text = \"x\"\nText(text.upper())",
+        "state text = [name: \" x \"]\nText(text.name.trim())",
+        "func a(text) = text.name.trim()\nstate r = [name: \"x\"]\nText(a(r))",
+        "component Inner(v) { VStack { Text(v) Text(v) Text(v) Text(v) } }\ncomponent Row(text) { Inner(text.upper()) }\nRow(\"a\")\nRow(\"b\")",
+        "component Inner(v) { VStack { Text(v) Text(v) Text(v) Text(v) } }\ncomponent Row(text) { Inner(text.name.trim()) }\nstate a = [name: \"x\"]\nstate b = [name: \"y\"]\nRow(a)\nRow(b)",
+    ] {
+        let dumped = |source: &str| match compiled(source) {
+            Ok(c) => loom_compiler::dump::dump(&c.document),
+            Err(e) => panic!("{source}: {} at {}:{}", e.message, e.line, e.column),
+        };
+        assert_eq!(dumped(&format!("import text\n{page}")), dumped(page), "{page}");
+    }
+}

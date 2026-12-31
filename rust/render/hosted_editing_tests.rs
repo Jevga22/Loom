@@ -180,7 +180,11 @@ fn compare(name: &str, source: &str, size: [f64; 2], acts: &'static [(&str, Act)
         const EMPTY_SUBMIT: &str = " submit[]";
         let events = known.events.iter().map(|event| event.strip_suffix(EMPTY_SUBMIT).unwrap_or(event));
         assert_eq!(*log.borrow(), events.collect::<Vec<_>>(), "until {}", acts[end - 1].0);
-        stills::alike(acts[end - 1].0, &picture, &known.picture, is_code.into());
+        // A digit typed over one that is still coming in leaves from where it is shown since #8232.
+        // The Swift recording has the old jump in this one still, so it is compared with a later one.
+        let is_newer = name == "testACodeFieldTakesDigitsKeysAndPastesAsInSwift" && acts[end - 1].0 == "after";
+        let recorded: &[u8] = if is_newer { include_bytes!("code_field_after.png") } else { &known.picture };
+        stills::alike(acts[end - 1].0, &picture, recorded, is_code.into());
     }
 }
 

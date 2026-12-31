@@ -187,15 +187,6 @@ extension LoomCoreTextBackend.Label {
         return (Self(storage: result), strikes)
     }
 
-    var hasStrike: Bool {
-        var range = NSRange()
-        while NSMaxRange(range) < storage.length {
-            let index = NSMaxRange(range)
-            if storage.attribute(.strikethroughStyle, at: index, effectiveRange: &range) != nil { return true }
-        }
-        return false
-    }
-
     func truncationInk(near index: Int) -> Int {
         let text = storage
         var range = NSRange()

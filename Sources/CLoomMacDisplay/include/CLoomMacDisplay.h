@@ -58,7 +58,9 @@ typedef struct { double distance; uint64_t revision; uint32_t scroll; bool slid,
 @property (nonatomic, copy, nullable) void (^gradientSpace)(CAGradientLayer *layer, NSString *_Nullable name, NSInteger samples, NSNumber *_Nullable sampleAt);
 @property (nonatomic, copy, nullable) id _Nullable (^wallpaperImage)(NSString *name, id _Nullable kept, CGSize size, void (NS_NOESCAPE ^use)(CGImageRef image));
 @property (nonatomic, copy, nullable) CALayer *_Nonnull (^blurLayer)(CGSize radius, CGSize scale, CGRect within, uint32_t flags, CGFloat contentsScale, LoomShaderList *_Nullable shader);
+@property (nonatomic, copy, nullable) CALayer *_Nullable (^shaderLayer)(uint64_t identifier, uint32_t instance, CGRect frame, LoomShaderList *_Nullable shader);
 @property (nonatomic, copy, nullable) CALayer *_Nullable (^shaderSource)(CALayer *resource);
+@property (nonatomic, copy, nullable) void (^afterPresent)(void);
 @property (nonatomic, readonly, nullable) NSString *fallbackReason;
 @property (nonatomic, nullable) CGColorRef backgroundColor;
 @property (nonatomic) CFTimeInterval removalDuration;

@@ -429,12 +429,39 @@ pub(crate) enum SceneLink {
     },
 }
 
+#[derive(Default)]
+pub(crate) struct Sculpts {
+    seen: std::cell::Cell<usize>,
+    done: std::cell::Cell<usize>,
+}
+
+impl Sculpts {
+    pub(crate) fn begin(&self) {
+        self.seen.set(0);
+        self.done.set(0);
+    }
+
+    pub(crate) fn rerun(&self) {
+        self.seen.set(0);
+    }
+
+    pub(crate) fn is_new(&self) -> bool {
+        self.seen.set(self.seen.get() + 1);
+        let new = self.seen.get() > self.done.get();
+        if new {
+            self.done.set(self.seen.get());
+        }
+        new
+    }
+}
+
 pub(crate) struct Hosts<'a> {
     pub(super) element_limit: usize,
     pub(super) leased_lists: Vec<u32>,
     pub(crate) game_queries: Option<GameLink>,
     pub(crate) scene_keys: std::sync::OnceLock<std::sync::Mutex<[crate::controls::held_keys::HeldKeys; 2]>>,
     scene: std::sync::OnceLock<std::sync::Mutex<SceneLink>>,
+    pub(crate) sculpts: Sculpts,
     functions: Vec<std::ops::Range<usize>>,
     overloads: Vec<Resolved<'a>>,
     pub(crate) environment: Option<Box<crate::environment::Environment<'a>>>,
@@ -507,6 +534,7 @@ impl<'a> Hosts<'a> {
             game_queries,
             scene_keys: Default::default(),
             scene: Default::default(),
+            sculpts: Default::default(),
             environment: None,
         })
     }

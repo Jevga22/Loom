@@ -17,21 +17,10 @@ private enum Capability {
     private static func known(_ status: Int32) -> Int32? { status < 0 ? nil : status }
 }
 
-final class HostCapture: WindowsCaptureHost, WindowsCameraHost {
+final class HostCapture: WindowsCaptureHost {
     func access(to device: PlatformCaptureDevice) -> Int32? { Capability.access(Self.name(device)) }
 
     func requestAccess(to device: PlatformCaptureDevice, reply: @escaping (Int32?) -> Void) { Capability.request(Self.name(device), reply) }
-
-    func openMediaFoundationCamera(symbolicLink: String, sample: @escaping (PlatformVideoFrame, Int64) -> Void,
-                                   failed: @escaping (PlatformCameraFailure) -> Void) -> PlatformObservation? {
-        guard !symbolicLink.isEmpty, !symbolicLink.utf8.contains(0) else { return nil }
-        return CameraFrames.observe({
-            switch $0 {
-            case let .frame(frame, time): sample(frame, time / 100)
-            case let .failed(reason): failed(reason)
-            }
-        }) { loom_camera_start($0, symbolicLink, CameraFrames.frame, CameraFrames.finish) }
-    }
 
     private static func name(_ device: PlatformCaptureDevice) -> String {
         switch device {

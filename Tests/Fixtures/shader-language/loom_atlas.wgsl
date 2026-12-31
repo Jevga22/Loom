@@ -10,6 +10,7 @@ struct LoomUniforms {
     targetSize: vec2<f32>,
     origin: vec2<f32>,
     lodBias: vec2<f32>,
+    density: vec2<f32>,
 }
 
 struct LoomInstance {
@@ -41,15 +42,18 @@ fn loom_pixel(t: texture_2d<f32>, p: vec2<f32>, scale: f32) -> vec4<f32> {
     return select(vec4<f32>(0.0), textureSampleLevel(t, loom_linear, px / max(size, vec2<f32>(1.0)), 0.0), inside);
 }
 
+fn loom_covered(color: vec4<f32>) -> vec4<f32> {
+    let shown = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
+    return min(shown, vec4<f32>(shown.a));
+}
+
 struct LoomVertexOut {
     @builtin(position) position: vec4<f32>,
 }
 
 @vertex fn loom_vertex(@builtin(vertex_index) index: u32) -> LoomVertexOut {
     let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u));
-    let pixels = u.origin + corner * u.size * u.scale;
-    let clip = pixels / max(u.targetSize, vec2<f32>(1.0)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    return LoomVertexOut(vec4<f32>(clip, 0.0, 1.0));
+    return LoomVertexOut(vec4<f32>(corner * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0));
 }
 @fragment fn loom_fragment(@builtin(position) loom_frag: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) cellUV: vec2<f32>, @location(2) @interpolate(flat) misc: vec4<f32>, @location(3) @interpolate(flat) args: vec4<f32>, @location(4) @interpolate(flat) cellRect: vec4<f32>, @location(5) @interpolate(flat) cellBox: vec4<f32>) -> @location(0) vec4<f32> {
     loom_instance = LoomInstance(uv, cellUV, misc.x, misc.y, misc.z, args, cellRect, cellBox);

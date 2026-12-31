@@ -426,6 +426,7 @@ pub enum Input<'a> {
     },
     /// Whether the window lets a list stretch past its end (`LoomView.scrollElasticity`).
     HostBounces(bool),
+    HostTrackpad(&'a loom_motion::ScrollEvent),
     /// Whether the host ends a scroll that no lift ends once the wheel has been quiet (`Screen.endsScrollAtRest`).
     HostRests(bool),
     /// A pull that a host above this page left unclaimed, to stretch the list under `point`.
@@ -706,7 +707,8 @@ pub struct Controls {
     scroll: ScrollRoute,
     pub(super) wheel_router: super::chain::Router,
     wheel_chain: Vec<super::chain::Target>,
-    wheel_owner: Option<u32>,
+    pub(super) wheel_owner: Option<u32>,
+    pub(super) trackpad: Option<loom_motion::GestureVelocity>,
     wheel_field: Option<crate::identity::InstanceId>,
     pub(crate) editor_wheel: Option<super::chain::Target>,
     rolls_wheel: bool,
@@ -733,7 +735,7 @@ pub struct Controls {
     pub(super) streamed_turn: Option<super::row_wheel::RowTurn>,
     pub(super) row_stream: super::swipe::Stream,
     pub(super) row_wheel: super::row_wheel::RowWheel,
-    scroll_point: Point,
+    pub(super) scroll_point: Point,
     pinch_point: Point,
     pinches: [PinchTarget; 2],
     drag: Option<DragGesture>,
@@ -1136,6 +1138,9 @@ impl Controls {
                 || matches!(input.event, Input::Press { .. } | Input::ClickPress { .. } | Input::BarPress { .. })
                     && (self.wheel_lifted || self.wheel_owner.is_none())
             {
+                if self.trackpad.take().is_some() && self.wheel_pulled {
+                    self.drop_edge(scene);
+                }
                 self.stop_glide();
             }
             self.bar_time = input.time;
@@ -2146,7 +2151,12 @@ impl Controls {
                     (self.late_swipe, self.refused_swipes) = (late, refused);
                 }
                 Input::LiftSpeed { velocity } => self.lift_speed = velocity,
+                Input::HostTrackpad(event) => {
+                    self.host_stops_bounce = false;
+                    self.track_fling(scene, event, input.time);
+                }
                 Input::HostBounces(bounces) => {
+                    self.trackpad = None;
                     self.host_stops_bounce = !bounces;
                     if !bounces {
                         self.drop_edge(scene);

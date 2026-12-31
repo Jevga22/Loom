@@ -24,30 +24,21 @@ final class PortableListMembersTests: HeldMotionTestCase {
 
     private func change(_ view: LoomView, _ name: String, _ value: Value) { view.runtime.set(name, value) }
 
-    private func place(_ view: LoomView, _ id: String, in list: Element) -> CGFloat? {
-        view.element(id: id).map { view.rect(of: $0).minY - view.rect(of: list).minY }
-    }
-
     private func built(_ view: LoomView) -> [Int] {
         let rows = view.runtime.lazyForEaches[0].lazyRows ?? []
         return rows.indices.filter { rows[$0] != nil }
     }
 
-    private func updates(of view: LoomView) -> () -> [LoomAnimatedUpdate] {
-        var seen: [LoomAnimatedUpdate] = []
-        view.surface.session.onAnimatedUpdate = { seen.append($0) }
-        return { seen }
-    }
-
     func testRowsStandAtOnceWhenTheHostAsksForNoAnimation() throws {
         let row = "Rect().frame(width: 50, height: row == 0 ? space : 20)"
         let view = try view("meta structuralAnimation = 0.2\nstate space = 0\nScrollView { List { for row in range(0, 10) key row { \(row) } } }.frame(height: 100)")
-        let seen = updates(of: view)
+        var curves = 0
         for (duration, space, slides) in [(nil, 5, 1), (0.2, 10, 2), (0, 20, 2)] as [(Double?, Int, Int)] {
             view.structuralAnimation = duration ?? view.structuralAnimation
             change(view, "space", .int(space))
             view.updateNow()
-            XCTAssertEqual(seen().count, slides, "\(String(describing: duration))")
+            if view.surface.session.moveCurve != nil { curves += 1 }
+            XCTAssertEqual(curves, slides, "\(String(describing: duration))")
         }
     }
 
@@ -106,28 +97,6 @@ final class PortableListMembersTests: HeldMotionTestCase {
         XCTAssertEqual(view.surface.session.hostRules.moveBackdrop, "card")
     }
 
-    func testAnUpdateMayKeepTheScrollOffsetInPlaceOfTheRows() throws {
-        let cases: [(name: String, state: String, value: Value, moved: CGFloat)] = [
-            ("rows added above", "rows", numbers([100, 101, 102] + Array(0..<60)), 60),
-            ("rows removed above", "rows", numbers(Array(3..<60)), -60),
-            ("a row above grown", "tall", .int(2), 30)
-        ]
-        for (name, state, value, moved) in cases {
-            let anchored = try feed(at: 210)
-            XCTAssertEqual(place(anchored.view, "row10", in: anchored.list), -10, name)
-            change(anchored.view, state, value)
-            anchored.view.updateNow()
-            XCTAssertEqual(anchored.list.scrollOffset.y, 210 + moved, name)
-            XCTAssertEqual(place(anchored.view, "row10", in: anchored.list), -10, name)
-
-            let kept = try feed(at: 210)
-            change(kept.view, state, value)
-            kept.view.updateNow(preservingScrollOffsetOf: kept.list)
-            XCTAssertEqual(kept.list.scrollOffset.y, 210, name)
-            XCTAssertEqual(place(kept.view, "row10", in: kept.list), -10 + moved, name)
-        }
-    }
-
     func testAnAnimatedScrollGoesOnThroughAKeptOffset() throws {
         let kept = try feed(at: 210)
         var finished: Bool?
@@ -151,52 +120,6 @@ final class PortableListMembersTests: HeldMotionTestCase {
             }
             XCTAssertEqual(built(page.view).first, first, "\(keep)")
         }
-    }
-
-    func testContentOfARigidRowDoesNotSlideInsideIt() throws {
-        for rigid in [false, true] {
-            let view = try view("""
-            state tall = -1
-            ScrollView { List(spacing: 0) { for row in range(0, 10) key row { HStack(spacing: 0) { Rect().frame(width: 10, height: 10).id("dot" + str(row)) }.frame(width: 100, height: row == tall ? 60 : 20).id("row" + str(row)) } } }.frame(height: 100)
-            """)
-            view.structuralAnimation = 0.3
-            view.rigidListRows = rigid
-            let seen = updates(of: view)
-            change(view, "tall", .int(0))
-            view.updateNow()
-            let moved = seen().flatMap { $0.places.map(\.element.style.id) }
-            XCTAssertTrue(moved.contains("row1"), "\(rigid) \(moved)")
-            XCTAssertEqual(moved.contains("dot0"), !rigid, "\(rigid) \(moved)")
-        }
-    }
-
-    private func moved(_ key: Int, to index: Int, prepare: (LoomView) -> Void) throws -> (view: LoomView, update: LoomAnimatedUpdate) {
-        let page = try feed(at: 0, prepare: prepare)
-        page.view.structuralAnimation = 0.3
-        let seen = updates(of: page.view)
-        XCTAssertTrue(page.view.runtime.applyListOps("rows", [.move(key: .int(key), to: index)]))
-        page.view.updateNow()
-        return (page.view, try XCTUnwrap(seen().last))
-    }
-
-    func testAMovedRowWithOneEndOffScreenFades() throws {
-        let fades: (LoomView) -> Void = { $0.fadesOffscreenListMoves = true }
-        let leaving = try XCTUnwrap(try moved(1, to: 30, prepare: fades).update.fades.first)
-        XCTAssertEqual(leaving.leaving.map(\.frame.minY), [20])
-        XCTAssertEqual(leaving.coming.count, 0)
-        let coming = try moved(30, to: 1, prepare: fades)
-        let fade = try XCTUnwrap(coming.update.fades.first)
-        XCTAssertEqual(fade.leaving.count, 0)
-        XCTAssertEqual(fade.coming.map(\.style.id), ["row30"])
-        XCTAssertFalse(coming.update.places.contains { place in fade.coming.contains { $0 === place.element } })
-        XCTAssertEqual(try moved(1, to: 3, prepare: fades).update.fades.count, 0)
-        XCTAssertEqual(try moved(1, to: 30) { _ in }.update.fades.count, 0)
-    }
-
-    func testMovedRowsAreLiftedWhenTheyHaveABackdrop() throws {
-        let lifted = try moved(1, to: 3) { $0.listMoveBackdrop = "card" }
-        XCTAssertEqual(lifted.update.lifted.map(\.style.id), ["row1"])
-        XCTAssertEqual(try moved(1, to: 3) { _ in }.update.lifted.count, 0)
     }
 }
 #endif

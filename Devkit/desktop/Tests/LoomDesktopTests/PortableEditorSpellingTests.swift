@@ -3,7 +3,7 @@ import Foundation
 import LoomCompiler
 import LoomCore
 import LoomNavigation
-import LoomSpelling
+@testable import LoomSpelling
 @testable import LoomUI
 import XCTest
 
@@ -23,6 +23,7 @@ final class PortableEditorSpellingTests: XCTestCase {
 
     override func setUpWithError() throws {
         use(try checker())
+        _ = misspellings(in: "hello")
         view = LoomView(document: try LoomCompiler.compile("Rect().fillWidth().fillHeight()"), frame: CGRect(x: 20, y: 10, width: 200, height: 100), trust: .app)
         window.root.addSubview(view)
         editor = makeEditor()
@@ -35,8 +36,8 @@ final class PortableEditorSpellingTests: XCTestCase {
         (LoomTypesetEditor.speller, editor, view) = (nil, nil, nil)
     }
 
-    private func checker(_ work: LoomSpellingChecker.Work? = nil) throws -> LoomSpellingChecker {
-        try dictionaryChecker(affixes: "SET UTF-8\nTRY aehlorstw\nSFX S Y 1\nSFX S 0 s .\n", words: "3\nhello\nworld/S\nthe\n", work: work)
+    private func checker(inBackground: Bool = false) throws -> LoomSpellingChecker {
+        try dictionaryChecker(affixes: "SET UTF-8\nTRY aehlorstw\nSFX S Y 1\nSFX S 0 s .\n", words: "3\nhello\nworld/S\nthe\n", inBackground: inBackground)
     }
 
     private func use(_ speller: LoomSpellingChecker) {
@@ -167,11 +168,10 @@ final class PortableEditorSpellingTests: XCTestCase {
     }
 
     func testMarksAppearWhenTheDictionaryArrivesButNotUnderTheWordBeingTyped() throws {
-        var answers: [() -> Void] = []
-        use(try checker { find, done in answers.append { done(find()) } })
-        type("teh wrold")
+        use(try checker(inBackground: true))
+        editor.insert("teh wrold", replacing: none)
         XCTAssertEqual(marked(editor), [])
-        answers.first?()
+        settle(editor)
         XCTAssertEqual(marked(editor), ["teh"])
         XCTAssertFalse(dots.isEmpty)
         editor.select(NSRange(location: 0, length: 0))
@@ -179,11 +179,10 @@ final class PortableEditorSpellingTests: XCTestCase {
     }
 
     func testNewsDuringACompositionWaitForItsEnd() throws {
-        var answers: [() -> Void] = []
-        use(try checker { find, done in answers.append { done(find()) } })
-        type("wrold\n")
+        use(try checker(inBackground: true))
+        editor.insert("wrold\n", replacing: none)
         editor.mark("teh", selecting: NSRange(location: 3, length: 0), replacing: none)
-        answers.first?()
+        settle(editor)
         XCTAssertEqual(marked(editor), [])
         editor.insert("the ", replacing: none)
         XCTAssertEqual(marked(editor), ["wrold"])
@@ -256,14 +255,13 @@ final class PortableEditorSpellingTests: XCTestCase {
     }
 
     func testTheCorrectionsArriveWhenTheyAreFound() throws {
-        var answers: [() -> Void] = [], found: [LoomMisspelling?] = []
-        use(try checker { find, done in answers.append { done(find()) } })
+        var found: [LoomMisspelling?] = []
         type("wrold teh ")
-        answers.removeFirst()()
+        LoomTypesetEditor.speller?.answersAtOnce = false
         let caret = editor.caretRect(at: 2)
         editor.misspelling(at: CGPoint(x: caret.midX, y: caret.midY)) { found.append($0) }
         XCTAssertTrue(found.isEmpty)
-        answers.first?()
+        settle(editor)
         XCTAssertEqual(found.map { $0?.guesses.first }, ["world"])
     }
 
@@ -318,14 +316,11 @@ final class PortableEditorSpellingTests: XCTestCase {
     }
 
     func testALateCorrectionOnlyChangesTheSameText() throws {
-        var answers: [() -> Void] = []
-        let checker = try checker { find, done in answers.append { done(find()) } }
-        _ = checker.misspellings(in: "hello")
-        answers.removeFirst()()
-        correcting { use(checker) }
+        LoomTypesetEditor.speller?.answersAtOnce = false
+        correcting()
         type("wrold and")
-        XCTAssertEqual(answers.count, 1)
-        answers.removeFirst()()
+        XCTAssertEqual(editor.waiting.count, 1)
+        settle(editor)
         XCTAssertEqual(editor.string, "world and")
         XCTAssertEqual(editor.selection, NSRange(location: 9, length: 0))
         editor.setAttributedText(NSAttributedString(string: "", attributes: editor.typingAttributes))
@@ -342,52 +337,46 @@ final class PortableEditorSpellingTests: XCTestCase {
             editor.unmark()
             (editor.isEditable, editor.isAutomaticSpellingCorrectionEnabled) = (true, true)
             editor.setAttributedText(NSAttributedString(string: "", attributes: editor.typingAttributes))
-            answers = []
+            settle(editor)
             type("wrold ")
             change()
             let before = editor.string
-            XCTAssertEqual(answers.count, 1, "\(index)")
-            answers.forEach { $0() }
+            XCTAssertEqual(editor.waiting.count, 1, "\(index)")
+            settle(editor)
             XCTAssertEqual(editor.string, before, "\(index)")
         }
     }
 
     func testALateCorrectionChecksTheSentenceBeforeTheWord() throws {
-        var answers: [() -> Void] = []
-        let speller = try checker { find, done in answers.append { done(find()) } }
-        _ = speller.misspellings(in: "hello")
-        try XCTUnwrap(answers.popLast())()
-        correcting { use(speller) }
+        LoomTypesetEditor.speller?.answersAtOnce = false
+        correcting()
         type("hello. Wrold, ")
-        let answer = try XCTUnwrap(answers.popLast())
+        XCTAssertEqual(editor.waiting.count, 1)
         editor.setAttributedText(NSAttributedString(string: "hello, Wrold, "))
         editor.select(NSRange(location: editor.length, length: 0))
-        answer()
+        settle(editor)
         XCTAssertEqual(editor.string, "hello, Wrold, ")
     }
 
     func testAWordWaitsForTheAnswerOfTheChecker() throws {
-        var answers: [() -> Void] = []
-        let speller = try checker { find, done in answers.append { done(find()) } }
-        _ = speller.misspellings(in: "hello")
-        try XCTUnwrap(answers.popLast())()
-        correcting { use(speller) }
+        LoomTypesetEditor.speller?.answersAtOnce = false
+        correcting()
         editor.isContinuousSpellCheckingEnabled = false
         type("teh hello")
         XCTAssertEqual(editor.string, "teh hello")
-        XCTAssertEqual(answers.count, 1)
-        try XCTUnwrap(answers.popLast())()
+        XCTAssertEqual(editor.waiting.count, 1)
+        settle(editor)
         XCTAssertEqual(editor.string, "the hello")
         XCTAssertEqual(editor.selection, NSRange(location: 9, length: 0))
         type(" wrold hello")
         XCTAssertEqual(editor.string, "the hello wrold hello")
-        XCTAssertEqual(answers.count, 1)
-        try XCTUnwrap(answers.popLast())()
+        XCTAssertEqual(editor.waiting.count, 1)
+        settle(editor)
         XCTAssertEqual(editor.string, "the hello world hello")
         type(" thee ")
-        XCTAssertEqual(answers.count, 1)
+        XCTAssertEqual(editor.waiting.count, 1)
         (0..<3).forEach { _ in _ = editor.performCommand("deleteBackward:") }
-        try XCTUnwrap(answers.popLast())()
+        settle(editor)
         XCTAssertEqual(editor.string, "the hello world hello th")
     }
 

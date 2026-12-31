@@ -685,7 +685,7 @@ final class DesktopStageTests: LayerWindowTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("steps.test.loom"), registry = LoomLibraries.standard
-        let document = try LoomCompiler.compile(#"""
+        let source = #"""
         state picked = 0
         state opened = false
         state rows = [1, 2, 3]
@@ -704,7 +704,9 @@ final class DesktopStageTests: LayerWindowTestCase {
                 List(spacing: 0) { for i in range(60) key i { if i % 10 == 0 { Text("Header").frame(height: 30).fillWidth().sticky().id("header-\(i)") } else { Text("Row").frame(height: 30).fillWidth() } } }
             }.id("list").grow()
         }
-        """#, libraries: registry)
+        """#
+        try source.write(to: folder.appendingPathComponent("steps.loom"), atomically: true, encoding: .utf8)
+        let document = try LoomCompiler.compile(source, libraries: registry)
         try """
         test "steps" {
             select("tabs", 1); expect(picked == 1)
@@ -722,7 +724,7 @@ final class DesktopStageTests: LayerWindowTestCase {
         test "no key" { key("wobble") }
         test "no row" { move("send", to: 0) }
         """.write(to: file, atomically: true, encoding: .utf8)
-        let report = try LoomDeveloperTools().test(fixture: file, document: document, registry: registry)
+        let report = try LoomDeveloperTools().test(file)
         let errors = Dictionary(uniqueKeysWithValues: report.tests.map { ($0.name, $0.error ?? "") })
         XCTAssertEqual([errors["steps"], errors["pinned"], errors["motion"]], ["", "", ""])
         XCTAssertEqual(LoomStandardLibrary.reduceMotionOverride, true)

@@ -6,6 +6,7 @@ use crate::{BinaryOp, Builtin, EachOp, Expr, Instr, PropValue, Value};
 use super::{CODE_LIMIT, Codegen, LITERAL_CHUNK, MAX_LOCALS, Result, Scope, error, refuse};
 use crate::features::{self, Kind, Status};
 use crate::libraries::FunctionKind;
+use crate::ops::method_owner;
 use crate::syntax::{Expr as Ast, Location, LoomType, TypeShape};
 
 const INLINE_NODE_LIMIT: usize = 48;
@@ -584,11 +585,21 @@ impl Codegen<'_> {
             return Ok(());
         }
         if let Some((owner, function)) = name.split_once('.') {
-            if !self.imports_library(owner, scope.module())
-                && (scope.lookup_local(owner).is_some()
-                    || scope.lookup_param(owner).is_some()
-                    || (scope.module() == 0 && self.slots.contains_key(owner)))
+            let value = scope.lookup_local(owner).is_some()
+                || scope.lookup_param(owner).is_some()
+                || (scope.module() == 0 && self.slots.contains_key(owner));
+            if value
+                && method_owner(name).is_some()
+                && self.libraries.function(name).is_none()
+                && let Some((path, method)) = name.rsplit_once('.')
             {
+                let receiver = path.split('.').skip(1).fold(Ast::Ident(owner.to_owned(), l), |base, field| {
+                    Ast::Field(Box::new(base), field.to_owned(), None)
+                });
+                let args: Vec<Ast> = std::iter::once(receiver).chain(args.iter().cloned()).collect();
+                return self.emit_call(method, &args, scope, code, l);
+            }
+            if value && !self.imports_library(owner, scope.module()) {
                 let suggestion = if self.user_functions.contains_key(&self.symbol(function, scope.module())) {
                     format!("; write {function}({owner})")
                 } else {
@@ -1023,12 +1034,16 @@ impl Codegen<'_> {
                 let symbol = self.symbol(name, module);
                 let user = self.user_functions.contains_key(&symbol)
                     && !self.file.function_types.get(&symbol).is_some_and(|t| t.is_higher_order());
+                let called = match name.rsplit_once('.') {
+                    Some((_, method)) if method_owner(name).is_some() && self.libraries.function(name).is_none() => method,
+                    _ => name,
+                };
                 let builtin = !user
-                    && !name.contains('.')
-                    && Builtin::named(name).is_some()
-                    && EachOp::named(name).is_none()
-                    && name != "cubicBezier"
-                    && name != "match";
+                    && !called.contains('.')
+                    && Builtin::named(called).is_some()
+                    && EachOp::named(called).is_none()
+                    && called != "cubicBezier"
+                    && called != "match";
                 (user || builtin) && args.iter().all(|a| self.inline_shape(a, module, nodes))
             }
             Ast::Lambda(..) | Ast::Await { .. } | Ast::Binding(..) => false,
@@ -1063,7 +1078,12 @@ impl Codegen<'_> {
                 Self::param_uses(name, a, uses);
                 Self::param_uses(name, b, uses);
             }
-            Ast::Call(_, args, _) => args.iter().for_each(|a| Self::param_uses(name, a, uses)),
+            Ast::Call(call, args, _) => {
+                if method_owner(call) == Some(name) {
+                    uses.whole += 1;
+                }
+                args.iter().for_each(|a| Self::param_uses(name, a, uses));
+            }
         }
     }
 

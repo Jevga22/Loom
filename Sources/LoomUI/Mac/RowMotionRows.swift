@@ -46,7 +46,7 @@ public extension LoomRowMotion {
             content.frame.origin.y += origin
             if !presented, !view.rowPinFollowers.isEmpty {
                 content.followSlide = { slide in
-                    for follower in view.rowPinFollowers { follower.view?.plugin(LoomRowPins.self)?.followRows(slide, at: origin) }
+                    for follower in view.rowPinFollowers { follower.view?.rowPins?.followRows(slide, at: origin) }
                 }
             }
             targets[ObjectIdentifier(scroll)] = content
@@ -70,5 +70,4 @@ public extension LoomLayerSnapshot {
 public extension LoomView {
     func isLifted(_ element: Element) -> Bool { unprojectedFrame(of: element) != nil }
     func setPointerCursor(_ name: ((CGPoint) -> String?)?) { pointerCursor = name.map { find in { find($0).flatMap(LoomHostCursor.named) } } }
-    func releaseRowPins(_ policy: LoomRowMotionPolicy?) { releaseRowPins(duration: policy?.duration ?? 0, timing: policy?.timing ?? CAMediaTimingFunction(name: .easeOut)) }
 }

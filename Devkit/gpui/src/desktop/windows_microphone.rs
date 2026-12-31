@@ -20,6 +20,9 @@ use windows::{
 };
 use windows_future::AsyncStatus;
 
+const DENIED: i32 = 1;
+const UNAVAILABLE: i32 = 2;
+const RATE: u32 = 48_000;
 const MOST_RECORDINGS: usize = 8;
 const LONGEST_QUEUE: usize = 30;
 const LARGEST_QUEUE: usize = 2_880_000;
@@ -33,7 +36,7 @@ const STALLED: Duration = Duration::from_secs(2);
 const LONGEST_SEARCH: Duration = Duration::from_secs(5);
 const REPLACED: Duration = Duration::from_secs(2);
 
-type Ready = extern "C" fn(u32);
+type Changed = extern "C" fn(u32);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u32)]
@@ -44,21 +47,11 @@ enum End {
     Overrun = 4,
 }
 
-#[derive_ReprC]
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LoomRecorded {
+struct Recorded {
     count: u32,
     end: u32,
     moved: bool,
-}
-
-#[derive_ReprC]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LoomMicrophone {
-    rate: u32,
-    end: u32,
 }
 
 #[derive(Default)]
@@ -172,18 +165,18 @@ impl Queue {
         heard
     }
 
-    fn read(&mut self, output: &mut [i16]) -> LoomRecorded {
+    fn read(&mut self, output: &mut [i16]) -> Recorded {
         while self.blocks.front().is_some_and(|block| block.samples.is_empty() && !block.moved) {
             self.blocks.pop_front();
         }
         let Some(block) = self.blocks.front_mut() else {
-            return LoomRecorded { end: self.end.map_or(0, |end| end as u32), ..Default::default() };
+            return Recorded { end: self.end.map_or(0, |end| end as u32), ..Default::default() };
         };
         let (count, moved) = (output.len().min(block.samples.len()), std::mem::take(&mut block.moved));
         for (value, sample) in output.iter_mut().zip(block.samples.drain(..count)) {
             *value = sample;
         }
-        LoomRecorded { count: count as u32, end: 0, moved }
+        Recorded { count: count as u32, end: 0, moved }
     }
 }
 
@@ -193,7 +186,7 @@ fn is_stalled(heard: Option<Instant>, opened: Instant) -> bool {
 
 struct Recording {
     id: u32,
-    ready: Ready,
+    ready: Changed,
     queue: Mutex<Queue>,
     changed: Condvar,
     worker: OnceLock<Thread>,
@@ -304,7 +297,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Recording {
-    fn new(id: u32, ready: Ready) -> Arc<Self> {
+    fn new(id: u32, ready: Changed) -> Arc<Self> {
         Arc::new(Self { id, ready, queue: Mutex::default(), changed: Condvar::new(), worker: OnceLock::new() })
     }
 
@@ -466,34 +459,41 @@ fn admit(recordings: &mut HashMap<u32, Arc<Recording>>, recording: &Arc<Recordin
 }
 
 #[ffi_export]
-pub fn loom_microphone_open(id: u32, endpoint: char_p::Ref<'_>, ready: Ready) -> LoomMicrophone {
-    let (recording, endpoint) = (Recording::new(id, ready), endpoint.to_str().to_owned());
+pub fn loom_microphone_open(id: u32, device: char_p::Ref<'_>, changed: Changed) -> i32 {
+    let (recording, device) = (Recording::new(id, changed), device.to_str().to_owned());
     if !admit(&mut lock(&RECORDINGS), &recording) {
-        return LoomMicrophone { rate: 0, end: End::Unavailable as u32 };
+        return UNAVAILABLE;
     }
+    lock(&recording.queue).rate = RATE;
     let shared = recording.clone();
-    if thread::Builder::new().name("microphone".into()).spawn(move || shared.run(&Cards, &endpoint)).is_err() {
+    if thread::Builder::new().name("microphone".into()).spawn(move || shared.run(&Cards, &device)).is_err() {
         lock(&RECORDINGS).remove(&id);
-        return LoomMicrophone { rate: 0, end: End::Unavailable as u32 };
+        return UNAVAILABLE;
     }
     let waiting = |queue: &mut Queue| !queue.opened && queue.end.is_none();
     let (queue, _) = recording.changed.wait_timeout_while(lock(&recording.queue), OPENING, waiting).unwrap_or_else(PoisonError::into_inner);
     let end = queue.end.filter(|_| !queue.opened).or((!queue.opened).then_some(End::Unavailable));
-    if let Some(end) = end {
-        drop(queue);
-        loom_microphone_close(id);
-        return LoomMicrophone { rate: 0, end: end as u32 };
-    }
-    let rate = queue.rate;
     drop(queue);
-    ready(id);
-    LoomMicrophone { rate, end: 0 }
+    if let Some(end) = end {
+        loom_microphone_close(id);
+        return if end == End::Denied { DENIED } else { UNAVAILABLE };
+    }
+    changed(id);
+    0
 }
 
 #[ffi_export]
-pub fn loom_microphone_read(id: u32, mut samples: c_slice::Mut<'_, i16>) -> LoomRecorded {
-    let recording = lock(&RECORDINGS).get(&id).cloned();
-    recording.map_or_else(LoomRecorded::default, |recording| lock(&recording.queue).read(&mut samples))
+pub fn loom_microphone_read(id: u32, mut samples: c_slice::Mut<'_, u8>) -> isize {
+    let Some(recording) = lock(&RECORDINGS).get(&id).cloned() else { return 0 };
+    let mut values = vec![0; samples.len() / 2];
+    let mut queue = lock(&recording.queue);
+    let mut read = queue.read(&mut values);
+    while read.count == 0 && read.moved {
+        read = queue.read(&mut values);
+    }
+    let heard = values[..read.count as usize].iter().flat_map(|value| value.to_le_bytes());
+    samples.iter_mut().zip(heard).for_each(|(to, from)| *to = from);
+    if read.count == 0 && read.end != 0 { -1 } else { read.count as isize * 2 }
 }
 
 #[ffi_export]
@@ -603,8 +603,8 @@ mod tests {
         write(&mut queue, &[0.5f32], 1, 48_000);
         queue.end = Some(End::Lost);
         let mut output = [0; 4];
-        assert_eq!(queue.read(&mut output), LoomRecorded { count: 1, end: 0, moved: false });
-        assert_eq!(queue.read(&mut output), LoomRecorded { count: 0, end: End::Lost as u32, moved: false });
+        assert_eq!(queue.read(&mut output), Recorded { count: 1, end: 0, moved: false });
+        assert_eq!(queue.read(&mut output), Recorded { count: 0, end: End::Lost as u32, moved: false });
     }
 
     #[test]
@@ -708,12 +708,40 @@ mod tests {
     #[test]
     fn an_unknown_device_fails_at_once_and_closing_is_harmless() {
         let started = Instant::now();
-        let opened = loom_microphone_open(7, c"{0.0.1.00000000}.{none}".into(), ready);
-        assert!(opened.rate == 0 && [End::Denied as u32, End::Unavailable as u32].contains(&opened.end), "{opened:?}");
+        let refusal = loom_microphone_open(7, c"{0.0.1.00000000}.{none}".into(), ready);
+        assert!([DENIED, UNAVAILABLE].contains(&refusal), "{refusal}");
         assert!(started.elapsed() < OPENING);
         loom_microphone_close(7);
-        assert_eq!(loom_microphone_read(7, (&mut [0i16; 8][..]).into()), LoomRecorded::default());
+        assert_eq!(loom_microphone_read(7, (&mut [0u8; 8][..]).into()), 0);
         assert_eq!(calls(7), 0);
+    }
+
+    #[test]
+    fn sound_is_read_as_little_endian_bytes_and_the_loss_after_the_last_of_it() {
+        let [first, second] = [4301, 4302].map(|id| {
+            let recording = Recording::new(id, ready);
+            lock(&recording.queue).rate = RATE;
+            assert!(admit(&mut lock(&RECORDINGS), &recording));
+            recording
+        });
+        write(&mut lock(&first.queue), &[1i16, -2, i16::MIN], 1, RATE);
+        lock(&first.queue).follow(RATE);
+        write(&mut lock(&first.queue), &[256i16], 1, RATE);
+        lock(&first.queue).end = Some(End::Lost);
+        let mut bytes = [9u8; 6];
+        let mut read = |id| (loom_microphone_read(id, (&mut bytes[..]).into()), bytes);
+        assert_eq!(read(4302), (0, [9; 6]));
+        assert_eq!(read(4301), (6, [1, 0, 254, 255, 0, 128]));
+        assert_eq!(read(4301).0, 2);
+        assert_eq!(read(4301), (-1, [0, 1, 254, 255, 0, 128]));
+        loom_microphone_close(4301);
+        loom_microphone_close(4301);
+        assert_eq!(read(4301).0, 0);
+        assert!(!second.is_closed());
+        lock(&second.queue).follow(RATE);
+        lock(&second.queue).end = Some(End::Lost);
+        assert_eq!(read(4302).0, -1);
+        loom_microphone_close(4302);
     }
 
     fn measure(recording: &Recording, time: Duration, tape: Option<&Tape>) -> (f64, i32) {
@@ -855,6 +883,16 @@ mod tests {
         recording.change(|queue| queue.follow(tape.rate));
         let Next::Opened((device, ..)) = recording.hear(&desk, "", &1, &tape) else { panic!() };
         assert_eq!(device, 3);
+    }
+
+    #[test]
+    fn an_unknown_id_is_refused_without_opening_the_default_and_a_refusal_is_not_a_missing_device() {
+        for (denied, end) in [(false, End::Unavailable), (true, End::Denied)] {
+            let desk = Desk { denied: denied.into(), default: 1.into(), ..Default::default() };
+            let recording = Recording::new(0, ready);
+            recording.run(&desk, "unknown");
+            assert_eq!((lock(&recording.queue).end, lock(&desk.opened).len()), (Some(end), 0));
+        }
     }
 
     #[test]
@@ -1046,8 +1084,7 @@ mod tests {
     #[test]
     #[ignore = "needs a microphone"]
     fn ten_seconds_of_a_microphone_are_recorded() {
-        let opened = loom_microphone_open(9, c"".into(), ready);
-        assert_eq!(opened.end, 0);
+        assert_eq!(loom_microphone_open(9, c"".into(), ready), 0);
         let recording = lock(&RECORDINGS).get(&9).cloned().unwrap();
         while lock(&recording.queue).blocks.iter().all(|block| block.samples.is_empty()) {
             assert_eq!(lock(&recording.queue).end, None);
@@ -1055,7 +1092,7 @@ mod tests {
         }
         let (length, peak) = measure(&recording, Duration::from_secs(10), None);
         loom_microphone_close(9);
-        println!("{length:.3} s, peak {peak}, {opened:?}");
+        println!("{length:.3} s, peak {peak}");
         assert!((length - 10.).abs() < 0.3 && peak > 0);
     }
 

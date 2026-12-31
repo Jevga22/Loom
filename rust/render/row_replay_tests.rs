@@ -2340,3 +2340,59 @@ ScrollView {
     }
     assert_eq!(pictures.len(), 8);
 }
+
+#[test]
+fn selecting_either_side_of_a_soft_wrap_is_read_back_on_that_line() {
+    use super::runtime_render::{Capture, Input, NativePage};
+    let _guard = exclusive();
+    let size = [200., 120.];
+    let mut page = HostPage::open(
+        r#"state note = ""
+        VStack { TextField("Note", text: $note).lineLimit(9).id("note").frame(width: 100) }"#,
+        size, 1., &[("note", text(&"one two three four five six ".repeat(5)))],
+    );
+    let mut capture = Capture::open(size[0] as f32, size[1] as f32, 1.).unwrap();
+    let mut native = NativePage::default();
+    let mut previous = None;
+    let mut wrap = 0;
+    for step in 0..5 {
+        page.frame((step + 1) as f64);
+        loom_bridge::with_painted_page(page.id, |s| {
+            let scene = native.proof_scene(&s).unwrap();
+            capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
+        }).unwrap();
+
+        let bytes = read_answer(loom_bridge::loom_page_told(page.id, false, 0., 0., size[0], size[1], std::ptr::null(), 0));
+        let mut told = Reader(&bytes);
+        let revision = told.whole().unwrap() as u64;
+        let count = told.count().unwrap();
+        told.take(count).unwrap();
+        let len = told.count().unwrap();
+        let mut runs = Reader(told.take(len).unwrap());
+        assert_eq!(runs.count(), Some(0));
+        runs.take(3 * 4).unwrap();
+        assert_eq!(runs.count().unwrap() & 4, 0);
+        let letters = runs.count().unwrap();
+        let words = runs.count().unwrap();
+        runs.take(2 * letters + words).unwrap();
+        assert_eq!(runs.count(), Some(1));
+        if step == 1 { wrap = letters; }
+        if let Some(previous) = previous {
+            assert_eq!(told.byte(), Some(1));
+            assert_eq!(std::array::from_fn::<_, 4, _>(|_| told.count().unwrap()), previous);
+        }
+        let cases = [[0, 0, 0, 0], [0, 1, 0, wrap], [1, 0, 1, 0], [0, wrap, 0, wrap]];
+        let Some(&choice) = cases.get(step) else { break };
+        let [a, b, c, d] = choice;
+        let identity = loom_bridge::with_page_snapshot(page.id, |s| {
+            let at = s.layout.unique_instance(s.session, "note", None).unwrap()[0].unwrap();
+            s.session.instances()[at as usize].identity.0 as i64
+        }).unwrap();
+        let args = list(&[int(identity), flag(false), int(8), vec![0], text(&format!("{a} {b} {c} {d}")),
+            int(0), int(0), num(size[0]), num(size[1]), num(0.)]);
+        let packet = [b"LPI1".as_slice(), &args].concat();
+        read_answer(loom_bridge::loom_page_accessibility_action(page.id, revision, 0, 14, packet.as_ptr(), packet.len()));
+        previous = Some(choice);
+        page.needs_render = true;
+    }
+}

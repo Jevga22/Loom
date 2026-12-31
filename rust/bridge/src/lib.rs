@@ -52,7 +52,7 @@ mod terrain_particles;
 #[doc(hidden)]
 pub use border::{answer, answer_into, loom_bridge_free, loom_page_advance, loom_page_open, physics_2d_kernels, physics_kernels};
 #[doc(hidden)]
-pub use border::{loom_bridge_read, loom_page_answer, loom_page_input, loom_page_motion, loom_page_observe, loom_page_open_hosted};
+pub use border::{loom_page_told, loom_page_accessibility_action, loom_bridge_read, loom_page_answer, loom_page_input, loom_page_motion, loom_page_observe, loom_page_open_hosted};
 pub use page::pointer_lock::{PointerCaptureHost, set_pointer_capture};
 
 use std::{
@@ -95,7 +95,7 @@ const REFUSED_ANSWER: LoomBridgeAnswer = LoomBridgeAnswer::empty(REFUSED);
 const FAILED_ANSWER: LoomBridgeAnswer = LoomBridgeAnswer::empty(FAILED);
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LoomBridgeAnswer {
     pub id: u64,
     length: usize,

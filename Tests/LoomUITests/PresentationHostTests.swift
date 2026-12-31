@@ -150,19 +150,4 @@ final class PresentationHostTests: LoomUITestCase {
         host.isHidden = true
         XCTAssertNil(host.hitTest(NSPoint(x: 150, y: 100)))
     }
-
-    func testAForegroundHitFollowsClipsAndHitThrough() throws {
-        let source = """
-        ZStack(alignment: .topLeading) {
-            ZStack(alignment: .topLeading) {
-                Rect().background("#ff0000").frame(width: 40, height: 40).margin(leading: 180, top: 0).aboveNatives().id("outside")
-                Rect().background("#00ff00").frame(width: 40, height: 40).hitThrough().aboveNatives().id("through")
-            }.frame(width: 100, height: 100).clip().id("clipped")
-        }
-        """
-        let view = try rendered(source, width: 300, height: 200, trust: .app)
-        let clipped = try XCTUnwrap(view.element(id: "clipped"))
-        XCTAssertFalse(LoomView.foregroundHit(clipped, CGPoint(x: 190, y: 10)))
-        XCTAssertFalse(LoomView.foregroundHit(clipped, CGPoint(x: 10, y: 10)))
-    }
 }

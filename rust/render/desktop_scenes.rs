@@ -186,6 +186,7 @@ impl DesktopScenes {
         self.frames.glyph_mask = Some(glyph_mask);
         self.frames.glyph_atlas = Some(glyph_atlas);
         self.frames.direct_glyph_atlas = true;
+        self.frames.runs_on_card = Some(crate::desktop::media::fill::is_ready);
         let missing = std::cell::RefCell::new(missing);
         let (elements, assets) = (&mut self.elements, &mut self.assets);
         elements.turn += 1;
@@ -345,9 +346,10 @@ impl DesktopScenes {
         let images = self.frames.images();
         for (index, image) in images.iter().enumerate() {
             let [w, h] = [image.width as u32, image.height as u32];
-            let show = |texture: &DecodedPicture| match in_strips {
-                true => texture.replace_in_strips(w, h, &image.pixels),
-                false => texture.replace(w, h, &image.pixels),
+            let show = |texture: &DecodedPicture| match &image.program {
+                Some(program) => texture.run(program),
+                None if in_strips => texture.replace_in_strips(w, h, &image.pixels),
+                None => texture.replace(w, h, &image.pixels),
             };
             if let Some((texture, shown)) = self.textures.get_mut(index) {
                 if !Arc::ptr_eq(shown, &image.pixels) {

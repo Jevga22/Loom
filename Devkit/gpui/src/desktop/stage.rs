@@ -1513,7 +1513,7 @@ pub fn snapped(edge: Pixels, scale: f32) -> f32 {
     ((edge.abs() - GPUI_TOLERANCE).abs() - 0.5).ceil().copysign(edge)
 }
 
-fn as_painted(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+pub(super) fn as_painted(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
     strip_pixels(keep_thin(bounds, scale), scale)
 }
 
@@ -1573,6 +1573,10 @@ pub(super) fn park(still: media::ParkedStill) {
 
 pub fn image(draw: media::Draw) {
     stage(|s| s.push(Some(draw.bounds), Shape::Image(draw)));
+}
+
+pub(super) fn is_smooth() -> bool {
+    stage(|s| s.curve == CornerCurve::Continuous)
 }
 
 pub fn backdrop(backdrop: Backdrop) -> bool {

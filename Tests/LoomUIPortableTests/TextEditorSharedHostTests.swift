@@ -10,7 +10,7 @@ final class TextEditorSharedHostTests: XCTestCase {
         var invalidations: [CGRect?] = []
 
         init(_ layout: TextEditorLines) {
-            super.init(layout, history: TextEditorUndoStack(), attributes: [:], substitutions: .init(quote: false, dash: false, correction: false, replacement: false))
+            super.init(layout, history: TextEditorUndoStack(), attributes: [:])
             caretBlinkInterval = 0
         }
 

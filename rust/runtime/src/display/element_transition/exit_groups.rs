@@ -1211,7 +1211,10 @@ impl ExitGroups {
                         .or_insert(began);
                 }
             }
+            let mut sampled = 0;
             self.active.retain_mut(|OrderedExit { exit, carried, since, .. }| {
+                let existing = sampled < known;
+                sampled += 1;
                 let id = exit.id();
                 let mut gone = true;
                 exit.sample(
@@ -1233,15 +1236,15 @@ impl ExitGroups {
                         if active.concealed { return; }
                         if gone {
                             self.waves.extend_from_slice(&active.waves);
-                            if !active.is_moved && let Some((parent, key)) = active.carrier {
-                                let by = page.exit_carry(parent, key);
+                            if (existing || !active.is_moved) && let Some((parent, key)) = active.carrier {
+                                let by = page.exit_carry(parent, key, active.is_moved);
                                 carried[0] += by[0];
                                 carried[1] += by[1];
                             }
                         }
                         if gone && pose.opacity > 0. && pose.scale > 0. {
                             if let Some((parent, _)) = active.carrier {
-                                let current = page.content_origin(parent, true);
+                                let current = if active.is_moved { page.still_origin(parent) } else { page.content_origin(parent, true) };
                                 pose.offset.x += current[0] - active.origin[0] + carried[0];
                                 pose.offset.y += current[1] - active.origin[1] + carried[1];
                             }

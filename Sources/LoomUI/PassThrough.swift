@@ -1,7 +1,5 @@
 import LoomCore
 
-extension LoomView: LoomPaintedHitHost {}
-
 extension LoomView: LoomHitRoutingHost {
     func passesHits(_ id: ObjectIdentifier, _ policy: LoomNativeHitPolicy, isHitItself: Bool, clippedAt local: CGPoint?) -> Bool {
         policy.passes(isHitItself: isHitItself, isClipped: local.map { clippedAway(id, at: $0) } == true)

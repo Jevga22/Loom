@@ -1,20 +1,24 @@
+#if os(Linux) || os(Windows)
 import CLoomHost
 import Foundation
-import HostInput
 import PlatformServices
 
-final class HostCaptureDevices: PlatformCaptureDevices {
+package final class HostCaptureDevices: PlatformCaptureDevices {
+    package init() {}
     fileprivate static let readers = HostReplies<Void>()
-    private static func answer(_ length: Int) -> String { String(decoding: HostFiles.answer(length), as: UTF8.self) }
-    var microphones: [PlatformCaptureInput] { list("microphone").map { HostCaptureInput($0[1], $0[2], capturesVideo: false) } }
-    var defaultMicrophone: PlatformCaptureInput? { nil }
-    var defaultAudioOutputID: String { "" }
-    var audioOutputs: [PlatformAudioOutput] { list("output").map { PlatformAudioOutput(id: (UInt32($0[3]) ?? 0) << 8 | (UInt32($0[4]) ?? 0), uniqueID: $0[1], localizedName: $0[2]) } }
-    func cameras(includingMuxed: Bool) -> [PlatformCaptureInput] { list("camera").map { HostCaptureInput($0[1], $0[2], capturesVideo: true) } }
+    private static func answer(_ length: Int) -> String {
+        var bytes = [UInt8](repeating: 0, count: length)
+        return String(decoding: loom_file_picture_copy(&bytes, length) ? bytes : [], as: UTF8.self)
+    }
+    package var microphones: [PlatformCaptureInput] { list("microphone").map { HostCaptureInput($0[1], $0[2], capturesVideo: false) } }
+    package var defaultMicrophone: PlatformCaptureInput? { list("microphone").first { $0[3] == "default" }.map { HostCaptureInput($0[1], $0[2], capturesVideo: false) } }
+    package var defaultAudioOutputID: String { list("output").first { $0[3] == "default" }?[1] ?? "" }
+    package var audioOutputs: [PlatformAudioOutput] { list("output").map { PlatformAudioOutput(id: (UInt32($0[3]) ?? 0) << 8 | (UInt32($0[4]) ?? 0), uniqueID: $0[1], localizedName: $0[2]) } }
+    package func cameras(includingMuxed: Bool) -> [PlatformCaptureInput] { list("camera").map { HostCaptureInput($0[1], $0[2], capturesVideo: true) } }
 
     private func list(_ kind: String) -> [[String]] { Self.answer(loom_capture_devices()).split(separator: "\n").map { $0.components(separatedBy: "\t") }.filter { $0.count == 5 && $0[0] == kind } }
 
-    func observeChanges(on queue: DispatchQueue, _ handler: @escaping () -> Void) -> PlatformObservation {
+    package func observeChanges(on queue: DispatchQueue, _ handler: @escaping () -> Void) -> PlatformObservation {
         var isKnown = false
         let watch = PlatformWatch<String>(queue: queue) { _ in (isKnown ? handler : {})(); isKnown = true }
         let refresh = { [weak watch] in watch?.refresh { $0(Self.answer(loom_capture_devices())) } ?? () }
@@ -23,7 +27,7 @@ final class HostCaptureDevices: PlatformCaptureDevices {
         return watch
     }
 
-    func observeSampleRates(of outputs: [PlatformAudioOutput], _ handler: @escaping () -> Void) -> PlatformObservation {
+    package func observeSampleRates(of outputs: [PlatformAudioOutput], _ handler: @escaping () -> Void) -> PlatformObservation {
         let outputs = outputs.map { "\($0.id >> 8)\t\($0.id & 255)" }.joined(separator: "\n")
         var known = Self.answer(loom_sound_rates(outputs, "").length)
         guard !known.isEmpty else { return PlatformBlockObservation {} }
@@ -36,7 +40,7 @@ final class HostCaptureDevices: PlatformCaptureDevices {
         return watch
     }
 
-    func startMicrophone(uniqueID: String?, on queue: DispatchQueue, _ handler: @escaping (PlatformMicrophoneEvent) -> Void) throws -> PlatformMicrophone {
+    package func startMicrophone(uniqueID: String?, on queue: DispatchQueue, _ handler: @escaping (PlatformMicrophoneEvent) -> Void) throws -> PlatformMicrophone {
         let recording = HostRecording()
         recording.id = Self.readers.add { [weak recording] in
             guard let id = recording?.id else { return }
@@ -69,3 +73,4 @@ private final class HostCaptureInput: PlatformCaptureInput {
     let isConnected = true, isSuspended = false, capturesMuxedMedia = false
     init(_ id: String, _ name: String, capturesVideo: Bool) { (uniqueID, localizedName, self.capturesVideo) = (id, name, capturesVideo) }
 }
+#endif

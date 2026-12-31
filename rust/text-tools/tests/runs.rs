@@ -53,6 +53,32 @@ fn numeric_letters_join_digits_across_punctuation() -> Result<(), &'static str> 
     Ok(())
 }
 
+fn cut(text: &str) -> Vec<usize> {
+    match text {
+        "我们明天去北京" => vec![0, 2, 4, 5, 7],
+        "abc我们'去3.5万" => vec![0, 3, 5, 6, 7, 10],
+        "𠮷野家で" => vec![1, 2, 4, 5, 90],
+        _ => panic!("{text}"),
+    }
+}
+
+#[test]
+fn a_dictionary_starts_words_inside_a_run_without_spaces() {
+    let told = |text: &str, lines: &[usize], turned: usize| {
+        let runs = FieldTextRuns::with_dictionary(text, lines, cut, |_, bytes| bytes.start >= turned);
+        runs.runs().map(|run| run.words.to_vec()).collect::<Vec<_>>()
+    };
+    assert_eq!(told("say 我们明天去北京, ok 👍", &[0], usize::MAX), [[0, 4, 6, 8, 9, 13, 16]]);
+    assert_eq!(told("我们明天去北京", &[0, 9], usize::MAX), [vec![0, 2], vec![1, 2]]);
+    assert_eq!(told("我们明天去北京", &[0], 12), [vec![0, 2], vec![0, 1]]);
+    assert_eq!(told("abc我们'去3.5万", &[0], usize::MAX), [[0, 3, 6, 7, 10]]);
+    assert_eq!(told("𠮷野家で", &[0], usize::MAX), [[0, 1, 3]]);
+    assert_eq!(told("don't stop, слово", &[0], usize::MAX), [[0, 6, 12]]);
+    let long = "我".repeat(300);
+    let each = FieldTextRuns::with_dictionary(&long, &[0], |run| (0..=run.chars().count()).step_by(100).collect(), |_, _| false);
+    assert_eq!(each.runs().map(|run| run.words.to_vec()).collect::<Vec<_>>(), [vec![0, 100, 200], vec![]]);
+}
+
 fn mark(offset: i64, length: i64, replacement: Option<&str>) -> TextMark<'_> {
     TextMark { offset, length, replacement }
 }

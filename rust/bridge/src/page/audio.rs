@@ -126,6 +126,19 @@ pub(super) fn sync(live: &mut LivePage) {
     }
 }
 
+pub(super) fn follow(live: &mut LivePage) {
+    let LivePage { audio, page, library, .. } = live;
+    let Some(seat) = library.sound().filter(|seat| audio.has_sound == Some(true) && seat.has_room()) else {
+        return;
+    };
+    let Ok(snapshot) = page.snapshot() else {
+        return;
+    };
+    if snapshot.layout.element(0).is_some() {
+        audio.follow(&Turn { seat, snapshot: &snapshot, source: OnceCell::new() });
+    }
+}
+
 fn uses_sound(session: &Session<'_>) -> bool {
     let document = session.document();
     let names = document

@@ -38,7 +38,17 @@ extension LoomView {
 
     @_spi(LoomDesktop) public func takesRaisedPress(at p: CGPoint, over scroll: ObjectIdentifier) -> Bool {
         guard let raise = scrollRaises.first(where: { ObjectIdentifier($0.scroll) == scroll }), rect(of: raise.scroll).contains(p) else { return false }
-        return LoomStillPoses.foregroundHit(runtime.root, p, shape: inHitShape, isRaised: { raisedSpace(of: $0)?.host === raise.scroll })
+        return raisedContentHit(at: p) { raisedSpace(of: $0)?.host === raise.scroll }
+    }
+
+    /// Whether the page paints one of the `raised` elements, or something in it, at the point.
+    func raisedContentHit(at p: CGPoint, _ raised: (Element) -> Bool) -> Bool {
+        var ways: [Value] = [], known: [ObjectIdentifier: [Value]] = [:]
+        runtime.root.forEachInSubtree { e in
+            if raised(e), let way = runtime.pagePath(to: e, &known) { ways.append(.list(way)) }
+        }
+        guard !ways.isEmpty, var reply = presentedPage?.observe([.string("foreground"), .double(p.x), .double(p.y), .list(ways), .list(missedLayers(at: p))]) else { return false }
+        return reply.byte() == 1
     }
 
     func liesUnderRaisedContent(_ view: LoomHostView, at p: CGPoint) -> Bool {

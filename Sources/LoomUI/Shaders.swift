@@ -657,7 +657,7 @@ final class LoomShaderState {
     private(set) var list: LoomShaderList?
     private var placed: (list: LoomShaderList?, atlas: LoomShaderTexture)?
     let run = LoomSceneRun(pool: LoomPassTexturePool.shared)
-    weak var host: LoomView?
+    weak var host: AnyObject?
     private static var passUsers = 0
 
     #if DEBUG || LOOM_TEST_CLOCK
@@ -1329,7 +1329,7 @@ extension LoomShaderHost {
             s.invalidateInputs()
         }
         s.budget = trusted ? 0.008 : 0.002
-        s.host = hostView as? LoomView; s.shaderHost = self
+        s.host = hostView; s.shaderHost = self
         s.update(spec, passes: passes, instances: instances, list: list)
     }
 }

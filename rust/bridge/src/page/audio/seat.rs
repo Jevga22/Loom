@@ -98,6 +98,10 @@ impl Seat {
         self.room.get().map(|(speaker, id)| speaker.with(*id, work))
     }
 
+    pub(super) fn has_room(&self) -> bool {
+        self.room.get().is_some()
+    }
+
     pub(super) fn silences(&self) -> u64 {
         self.room
             .get()

@@ -476,7 +476,7 @@ pub(super) fn rounded(path: &mut PathBuilder, [l, t, r, b]: [f32; 4], radii: [f3
     path.close();
 }
 
-pub(super) fn sides(radii: &Corners<Pixels>) -> [f32; 4] {
+pub(in crate::desktop) fn sides(radii: &Corners<Pixels>) -> [f32; 4] {
     [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left].map(f32::from)
 }
 
@@ -628,7 +628,7 @@ impl Group {
                     group.add(item.clip, shape.dilate(px(blur::REACH * sigma)), Part::Shadow(shape, *radii, sigma, shadow.color));
                 }
                 Shape::Image(draw) => {
-                    group.add(item.clip, draw.bounds.intersect(&draw.image), Part::Picture(draw.bounds, draw.image, draw.radii, draw.opacity, draw.data.clone()));
+                    group.add(item.clip, draw.bounds.intersect(&draw.image), Part::Picture(draw.bounds, draw.image, draw.radii, draw.opacity, media::fill::still(&draw.data)));
                 }
                 Shape::Turned(turned) => group.add(item.clip, turned.bounds(), Part::Turned(Rc::clone(turned))),
                 Shape::Blend(blend, bounds, radii, fill) => group.add(item.clip, *bounds, Part::Blend(*blend, *bounds, *radii, Ink::new(*fill, stops))),

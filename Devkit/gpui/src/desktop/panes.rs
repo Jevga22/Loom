@@ -1235,7 +1235,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_new_window_opens_on_the_screen_of_the_front_window() {
         two(|cx, first, second| {

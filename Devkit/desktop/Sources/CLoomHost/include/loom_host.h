@@ -515,7 +515,6 @@ void loom_sound_volume(uint32_t id, float volume);
 void loom_sound_stop(uint32_t id);
 bool loom_shortcuts_observe(uint32_t id, void (*_Nonnull heard)(uint32_t id, uint32_t kind, uint32_t code, uint32_t flags));
 void loom_shortcuts_stop(uint32_t id);
-#ifndef _WIN32
 size_t loom_capture_devices(void);
 typedef struct { size_t length; bool changed; } LoomSoundRates;
 LoomSoundRates loom_sound_rates(const char *_Nonnull outputs, const char *_Nonnull known);
@@ -525,7 +524,6 @@ static inline ptrdiff_t loom_microphone_copy(uint32_t id, uint8_t *_Nonnull data
     return length > 0 ? loom_microphone_read(id, (LoomMaskBuffer){data, length}) : 0;
 }
 void loom_microphone_close(uint32_t id);
-#endif
 size_t loom_sound_open(const char *_Nonnull name, const char *_Nonnull data_folders);
 typedef struct { uint8_t *_Nonnull data; size_t length; } LoomFileBuffer;
 bool loom_file_picture_read(LoomFileBuffer buffer);
@@ -673,15 +671,6 @@ void loom_speech_finish(uint32_t id);
 void loom_speech_close(uint32_t id);
 static inline void loom_speech_samples(uint32_t id, const float *_Nonnull data, size_t length) {
     if (length > 0) { loom_speech_write(id, (LoomSpeechSamples){data, length}); }
-}
-typedef struct { uint32_t rate, end; } LoomMicrophone;
-typedef struct { uint32_t count, end; bool moved; } LoomRecorded;
-typedef struct { int16_t *_Nonnull data; size_t length; } LoomMicrophoneSamples;
-LoomMicrophone loom_microphone_open(uint32_t id, const char *_Nonnull endpoint, void (*_Nonnull ready)(uint32_t id));
-LoomRecorded loom_microphone_read(uint32_t id, LoomMicrophoneSamples samples);
-void loom_microphone_close(uint32_t id);
-static inline LoomRecorded loom_microphone_copy(uint32_t id, int16_t *_Nonnull data, size_t length) {
-    return loom_microphone_read(id, (LoomMicrophoneSamples){data, length});
 }
 typedef struct { int32_t x, y, width, height; } LoomWebArea;
 typedef struct { const LoomWebArea *_Nonnull data; size_t length; } LoomWebAreas;

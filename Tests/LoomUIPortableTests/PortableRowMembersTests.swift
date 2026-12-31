@@ -140,13 +140,12 @@ final class PortableRowMembersTests: HeldMotionTestCase {
     func testRowsMoveWithTheAskedDurationForOneUpdate() throws {
         LoomView.makeSurface = { Surface(plain: $0) }
         let (view, _) = try list(), surface = try XCTUnwrap(view.surface as? Surface)
-        var durations: [Double] = []
-        surface.session.onAnimatedUpdate = { durations.append($0.curve.duration) }
         view.runtime.set("first", .int(-1))
         view.updateNow(movingRows: 0.3)
+        XCTAssertEqual(surface.session.moveCurve?.duration, 0.3)
         view.runtime.set("first", .int(-2))
         view.updateNow(quietAppears: false)
-        XCTAssertEqual(durations, [0.3])
+        XCTAssertNil(surface.session.moveCurve)
         XCTAssertEqual(surface.log, ["quiet"])
     }
 
@@ -198,12 +197,39 @@ final class PortableRowMembersTests: HeldMotionTestCase {
     }
 
     func testAStripMovesSideways() throws {
-        let view = try view("ScrollView(.horizontal) { HStack(spacing: 0) { Rect().frame(width: 300, height: 20) } }.id(\"strip\")")
+        let view = try view("state length = 300\nScrollView(.horizontal) { HStack(spacing: 0) { Rect().frame(width: length, height: 20) } }.id(\"strip\")")
         let strip = try XCTUnwrap(view.element(id: "strip"))
         view.scroll(strip, byX: 40)
-        XCTAssertEqual(strip.scrollOffset.x, 40)
+        XCTAssertEqual(strip.scrollOffset, CGPoint(x: 40, y: 0))
         view.scroll(strip, byX: 1000)
-        XCTAssertEqual(strip.scrollOffset.x, 200)
+        XCTAssertEqual(strip.scrollOffset, CGPoint(x: 200, y: 0))
+        strip.scrollOffset = .zero
+        for (step, moves, offset) in [(50, true, 50), (-80, true, 0), (-1, false, 0), (500, true, 200), (1, false, 200)] as [(CGFloat, Bool, CGFloat)] {
+            XCTAssertEqual(strip.moveScroll(by: step), moves, "\(step)")
+            XCTAssertEqual(strip.scrollOffset, CGPoint(x: offset, y: 0), "\(step)")
+        }
+        view.runtime.set("length", .int(60))
+        view.updateNow()
+        strip.scrollOffset.x = 5
+        XCTAssertTrue(strip.moveScroll(by: 10))
+        XCTAssertEqual(strip.scrollOffset, .zero)
+    }
+
+    func testAScrollTellsItsElementWhereItRestsAndWhetherItIsAtTheEnd() throws {
+        let view = try view("ScrollView(anchor: .bottom) { Rect().frame(width: 100, height: 300) }.fillWidth().fillHeight()")
+        let scroll = try XCTUnwrap(view.firstScroll())
+        for (offset, bottom) in [(-30, false), (120, false), (199.5, true), (260, true)] as [(CGFloat, Bool)] {
+            scroll.settleScroll(at: offset)
+            XCTAssertEqual(scroll.scrollOffset, CGPoint(x: 0, y: offset), "\(offset)")
+            XCTAssertEqual(scroll.sticksToBottom, bottom, "\(offset)")
+        }
+        for (step, offset, bottom) in [(-210, 50, false), (500, 200, true)] as [(CGFloat, CGFloat, Bool)] {
+            XCTAssertTrue(scroll.moveScroll(by: step), "\(step)")
+            XCTAssertEqual(scroll.scrollOffset, CGPoint(x: 0, y: offset), "\(step)")
+            XCTAssertEqual(scroll.sticksToBottom, bottom, "\(step)")
+        }
+        XCTAssertFalse(scroll.moveScroll(by: 3))
+        XCTAssertTrue(scroll.sticksToBottom)
     }
 
     func testRowsAskTheSurface() throws {

@@ -2,7 +2,6 @@ import Foundation
 import LoomCore
 
 protocol LoomHitWalkHost: LoomHitPoseHost {
-    static func inHitShape(_ e: Element, _ p: CGPoint) -> Bool
     func hit(_ e: Element, _ p: CGPoint, _ match: (Element) -> Bool) -> (Element, CGPoint)?
 }
 

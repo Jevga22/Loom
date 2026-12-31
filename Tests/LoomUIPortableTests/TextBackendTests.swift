@@ -223,7 +223,6 @@ final class TextBackendTests: XCTestCase {
         var collected = Set<Int>()
         built.label.collectInks(&collected, limit: built.inks.count)
         XCTAssertEqual(built.usedInks, collected.sorted())
-        XCTAssertEqual(built.hasStrike, built.label.hasStrike)
         XCTAssertTrue(built.hasStrike)
     }
 }

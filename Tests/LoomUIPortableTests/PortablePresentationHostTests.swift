@@ -154,7 +154,7 @@ final class PortablePresentationHostTests: HeldMotionTestCase {
         let host = LoomPresentationHost(frame: CGRect(x: 40, y: 15, width: 200, height: 120))
         view.addSubview(host)
         view.setPresentationHosts([(container, host)])
-        XCTAssertTrue(LoomStillPoses.foregroundHit(view.runtime.root, CGPoint(x: 70, y: 50)))
+        XCTAssertTrue(view.raisedContentHit(at: CGPoint(x: 70, y: 50)) { $0.style.aboveNatives })
         XCTAssertTrue(view.hitTest(CGPoint(x: 80, y: 70)) === content)
         XCTAssertTrue(view.hitTest(CGPoint(x: 65, y: 45)) === view)
     }
@@ -248,7 +248,6 @@ final class PortablePresentationHostTests: HeldMotionTestCase {
         XCTAssertEqual(content.alphaValue, 0.5, accuracy: 0.001)
         view.setPresentationHosts([(container, host)])
         XCTAssertNil(content.viewport)
-        XCTAssertEqual(view.hostedPath(of: try element("content", view)).map(\.style.id), ["content", "container"])
         XCTAssertEqual(content.frame, CGRect(x: 0, y: 0, width: 200, height: 60))
         XCTAssertEqual(content.alphaValue, 1, accuracy: 0.001)
         view.setPresentationHosts([])

@@ -378,6 +378,8 @@ impl HostPage {
         let cursor_len = u32::from_le_bytes(reply[at..at + 4].try_into().unwrap()) as usize;
         at += 4 + cursor_len;
         at += 8;
+        assert_eq!(reply[at..at + 4], u32::MAX.to_le_bytes(), "no scroll bar under the pointer");
+        at += 4;
         if flags & (1 << 6) != 0 {
             at += 8 + 4;
         }

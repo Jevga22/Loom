@@ -1,5 +1,5 @@
 use super::field::{FieldError, Grapheme};
-use loom_text_tools::{WordPart, WordRun};
+use loom_text_tools::{WordPart, WordRun, without_spaces};
 use std::{borrow::Cow, ops::Range};
 
 pub trait Characters {
@@ -209,15 +209,6 @@ impl WordMap {
         }
         self.unit(i)..self.unit(end)
     }
-}
-
-pub(super) fn without_spaces(text: &str) -> bool {
-    text.chars().any(|ch| {
-        matches!(ch as u32,
-            0x0e00..=0x0eff | 0x1000..=0x109f | 0x1780..=0x17ff | 0x3040..=0x30ff |
-            0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3ffff
-        ) && ch.is_alphabetic()
-    })
 }
 
 impl WordMap {

@@ -1,6 +1,5 @@
-use super::characters::without_spaces;
 use loom_strings::{canonical, characters};
-use loom_text_tools::{Kind, WordPart, kind};
+use loom_text_tools::{Kind, WordPart, kind, without_spaces};
 use std::ops::Range;
 
 pub fn holds(start: isize, length: isize, limit: isize) -> bool {

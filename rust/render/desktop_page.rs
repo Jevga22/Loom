@@ -579,7 +579,7 @@ impl NativePage {
             let scene = self.resources.scene(snapshot, Prepared::default());
             desktop_field::speech(scene.frame().resources, &display.layers[index], *glyphs, &field)
         });
-        Ok(seen.or_else(|| FieldSpeech::unseen(&field.edit, field.is_edited)))
+        Ok(seen.or_else(|| FieldSpeech::unseen(&field.edit, field.is_edited, desktop_field::words)))
     }
 
     pub fn proof_scene<'a>(

@@ -270,6 +270,10 @@ impl DecodedPicture {
         }
     }
 
+    pub fn run(&self, program: &std::sync::Arc<loom_render::scene_pictures::FillProgram>) -> Result<(), Error> {
+        media::fill::keep(self.handle()?, program).then_some(()).ok_or(Error::Resource)
+    }
+
     pub fn replace_in_strips(&self, width: u32, height: u32, pixels: &[u8]) -> Result<(), Error> {
         media::strips::push(self.handle()?, width, height, pixels).then_some(()).ok_or(Error::Resource)
     }

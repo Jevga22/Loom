@@ -22,6 +22,9 @@ mod assistive;
 #[cfg(target_os = "windows")]
 mod capabilities;
 #[cfg(target_os = "windows")]
+#[path = "capture_devices/windows.rs"]
+mod capture_devices;
+#[cfg(target_os = "windows")]
 mod hello;
 #[cfg(target_os = "windows")]
 mod passkey_creation;

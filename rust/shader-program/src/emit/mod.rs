@@ -26,6 +26,17 @@ impl Program {
     }
 }
 
+pub fn fill_uniforms(size: [f32; 2], sides: [usize; 2], seconds: f32, arguments: &[[f32; 4]; 8]) -> [f32; 48] {
+    let density = [sides[0] as f32 / size[0], sides[1] as f32 / size[1]];
+    let target = [(size[0] * density[0]).ceil(), (size[1] * density[1]).ceil()];
+    let mut values = [0.; 48];
+    values[..4].copy_from_slice(&[size[0], size[1], seconds, density[0]]);
+    values[4..36].copy_from_slice(arguments.as_flattened());
+    values[38..40].copy_from_slice(&target);
+    values[44..46].copy_from_slice(&density);
+    values
+}
+
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Metal(&'a str),
@@ -223,6 +234,7 @@ impl<'a> Emitter<'a> {
     fn ret(&mut self, e: Option<&Expr>, explicit: bool) -> fmt::Result {
         let (before, after) = match (self.entry(), self.wgsl(), self.program.kind) {
             (true, true, Kind::Distortion) => ("loom_pixel(loom_content, ", ", u.contentScale)"),
+            (true, true, Kind::Fill) => ("loom_covered(", ")"),
             (true, false, kind) if !matches!(kind, Kind::Distortion | Kind::Place) => ("half4(", ")"),
             _ => ("", ""),
         };

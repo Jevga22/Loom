@@ -118,6 +118,15 @@ impl Reads {
     }
 }
 
+#[inline(always)]
+fn has_written(written: &[SlotId], slot: SlotId) -> bool {
+    match written {
+        [] => false,
+        [only] => only.0 == slot.0,
+        _ => written.binary_search_by_key(&slot.0, |known| known.0).is_ok(),
+    }
+}
+
 impl Elements {
     pub(super) fn reads(&mut self, doc: &Document<'_>, id: NodeId) -> Result<&Reads> {
         if self.reads.is_empty() {
@@ -158,7 +167,7 @@ impl Elements {
             needs.locals |= reads.locals;
             needs.refused |= reads.outside
                 || matches!(instance.kind, 16 | 28) && u32::from(node.locals) < instance.locals.count
-                || reads.slots.iter().any(|slot| self.written.contains(slot));
+                || reads.slots.iter().any(|&slot| has_written(&self.written, slot));
             let inner = *needs;
             if let Some(parent) = instance.parent {
                 let outer = &mut self.needs[parent as usize];
@@ -268,7 +277,7 @@ impl<'a> Turn<'a, '_> {
             return None;
         }
         let slots = reads.slots.iter().take(63).enumerate().filter(|(at, _)| own.slots >> at & 1 != 0);
-        if slots.clone().any(|(_, slot)| elements.written.contains(slot)) {
+        if slots.clone().any(|(_, &slot)| has_written(&elements.written, slot)) {
             return None;
         }
         self.compare_locals(former, locals);

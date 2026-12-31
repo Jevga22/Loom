@@ -82,7 +82,7 @@ fn the_letters_of_a_field_are_told_where_swift_tells_them() {
             wraps: true,
             spot: None,
         }
-        .speech(true)
+        .speech(true, |_| Vec::new())
         .unwrap();
         let said: Vec<_> = speech.runs.runs().zip(&speech.lines).map(|(run, line)| {
             let place = line.as_ref().map(|line| (line.frame, line.characters.iter().map(|c| vec![c.x, c.width]).collect::<Vec<_>>()));

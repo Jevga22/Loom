@@ -1,4 +1,4 @@
-use loom_compiler::{Record, Value, json, language::Fields};
+use loom_compiler::{Record, Value, language::Fields};
 
 const RULES: [(&str, &str); 9] = [
     ("alignment", "align"),
@@ -114,52 +114,16 @@ pub fn options(variants: &[Value]) -> Result<Vec<Value>, String> {
         .collect()
 }
 
-pub fn hosted(request: &Value) -> Result<String, String> {
-    let goal = Goal::new(
-        request.string("goal").unwrap_or_default(),
-        request.string("element"),
-    )?;
-    let choices = if let Some(issues) = request.field("issues").as_list() {
-        let id = request.string("id").ok_or("missing screen")?;
-        issues
-            .iter()
-            .filter(|issue| {
-                goal.covers(
-                    issue.string("rule").unwrap_or_default(),
-                    issue.string("element"),
-                )
-            })
-            .take(64)
-            .map(|issue| {
-                goal.proposals(
-                    id,
-                    issue.string("source"),
-                    issue.string("element").unwrap_or_default(),
-                    issue.string("detail").unwrap_or_default(),
-                )
-            })
-            .find(|choices| !choices.is_empty())
-            .unwrap_or_default()
-    } else {
-        options(request.field("variants").as_list().unwrap_or_default())?
-    };
-    let mut reply = Record::empty();
-    reply.set("rule", Value::string(goal.rule));
-    reply.set("options", Value::list(choices));
-    let mut text = String::new();
-    json::write_value(&Value::Record(reply), &mut text);
-    Ok(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loom_compiler::json;
 
     #[test]
     fn goals_keep_site_and_select_the_closest_spacing_in_order() {
-        let request = json::parse(r#"{"goal":"fix spacing","id":"s","element":"title","issues":[{"rule":"spacing","element":"label","detail":"0 pts"},{"rule":"spacing","element":"title","source":"s.loom:2:7","detail":"  9 pts"}]}"#).unwrap();
-        let result = json::parse(&hosted(&request).unwrap()).unwrap();
-        let options = result.field("options").as_list().unwrap();
+        let goal = Goal::new("fix spacing", Some("title")).unwrap();
+        assert!(!goal.covers("spacing", Some("label")) && goal.covers("spacing", Some("title")));
+        let options = goal.proposals("s", Some("s.loom:2:7"), "title", "  9 pts");
         let first = &options[0].as_list().unwrap()[0];
         assert_eq!(first.string("element"), Some("@2:7"));
         assert_eq!(first.string("value"), Some("8"));

@@ -210,9 +210,13 @@ impl<'a> Turn<'a, '_> {
         let mut kept = Vec::with_capacity(built);
         let mut steady = edit.is_local(before.0 as usize, count as usize);
         let followed = if steady { built } else { 0 };
+        let mut changed_at = 0;
         for row in window.indices().take(followed) {
             let Some(at) = edit.place(row as usize) else { continue };
-            if changed.contains(&row) && !self.keeps_key(node, before.1, row, items, at as u32, &mut keys)? {
+            while changed.get(changed_at).is_some_and(|&c| c < row) {
+                changed_at += 1;
+            }
+            if changed.get(changed_at) == Some(&row) && !self.keeps_key(node, before.1, row, items, at as u32, &mut keys)? {
                 steady = false;
                 break;
             }

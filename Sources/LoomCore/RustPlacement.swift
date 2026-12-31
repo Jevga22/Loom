@@ -5,7 +5,6 @@ public final class LoomHostLayout {
     public private(set) var placeCount = 0, arrangeCount = 0, listWalks = 0
     package var presentsPlacement = false
     var leftPlaces: [(element: Element, frame: CGRect)]?
-    var leftOffsets: [(element: Element, offset: CGPoint)]?
     package weak var hostedSession: LoomRustSession?
     public let measurer: TextMeasurer
     public internal(set) var measureCount = 0
@@ -82,7 +81,6 @@ public final class LoomHostLayout {
                 if e.kind == .scroll, surface.count == 8, !e.hasStyleContentInsets, e.contentInsetTop != 0 || e.contentInsetBottom != 0 {
                     surface += [.double(e.contentInsetTop), .double(e.contentInsetBottom)]
                 }
-                leftOffsets?.append((e, e.scrollOffset))
                 prior.append(.list([.int(Int(e.node)), e.scrollInstance.map { .int(Int(truncatingIfNeeded: $0)) } ?? .null, .double(e.scrollOffset.x), .double(e.scrollOffset.y), .int(e.pagerShown), .int(e.pagerKeep), .double(e.pagerOffset), .double(e.revealAnimationFrom), .bool(e.elasticOffsets), .bool(e.sticksToBottom)]))
             }
         }

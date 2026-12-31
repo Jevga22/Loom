@@ -93,8 +93,8 @@ final class TextPathLetters {
         return out
     }
 
-    func travelled(_ spec: LoomTextPathSpec) -> CGFloat? {
-        state.travelled(spec: spec, now: container.convertTime(CACurrentMediaTime(), from: nil))
+    func travelled(_ spec: LoomTextPathSpec, on host: CALayer? = nil) -> CGFloat? {
+        state.travelled(spec: spec, now: (host ?? container).convertTime(CACurrentMediaTime(), from: nil))
     }
 
     func place(_ spec: LoomTextPathSpec, bounds: CGRect, animate: Bool, carried: CGFloat = 0) {

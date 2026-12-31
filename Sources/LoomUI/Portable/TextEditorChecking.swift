@@ -32,14 +32,17 @@ extension LoomTextEditor {
         return true
     }
 
-    private func classify(_ results: [LoomTextCheckingSession.CheckResult], editor: UInt64, scope: NSRange, caret: Int?, after selection: NSRange?) -> LoomCheckingFlags {
+    func classify(_ results: [LoomTextCheckingSession.CheckResult], spells: Bool, scope: NSRange, caret: Int? = nil, after selection: NSRange? = nil) -> LoomCheckingFlags {
         var rows = results.flatMap { result -> [Int] in
             switch result {
             case let .spelling(range): return [LoomTextCheckingSession.Mark.spelling.rawValue, 0, range.location, range.length]
             case let .grammar(outer, details): return details.flatMap { [LoomTextCheckingSession.Mark.grammar.rawValue, outer.location, $0.location, $0.length] }
             }
         }
-        return loom_checking_classify(editor, scope.checking, &rows, rows.count / 4, caret != nil, caret ?? 0, length, selection?.checking ?? .init(location: -1, length: 0))
+        let ask = { [self] in loom_checking_classify(lines.session, scope.checking, $0, &rows, rows.count / 4, caret != nil, caret ?? 0, length, selection?.checking ?? .init(location: -1, length: 0)) }
+        let found = spells ? askSpeller(isPending: \.pending, ask) : ask(0)
+        waitForSpeller(found.pending)
+        return found
     }
 
     func checkText(in proposed: NSRange, skippingCaretWord: Bool) {
@@ -49,7 +52,7 @@ extension LoomTextEditor {
         guard paragraphs.length > 0 else { return }
         let caret = skippingCaretWord && selection.length == 0 ? selection.location : nil
         let results = enabled ? checkingResults(in: paragraphs, spelling: isContinuousSpellCheckingEnabled, grammar: isGrammarCheckingEnabled, typingAt: caret) : []
-        lines.hasFlags = classify(results, editor: lines.session, scope: paragraphs, caret: caret, after: nil).marked
+        lines.hasFlags = classify(results, spells: isContinuousSpellCheckingEnabled, scope: paragraphs, caret: caret).marked
     }
 
     static func planSubstitutions(_ candidates: [LoomTextCheckingSession.SubstitutionCandidate], caret: Int, typedLength: Int) -> [LoomTextCheckingSession.SubstitutionCandidate] {
@@ -122,8 +125,9 @@ extension LoomTextEditor {
 
     func selectNextMisspelling() -> Bool {
         guard length > 0 else { return false }
-        let results = checkingResults(in: NSRange(location: 0, length: length), spelling: true, grammar: false, typingAt: nil)
-        let next = classify(results, editor: 0, scope: NSRange(), caret: nil, after: selection).next
+        let whole = NSRange(location: 0, length: length)
+        let results = checkingResults(in: whole, spelling: true, grammar: false, typingAt: nil)
+        let next = classify(results, spells: true, scope: whole, after: selection).next
         guard next.length > 0 else {
             showMisspelling("")
             return false

@@ -105,11 +105,11 @@ fn flat_tabs_do_not_enable_the_switch_lens() {
     }
 }
 
-fn int(n: usize) -> Vec<u8> {
+pub(super) fn int(n: usize) -> Vec<u8> {
     [&[3][..], &n.to_le_bytes()].concat()
 }
 
-fn num(n: f64) -> Vec<u8> {
+pub(super) fn num(n: f64) -> Vec<u8> {
     [&[4][..], &n.to_le_bytes()].concat()
 }
 
@@ -1726,7 +1726,7 @@ impl PointerPage {
         self.send_at(kind, at, extra, 2.)
     }
 
-    fn send_at(&self, kind: usize, at: [f64; 2], extra: &[Vec<u8>], now: f64) -> Vec<u8> {
+    pub(super) fn send_at(&self, kind: usize, at: [f64; 2], extra: &[Vec<u8>], now: f64) -> Vec<u8> {
         let [x, y] = at.map(num);
         let command = if kind == 0 { "pointerDown" } else { "pointer" };
         let input = list(&[&[int(kind), x.clone(), y.clone()][..], extra].concat());
@@ -2709,6 +2709,34 @@ fn page_pointer_scroll_bar() {
     page.send(1, [95., 58.], &[vec![0], vec![1]]);
     assert!(page.center()[1] < start);
     page.exercise_at([95., 35.]);
+}
+
+#[test]
+fn direct_scroll_thumb_matches_the_styled_track_and_releases_hover() {
+    use loom_runtime::model::Frame;
+    let page = PointerPage::open(r#"ScrollView { Rect().frame(width: 90, height: 400) }.fillWidth().fillHeight().id("target")"#);
+    motion_tests::hosted(page.0);
+    let mut settings = [100, 80, 2, 1, 2, 1 << 25, 0, 0].map(int).to_vec();
+    let mut style = [4, 8, 2, 2, 4, 4].map(int).to_vec();
+    style.extend([num(0.6), num(0.2), list(&[int(1), int(0), int(0), num(0.5)])]);
+    settings.extend([vec![0], vec![0], list(&[]), vec![0], vec![0], vec![0], list(&style)]);
+    ask(page.0, &[text("render"), list(&settings), list(&[])]).unwrap();
+    let scroll = super::scroll_instance(page.0, Some("target")).unwrap() as usize;
+    let thumb = || super::with_page_snapshot(page.0, |s| {
+        let e = s.layout.element(scroll).unwrap();
+        s.layout.native_scroller(e, Frame { width: 100., height: 80., ..Default::default() })
+    }).unwrap();
+    assert!(thumb().is_none());
+    page.send(3, [30., 40.], &[int(0), num(-60.), int(0), int(0), vec![2], int(0), vec![1]]);
+    let (shell, color, fade) = thumb().unwrap();
+    assert_eq!((shell.frame.x, shell.frame.width, shell.frame.y > 4.), (94., 4., true));
+    assert_eq!(color, [1., 0., 0., 0.5]);
+    assert_eq!(fade, Some([2.6, 0.2]));
+    page.send(2, [96., 16.], &[vec![0], vec![1]]);
+    let (shell, _, fade) = thumb().unwrap();
+    assert_eq!((shell.frame.width, fade), (8., None));
+    page.send(2, [30., 40.], &[vec![0], vec![1]]);
+    assert!(thumb().unwrap().2.is_some());
 }
 
 #[test]

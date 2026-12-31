@@ -249,7 +249,7 @@ Use it to place a glyph by what it draws, not by its advance: `offset(x: -text.i
 
 - The ellipsis of a truncated line has index -1, so the cluster record's `index ..< index + max(1, length)` selects it.
 - In a right-to-left run (Arabic, Hebrew) a piece is the run as the whole text draws it, cut at the pixel-aligned pen positions of its glyphs, so joins and overlapping strokes match exactly; elsewhere a piece draws its own glyphs, overhangs included.
-- Spoilers, inline images, custom emoji, span backgrounds, quotes, underlines and host text are not split: such a `Text` draws whole. Each piece rasterizes once, like any `Text`.
+- Spoilers, inline images, custom emoji, span backgrounds, quotes, host text and, on the Mac, struck text are not split: such a `Text` draws whole. Each piece rasterizes once, like any `Text`.
 
 ## Text along a path
 

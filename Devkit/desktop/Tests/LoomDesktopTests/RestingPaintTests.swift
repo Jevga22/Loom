@@ -26,16 +26,5 @@ final class RestingPaintTests: XCTestCase {
         moves.add(text, offset: CGPoint(x: 0, y: 5), fades: false, height: nil, duration: 1, curve: "linear", at: 1)
         moves.add(text, offset: .zero, fades: false, height: nil, duration: 1, curve: "linear", at: 1)
         XCTAssertTrue(moves.isEmpty)
-        moves.add(FlightPicture(0), as: "ghost", in: .zero, duration: 1, at: 1)
-        XCTAssertFalse(moves.isEmpty)
-        moves.removeGhosts(["ghost"])
-        XCTAssertTrue(moves.isEmpty)
-        moves.lift([text], duration: 1)
-        XCTAssertFalse(moves.isEmpty)
-        moves.removeSettled(at: 1)
-        XCTAssertTrue(moves.hasLifts)
-        XCTAssertFalse(moves.isEmpty)
-        moves.removeSettled(at: 2)
-        XCTAssertTrue(moves.isEmpty)
     }
 }

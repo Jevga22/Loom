@@ -278,9 +278,14 @@ impl<'a> Task<'a> {
         }
         let folder = self.file.parent().unwrap_or(self.file);
         let name = self.file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        self.source = files::module(folder, name, None)
-            .map_err(|_| "Save any draft first and select a screen with source")?
-            .text;
+        self.source = match &self.env.source {
+            Some(source) => source.clone(),
+            None => {
+                files::module(folder, name, None)
+                    .map_err(|_| "Save any draft first and select a screen with source")?
+                    .text
+            }
+        };
         let goal = Goal::new(request.goal, request.element)?;
         let mut options = goal::options(&request.variants)?;
         let mut report = Report {
@@ -450,7 +455,7 @@ pub(super) fn tool_with_components(
     tool_with_source(id, file, env, args, component_error).map(|(record, _)| record)
 }
 
-pub(super) fn tool_with_source(
+pub fn tool_with_source(
     id: &str,
     file: &Path,
     env: &Environment,

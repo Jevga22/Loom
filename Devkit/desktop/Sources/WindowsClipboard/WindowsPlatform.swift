@@ -44,11 +44,13 @@ public final class WindowsPlatform: HostServices {
     public let speech: PlatformSpeech
     public let codeSigning: PlatformCodeSigning
     public let passkeys: PlatformPasskeys
-    private let devices: WindowsCaptureDevices
+    private let devices: PlatformCaptureDevices
     public var captureDevices: PlatformCaptureDevices { devices }
 
     public func makeCameraSession(uniqueID: String) -> PlatformCameraSession? {
-        devices.makeCameraSession(uniqueID: uniqueID, permissions: capturePermissions, host: HostCapture())
+        PlatformCameraStream(permissions: capturePermissions) { receive in
+            CameraFrames.observe(receive) { loom_camera_start($0, uniqueID, CameraFrames.frame, CameraFrames.finish) }
+        }
     }
 
     public func makeStoryCamera() -> PlatformStoryCamera? { storyCamera() }
@@ -77,7 +79,7 @@ public final class WindowsPlatform: HostServices {
 
     init(_ pasteboard: PlatformPasteboard, notifications: PlatformNotifications? = nil, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil, appearance: WindowsAppearanceCenter? = nil, window: HostWindowControl? = nil,
          secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: (() -> (all: [String], selected: String?)?)? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil,
-         links: WindowsLinkHandler? = nil, microphone: WindowsMicrophoneHost? = nil, callSound: WindowsCallSoundHost? = nil, address: @escaping () -> Data? = { nil },
+         links: WindowsLinkHandler? = nil, devices: PlatformCaptureDevices? = nil, callSound: WindowsCallSoundHost? = nil, address: @escaping () -> Data? = { nil },
          base: PlatformServicing = Platform.current, isolatedHelpers: IsolatedBackend? = nil) {
         self.base = base
         helpers = isolatedHelpers.map { Platform.headless(isolatedHelpers: $0) } ?? base
@@ -103,8 +105,7 @@ public final class WindowsPlatform: HostServices {
         } ?? base.accessibility
         self.pasteboard = pasteboard
         #if os(Windows)
-        let microphoneHost = microphone ?? HostMicrophone()
-        devices = WindowsCaptureDevices(microphone: microphoneHost)
+        self.devices = devices ?? HostCaptureDevices()
         let shell = WindowsWorkspace(shell: HostShell(), events: WindowsSessionEvents(bus: HostSessionEvents(), deliver: Self.onMain),
                                      base: HostFileThumbnails(base: base.workspace, deliver: Self.onMain), deliver: Self.onMain)
         shell.linkHandler = links
@@ -127,7 +128,7 @@ public final class WindowsPlatform: HostServices {
         audio = base.audio is UnavailableAudio ? WindowsAudio() : base.audio
         codeSigning = WindowsCodeSigning()
         speech = HostSpeech()
-        self.callSound = callSound.map { WindowsCallSound(host: $0, microphone: microphoneHost) } ?? WindowsCallSound(microphone: microphoneHost)
+        self.callSound = WindowsCallSound(host: callSound, devices: self.devices)
         userVerification = WindowsUserVerification(host: HostHello(window: { [weak appHost] in appHost?.activeWindowHandle ?? 0 }), onMain: Self.onMain)
         passkeys = WindowsPasskeys(host: HostPasskeys(window: { [weak appHost] in appHost?.activeWindowHandle ?? 0 }), onMain: Self.onMain)
         cursor = HostCursor(over: feedback)
@@ -143,7 +144,7 @@ public final class WindowsPlatform: HostServices {
         capturePermissions = base.capturePermissions
         location = base.location
         sounds = base.sounds
-        self.callSound = callSound.map { WindowsCallSound(host: $0, microphone: microphone) } ?? base.callSound
+        self.callSound = callSound.map { WindowsCallSound(host: $0, devices: devices) } ?? base.callSound
         userVerification = base.userVerification
         processUsage = base.processUsage
         cursor = HostCursor(over: base.cursor)
@@ -195,14 +196,14 @@ public final class WindowsPlatform: HostServices {
     public static func copy(_ text: String) -> Bool { !text.utf8.contains(0) && HostPasteboard.connect()?.copy(text) == true }
 
     public static func install(app: String = "org.telegram.loom.desktop", name: String = "LoomDesktop", program: String? = nil, earlier: String? = nil, icon: String? = nil,
-                               microphone: WindowsMicrophoneHost? = nil, address: @escaping () -> Data? = HostAddress.current) {
+                               devices: PlatformCaptureDevices? = nil, address: @escaping () -> Data? = HostAddress.current) {
         if let shaders = place("Shaders", of: app) { loom_host_keep_shaders(shaders.path) }
         let notifications = HostNotifications.connect(app: app, name: name, icon: icon)
         let platform = WindowsPlatform(HostPasteboard.connect() ?? Platform.current.pasteboard, notifications: notifications, idle: { loom_idle_time() }, tray: NativeTray.shared,
                                        appearance: WindowsAppearanceCenter(source: HostAppearance(), deliver: onMain),
                                        window: HostWindowControl(), secrets: secrets(app: app, earlier: earlier), webViews: webViews(app: app),
                                        keyboard: HostKeyboard.connect(), shortcuts: HostShortcuts(),
-                                       links: program.map { WindowsLinkHandler(executable: $0, registry: HostRegistry()) }, microphone: microphone, address: address,
+                                       links: program.map { WindowsLinkHandler(executable: $0, registry: HostRegistry()) }, devices: devices, address: address,
                                        base: (Platform.current as? WindowsPlatform)?.base ?? Platform.current, isolatedHelpers: ProcessIsolatedBackend(directory: IsolatedHelper.programs))
         Platform.install(platform)
     }

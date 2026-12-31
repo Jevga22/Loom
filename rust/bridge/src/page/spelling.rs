@@ -19,15 +19,15 @@ pub(crate) struct Progress {
     revision: usize,
     start: usize,
     end: usize,
-    waiting: bool,
     changed: bool,
     pending: bool,
     tracked: bool,
     settled: bool,
+    pub(crate) word: crate::LoomBridgeAnswer,
 }
 
 impl Field {
-    fn update(&mut self, edit: Option<&TextEdit>, speller: &Speller, waits: bool, lookup: Option<usize>, result: &mut Progress) -> bool {
+    fn update(&mut self, edit: Option<&TextEdit>, speller: &Arc<Speller>, waits: bool, lookup: Option<usize>, result: &mut Progress) -> bool {
         self.left = edit.is_none();
         let letters = edit.and_then(|edit| {
             let text = edit.shared_text();
@@ -47,15 +47,16 @@ impl Field {
         };
         let seen = if lookup.is_some() { 0..usize::MAX } else { self.seen.clone() };
         if let Some(turn) = self.spelling.prepare(edit, result.revision, seen) {
-            let found = crate::spelling::inspect(speller, self.spelling.letters(), &turn, waits);
+            let letters = self.spelling.letters();
+            let found = if waits { crate::spelling::inspect(speller, letters, &turn, true) } else { crate::spelling::checked(speller, letters, &turn) };
             if waits { result.revision = found.revision }
-            result.waiting |= found.is_waiting;
             changed |= self.spelling.finish(found.checked, found.typed, found.misspellings);
         }
         if !self.spelling.composing() {
             result.pending |= self.spelling.waits_in(self.seen.clone());
             if let Some(word) = lookup.and_then(|offset| self.spelling.mark_at(offset)) {
                 (result.start, result.end) = (word.start, word.end);
+                result.word = crate::text_editor::proposal(None, Some(speller.clone()), self.spelling.letters()[word].to_vec());
             }
         }
         changed
@@ -77,7 +78,8 @@ impl Field {
 }
 
 impl LivePage {
-    fn spell(&mut self, speller: &Speller, revision: usize, waits: bool, focused: bool, lookup: Option<usize>) -> Option<Progress> {
+    fn spell(&mut self, speller: &Arc<Speller>, revision: usize, waits: bool, focused: bool, lookup: Option<usize>) -> Option<Progress> {
+        let revision = if waits { revision } else { speller.news().0 };
         let mut result = Progress { revision, settled: true, ..Progress::default() };
         let active = if focused && !self.page.types_secret() { self.page.focused_identity() } else { None };
         if let Some(identity) = active
@@ -115,6 +117,11 @@ impl LivePage {
             }
         }
         result.tracked = !self.spelling.is_empty();
+        if !waits {
+            let (latest, is_busy) = speller.news();
+            result.pending |= is_busy || latest != revision;
+            result.revision = latest;
+        }
         Some(result)
     }
 }
@@ -134,9 +141,9 @@ mod tests {
     use loom_runtime::controls::field::EditKind;
     use loom_spelling::{Dictionary, Script, Turn};
 
-    fn checker() -> Speller {
+    fn checker() -> Arc<Speller> {
         let words = Dictionary::read(b"SET UTF-8\nTRY aehlorstw\nSFX S Y 1\nSFX S 0 s .\n", b"3\nhello\nworld/S\nthe\n").unwrap();
-        Speller::of(Script::Latin, words)
+        Arc::new(Speller::of(Script::Latin, words))
     }
 
     #[test]

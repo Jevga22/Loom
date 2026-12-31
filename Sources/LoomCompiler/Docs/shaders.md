@@ -18,7 +18,7 @@ MetalView("aurora", "accent", "#FF2D55", "#34C759", 0.5, animated: true).frame(w
 - Full Metal needs `app` trust at compile time and at render time, and so does a call to a name that is neither a built-in nor a block of the document.
 - A shader that goes over its budget three frames in a row is switched off and the plain view is shown.
 - Without a Metal device, or with an unknown name, the view is plain, except `.layerEffect("identity", passes:)` with only `blur` passes: it is blurred on the CPU off the main thread with equal `within`, `edge` and `linear`.
-- On LoomDesktop (Linux and Windows) Loom shader blocks run on the CPU, as a view effect or a `MetalView` (at most 1,024 pixels a side, fewer when costly) with `passes:` and `textures:` from images, noise and numbers.
+- On LoomDesktop (Linux and Windows) Loom shader blocks run on the CPU, as a view effect or a `MetalView` (at most 1,024 pixels a side, fewer when costly) with `passes:` and `textures:` from images, noise and numbers. A `MetalView` that moves or changes and has neither runs on the graphics card, with the same limits.
 - There, a `LOOM_MATERIAL` in Loom shader shades every pixel of the CPU scene renderer, or blocks of pixels when costly.
 
 ## Built-in shaders

@@ -55,10 +55,14 @@ final class LayoutSessionTests: XCTestCase {
         """), measurer: FixedMeasurer())
         var widths: [CGFloat?] = [], curves: [LoomCurve] = []
         session.runtime.willChange = { widths.append($0.style.width) }
-        session.onAnimatedUpdate = { curves.append($0.curve) }
+        func layout() {
+            session.moveCurve = nil
+            _ = session.layout(in: CGSize(width: 200, height: 200))
+            if let curve = session.moveCurve { curves.append(curve) }
+        }
         func run(_ action: String) {
             XCTAssertTrue(session.runtime.handle(action, []))
-            _ = session.layout(in: CGSize(width: 200, height: 200))
+            layout()
         }
         _ = session.layout(in: CGSize(width: 200, height: 200))
         for action in ["jump", "open", "jump"] { run(action) }
@@ -70,7 +74,7 @@ final class LayoutSessionTests: XCTestCase {
         XCTAssertEqual(curves.count, 1)
         widths = []
         session.runtime.set("seen", .int(1))
-        _ = session.layout(in: CGSize(width: 200, height: 200))
+        layout()
         XCTAssertEqual(widths, [80])
         XCTAssertEqual(curves.last?.duration, 0.3)
         let spring = LoomCurve.spring(response: 0.4, bounce: 0.2)
@@ -80,7 +84,7 @@ final class LayoutSessionTests: XCTestCase {
         XCTAssertEqual(curves.last?.duration, 0.7)
     }
 
-    func testAStructuralUpdateIsHandedOnWithThePlacesItsViewsLeft() throws {
+    func testAStructuralUpdateIsHandedOnWithItsCurve() throws {
         let session = LoomLayoutSession(document: try LoomCompiler.compile("""
         meta structuralAnimation = 0.2
         state items = [1, 2, 3]
@@ -91,32 +95,24 @@ final class LayoutSessionTests: XCTestCase {
             List(spacing: 0) { for item in items key item { Rect().frame(height: 20).fillWidth().id("\\(item)") } }
         }
         """), measurer: FixedMeasurer(), visibleRowsOnly: true)
-        var updates: [LoomAnimatedUpdate] = []
-        session.onAnimatedUpdate = { updates.append($0) }
-        func change(_ slot: String, _ value: Value) -> LoomAnimatedUpdate? {
-            updates = []
+        func change(_ slot: String, _ value: Value) -> LoomCurve? {
+            session.moveCurve = nil
             session.runtime.set(slot, value)
             _ = session.layout(in: CGSize(width: 200, height: 400))
-            return updates.last
+            return session.moveCurve
         }
         _ = session.layout(in: CGSize(width: 200, height: 400))
-        updates = []
+        session.moveCurve = nil
         _ = session.layout(in: CGSize(width: 300, height: 400))
-        XCTAssertTrue(updates.isEmpty)
+        XCTAssertNil(session.moveCurve)
         XCTAssertNil(change("tint", .string("#0000ff")))
         XCTAssertNil(change("wide", .bool(true)))
         let added = try XCTUnwrap(change("items", .list([.int(9), .int(1), .int(2), .int(3)])))
-        XCTAssertEqual(added.curve, LoomCurve(kind: .timing("easeOut"), duration: 0.2, delay: 0))
-        XCTAssertTrue(added.onlyMoves)
-        let rows = added.places.filter { ["1", "2", "3", "9"].contains($0.element.style.id) }
-        XCTAssertEqual(rows.map(\.element.style.id), ["1", "2", "3"])
-        XCTAssertEqual(rows.map(\.frame.minY), [0, 20, 40])
-        XCTAssertEqual(rows.map(\.element.frame.minY), [20, 40, 60])
+        XCTAssertEqual(added, LoomCurve(kind: .timing("easeOut"), duration: 0.2, delay: 0))
         XCTAssertNotNil(change("items", .list([.int(9), .int(1), .int(2)])))
         session.runtime.animateNextFlush(0.5)
         let asked = try XCTUnwrap(change("wide", .bool(false)))
-        XCTAssertEqual(asked.curve.duration, 0.5)
-        XCTAssertFalse(asked.onlyMoves)
+        XCTAssertEqual(asked.duration, 0.5)
         session.structuralAnimation = 0
         XCTAssertNil(change("items", .list([.int(1)])))
     }
@@ -144,33 +140,26 @@ final class LayoutSessionTests: XCTestCase {
         XCTAssertEqual(session.moveCurve, spring)
     }
 
-    func testTheWayOfTheRowsThatAListHoldsInPlaceIsHandedOn() throws {
+    func testAListHoldsItsRowsInPlace() throws {
         let session = LoomLayoutSession(document: try LoomCompiler.compile("""
         state rows = \(Array(0..<60))
         ScrollView { List(spacing: 0) { for row in rows key row { Rect().frame(height: 20).fillWidth() } } }.fillWidth().fillHeight()
         """), measurer: FixedMeasurer(), visibleRowsOnly: true)
         let size = CGSize(width: 100, height: 100), scroll = try first(.scroll, session.layout(in: size))
-        var named: [CGPoint] = []
-        session.onCarriedRows = {
-            XCTAssertTrue($0 === scroll)
-            named.append($1)
-        }
-        func ways(_ rows: [Int]? = nil, at offset: CGFloat? = nil, animated: Bool = false) -> [CGPoint] {
-            named = []
+        func offset(_ rows: [Int]? = nil, at offset: CGFloat? = nil, animated: Bool = false) -> CGFloat {
             if animated { session.runtime.animateNextFlush(0.25) }
             if let rows { session.runtime.set("rows", .list(rows.map { .int($0) })) }
             if let offset { scroll.scrollOffset.y = offset }
             _ = session.layout(in: size)
-            return named
+            return scroll.scrollOffset.y
         }
         for animated in [false, true] {
-            _ = ways(Array(0..<60))
-            XCTAssertEqual(ways(at: 210, animated: animated), [])
-            XCTAssertEqual(ways(Array(1..<60), animated: animated), [CGPoint(x: 0, y: -20)])
-            XCTAssertEqual(scroll.scrollOffset.y, 190)
-            XCTAssertEqual(ways([70, 71] + Array(1..<60), animated: animated), [CGPoint(x: 0, y: 40)])
-            XCTAssertEqual(ways([70, 71] + Array(1..<50), animated: animated), [])
-            XCTAssertEqual(ways(at: 90, animated: animated), [])
+            _ = offset(Array(0..<60))
+            XCTAssertEqual(offset(at: 210, animated: animated), 210)
+            XCTAssertEqual(offset(Array(1..<60), animated: animated), 190)
+            XCTAssertEqual(offset([70, 71] + Array(1..<60), animated: animated), 230)
+            XCTAssertEqual(offset([70, 71] + Array(1..<50), animated: animated), 230)
+            XCTAssertEqual(offset(at: 90, animated: animated), 90)
         }
     }
 

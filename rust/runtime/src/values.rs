@@ -782,10 +782,11 @@ impl Arena {
         shape: TableRange,
         names: impl ExactSizeIterator<Item = &'s str> + Clone,
     ) {
-        if self.orders.position(names.clone()).is_none() {
-            self.learn_order(names.clone());
-        }
-        if let Some(found) = self.orders.position(names) {
+        let found = self
+            .orders
+            .position(names.clone())
+            .or_else(|| self.learn_order(names));
+        if let Some(found) = found {
             let known = &mut self.orders.known[found];
             if !known.order.is_empty() {
                 known.shape = Some(shape);
@@ -793,7 +794,7 @@ impl Arena {
         }
     }
 
-    fn learn_order<'s>(&mut self, names: impl ExactSizeIterator<Item = &'s str> + Clone) {
+    fn learn_order<'s>(&mut self, names: impl ExactSizeIterator<Item = &'s str> + Clone) -> Option<usize> {
         let mut mark = 0xcbf2_9ce4_8422_2325u64;
         for name in names.clone() {
             for &byte in name.as_bytes().iter().chain(&[0xff]) {
@@ -804,7 +805,7 @@ impl Arena {
         if !orders.seen.contains(&mark) {
             orders.seen[orders.next] = mark;
             orders.next = (orders.next + 1) % KNOWN_ORDERS;
-            return;
+            return None;
         }
         orders.made += 1;
         let names: Vec<&str> = names.collect();
@@ -841,8 +842,10 @@ impl Arena {
             made: orders.made,
         };
         if orders.known.len() < KNOWN_ORDERS {
-            orders.last = orders.known.len();
+            let idx = orders.known.len();
+            orders.last = idx;
             orders.known.push(learnt);
+            Some(idx)
         } else if let Some((idx, oldest)) = orders
             .known
             .iter_mut()
@@ -851,6 +854,9 @@ impl Arena {
         {
             *oldest = learnt;
             orders.last = idx;
+            Some(idx)
+        } else {
+            None
         }
     }
 

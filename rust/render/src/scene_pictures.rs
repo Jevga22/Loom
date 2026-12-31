@@ -23,7 +23,7 @@ use loom_runtime::{
 };
 pub use loom_scene_3d::{Emitter, EmitterSpec, Instance as EmitterInstance, Terrain, demo_model, voxel_quads, VoxelQuads};
 pub type ModelLibrary = loom_scene_3d::Assets<loom_model_poses::Model<'static>>;
-pub use loom_scene_3d::{AtlasCell, FillPicture, GlyphAtlas, ModelResource, DocumentScene, Trust};
+pub use loom_scene_3d::{AtlasCell, FillPicture, FillProgram, GlyphAtlas, ModelResource, DocumentScene, Trust};
 use loom_scene_3d::{Driver, FillPictures, NoPhysics, Rest};
 use std::sync::{Arc, Mutex};
 mod world;
@@ -55,6 +55,7 @@ pub struct SceneImage {
     pub width: usize,
     pub height: usize,
     pub pixels: Arc<[u8]>,
+    pub program: Option<Arc<FillProgram>>,
 }
 
 pub struct SceneList {
@@ -301,6 +302,7 @@ pub struct ScenePictures {
     pub leaves_files: bool,
     pub models: Vec<(String, Arc<ModelResource>)>,
     pub pipelines: Option<Pipelines>,
+    pub runs_on_card: Option<fn(&str) -> bool>,
     revision: Option<(Revision, u64, bool)>,
     session: Option<u64>,
     has_scene3d: bool,
@@ -623,6 +625,7 @@ impl ScenePictures {
                     self.fills.begin(snapshot.session);
                     self.fills_active = !scene.shaders.is_empty();
                 }
+                self.fills.runs_on_card = self.runs_on_card.filter(|_| !capture);
                 let mut prepare = |index: usize, cmd: &loom_runtime::display::Command| -> Result<(), Error> {
                 if let Step::Group { effect: Effect::Shader { shell, shader }, .. } = cmd.step {
                     let program = scene.shaders.get(shader as usize).ok_or(Error::Index)?;
@@ -685,6 +688,7 @@ impl ScenePictures {
                             width: image.width,
                             height: image.height,
                             pixels: image.pixels,
+                            program: image.program,
                         });
                     }
                     return Ok(());
@@ -989,6 +993,7 @@ impl ScenePictures {
                         width,
                         height,
                         pixels,
+                        program: None,
                     });
                 Ok(())
                 };

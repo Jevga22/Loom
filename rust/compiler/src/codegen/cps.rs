@@ -2,6 +2,7 @@ use crate::{
     Action, ActionOp, AwaitBranch, AwaitSite, BinaryOp, Builtin, EachOp, Overlap, TimerTarget, UnaryOp, Value,
 };
 
+use super::exprs::location_of;
 use super::{Codegen, CpsContext, CpsWorkItem, MAX_LOCALS, Result, Scope, error};
 use crate::libraries::FunctionKind;
 use crate::syntax::{Expr as Ast, Location, LoomType, Stmt, contains_await};
@@ -557,7 +558,7 @@ impl Codegen<'_> {
                 Stmt::Return(value, loc) => {
                     self.compile_tail(tail, &scope, ctx)?;
                     if let Some(e) = value {
-                        if ctx.helper_depth == 0 {
+                        if !ctx.in_function {
                             return Err(error("only functions can return a value", Some(*loc)));
                         }
                         if contains_await(e) {
@@ -848,6 +849,26 @@ impl Codegen<'_> {
         Ok(ActionOp::AwaitHost { function, args, site })
     }
 
+    fn has_declared_type(&self, e: &Ast, scope: &Scope) -> bool {
+        match e {
+            Ast::Literal(_) => true,
+            Ast::Ident(name, _) => {
+                scope.lookup_local(name).is_none()
+                    && scope.lookup_param(name).is_none()
+                    && self.file.state_types.contains_key(name)
+            }
+            Ast::Field(base, ..) | Ast::Unary(_, base) => self.has_declared_type(base, scope),
+            Ast::Binary(_, a, b) | Ast::Index(a, b) => {
+                self.has_declared_type(a, scope) && self.has_declared_type(b, scope)
+            }
+            Ast::Call(name, args, _) => {
+                self.pure_declaration(&self.symbol(name, scope.module())).is_none()
+                    && args.iter().all(|arg| self.has_declared_type(arg, scope))
+            }
+            _ => false,
+        }
+    }
+
     fn for_each_action(
         &mut self,
         item: &str,
@@ -859,6 +880,14 @@ impl Codegen<'_> {
         ctx: CpsContext,
         loc: Location,
     ) -> Result<Vec<ActionOp>> {
+        let repeated = self.type_of(items, scope, 0);
+        if self.has_declared_type(items, scope)
+            && let LoomType::Named(name) = repeated.unwrapped()
+            && matches!(name.as_str(), "int" | "double" | "number" | "bool")
+        {
+            let at = location_of(items).unwrap_or(loc);
+            return Err(error(format!("for needs a list, got {repeated}"), Some(at)));
+        }
         let needed = if index.is_none() { 3 } else { 4 };
         if scope.local_count() + needed > MAX_LOCALS {
             return Err(Self::locals_error(loc));
@@ -998,6 +1027,7 @@ impl Codegen<'_> {
         callee_ctx.return_target = after;
         callee_ctx.return_local = result;
         callee_ctx.helper_depth += 1;
+        callee_ctx.in_function = true;
         if needs_cps(&af.body) {
             let body = self.enqueue_action(&af.body, &callee, callee_ctx)?;
             ops.push(ActionOp::Jump { action: body });

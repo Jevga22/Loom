@@ -68,7 +68,7 @@ const POSITION_KEY: u16 = 193;
 const ANIMATION_KEY: u16 = 43;
 const TRANSITION_KEY: u16 = 51;
 const HOSTED_MOTION_KEY: u16 = 0x3fff;
-const OWN_TEXT: [u16; 5] = [TEXT_KEY, 37, 67, 125, 244];
+const OWN_TEXT: [u16; 6] = [TEXT_KEY, 37, 67, 125, 244, 272];
 
 pub(super) fn is_inherited(key: u16) -> bool {
     matches!(key, 18 | 24 | 25 | 26 | 53 | 107 | 108 | 172 | 256)
@@ -441,7 +441,7 @@ impl Asker {
             && self.ask_with(SYMBOL_LOOKUP, &mut request.0, |reply| Some(reply == [1])) == Some(true)
     }
 
-    pub(super) fn image_dimensions(&self, name: &str) -> Option<[f64; 2]> {
+    pub(crate) fn image_dimensions(&self, name: &str) -> Option<[f64; 2]> {
         if name.is_empty() {
             return None;
         }
@@ -1336,6 +1336,12 @@ pub(crate) mod tests {
 
     pub(crate) fn hosted_document(document: &[u8], host: u64) -> u64 {
         hosted_surface(document, host, 0)
+    }
+
+    pub(crate) fn hosted_untrusted_document(document: &[u8], host: u64) -> u64 {
+        let page = super::super::open_hosted(Some(document), 0, Some(&opening_flags(0)), Asker::new(host, native));
+        assert_eq!(page.state, crate::DONE);
+        page.id
     }
 
     pub(crate) fn hosted_surface(document: &[u8], host: u64, flags: i64) -> u64 {

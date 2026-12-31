@@ -305,7 +305,7 @@ pub(crate) fn field_runs(
         .iter()
         .map(|&byte| usize::try_from(byte).unwrap_or(0))
         .peekable();
-    let runs = loom_text_tools::FieldTextRuns::new(text, &starts, |_, bytes| {
+    let runs = loom_text_tools::FieldTextRuns::with_dictionary(text, &starts, crate::page::interaction::dictionary, |_, bytes| {
         while backwards.next_if(|&byte| byte < bytes.start).is_some() {}
         backwards.next_if_eq(&bytes.start).is_some()
     });
@@ -340,6 +340,14 @@ pub(crate) fn write_field_runs(output: &mut Vec<u8>, runs: &loom_text_tools::Fie
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_runs_of_a_field_start_a_word_where_the_dictionary_does() {
+        crate::page::interaction::tests::install_field_host();
+        let runs = field_runs("我们明天去北京".as_bytes(), &[0], &[]).unwrap();
+        assert!(runs.ends_with(&[0, 2, 4, 5]), "{runs:?}");
+        assert_eq!(runs[24..28], [4, 0, 0, 0]);
+    }
 
     #[test]
     fn drag_follows_the_old_range_of_an_edit() {

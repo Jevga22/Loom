@@ -1,6 +1,6 @@
 use super::{Shell, Stage};
 use crate::{
-    hashing::Map,
+    hashing::{Map, Set},
     identity::InstanceId,
     layout::{page::PageLayout, tree::{NIL, bit}},
     model::{Frame, TableRange},
@@ -198,7 +198,20 @@ pub(crate) struct Track {
 }
 
 impl Track {
+    #[cfg(test)]
     fn update(&mut self, next: &Watched, children: Vec<InstanceId>, mirrored: bool, stage: Stage) {
+        let mut seen = Set::default();
+        self.update_slice(next, &children, &mut seen, mirrored, stage);
+    }
+
+    fn update_slice(
+        &mut self,
+        next: &Watched,
+        children: &[InstanceId],
+        seen: &mut Set<InstanceId>,
+        mirrored: bool,
+        stage: Stage,
+    ) {
         if self
             .active
             .is_some_and(|(t, start)| stage.time < start || stage.time >= start + t.duration)
@@ -206,6 +219,10 @@ impl Track {
             self.active = None;
         }
         let reduced = stage.reduces_motion;
+        let same_children = matches!(
+            (&self.shown, next),
+            (Watched::Children { .. }, Watched::Children { .. })
+        ) && self.children.as_slice() == children;
         let found = match (&self.shown, next) {
             (Watched::Text { text: old, .. }, Watched::Text { style, text }) => {
                 if old == text {
@@ -218,7 +235,15 @@ impl Track {
                 if reduced {
                     self.active = None;
                 }
-                let leaves = self.children.iter().any(|old| !children.contains(old));
+                let leaves = if same_children {
+                    false
+                } else if self.children.len().saturating_mul(children.len()) > 64 {
+                    seen.clear();
+                    seen.extend(children.iter().copied());
+                    self.children.iter().any(|old| !seen.contains(old))
+                } else {
+                    self.children.iter().any(|old| !children.contains(old))
+                };
                 let interrupts_flip = self.active.is_some_and(|(t, _)| t.movement == SwapMove::Flip);
                 if leaves {
                     self.active = None;
@@ -240,8 +265,13 @@ impl Track {
             self.active = Some((transition, stage.time));
             self.turn = self.turn.wrapping_add(1);
         }
-        self.shown = next.clone();
-        self.children = children;
+        if self.shown != *next {
+            self.shown = next.clone();
+        }
+        if !same_children && self.children.as_slice() != children {
+            self.children.clear();
+            self.children.extend_from_slice(children);
+        }
     }
 }
 
@@ -250,6 +280,8 @@ pub(crate) struct Swaps {
     pub(super) table: Vec<Swap>,
     pub(super) parts: Vec<SwapPart>,
     tracks: Map<InstanceId, Track>,
+    scratch: Vec<InstanceId>,
+    scratch_set: Set<InstanceId>,
 }
 
 impl super::Scene {
@@ -311,33 +343,43 @@ impl Swaps {
             return None;
         }
         let id = page.identity(element);
-        let mut children = Vec::new();
-        if matches!(watched, Watched::Children { .. }) {
-            page.swapped_children(element, &mut children);
+        let is_children = matches!(watched, Watched::Children { .. });
+        self.scratch.clear();
+        if is_children {
+            page.swapped_children(element, &mut self.scratch);
         }
         let morph = page.text_morph(element);
         if morph.is_some_and(|morph| !morph.streams) {
             return None;
         }
-        let track = self.tracks.entry(id).or_insert_with(|| Track {
-            drawn: true,
-            shown: match (watched, page.text_morphs.leaving(element)) {
-                (Watched::Text { style, .. }, Some(text)) => Watched::Text { style: style.clone(), text: text.into() },
-                _ => watched.clone(),
-            },
-            children: children.clone(),
-            turn: 0,
-            active: None,
-            place: (element, origin),
-            outside: false,
+        let mut is_new = false;
+        let track = self.tracks.entry(id).or_insert_with(|| {
+            is_new = true;
+            Track {
+                drawn: true,
+                shown: match (watched, page.text_morphs.leaving(element)) {
+                    (Watched::Text { style, .. }, Some(text)) => Watched::Text { style: style.clone(), text: text.into() },
+                    _ => watched.clone(),
+                },
+                children: self.scratch.clone(),
+                turn: 0,
+                active: None,
+                place: (element, origin),
+                outside: false,
+            }
         });
         track.drawn = true;
         track.place = (element, origin);
         if morph.is_some() {
-            (track.shown, track.active) = (watched.clone(), None);
+            if track.shown != *watched {
+                track.shown = watched.clone();
+            }
+            track.active = None;
         }
-        let mirrored = page.layout.tree.n(element).has(bit::RTL);
-        track.update(watched, children, mirrored, stage);
+        if !is_new || !is_children {
+            let mirrored = page.layout.tree.n(element).has(bit::RTL);
+            track.update_slice(watched, &self.scratch, &mut self.scratch_set, mirrored, stage);
+        }
         let motion = track.active.map(|(transition, start)| Motion {
             movement: transition.movement,
             progress: transition.progress(stage.time - start),

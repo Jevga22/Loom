@@ -77,7 +77,7 @@ fn show(id: u32, width: u32, height: u32, bgra: Vec<u8>) -> bool {
     Pixmap::from_bgra(width, height, bgra).is_some_and(|pixels| install(id, pixels))
 }
 
-fn install(id: u32, pixels: Pixmap) -> bool {
+pub(super) fn install(id: u32, pixels: Pixmap) -> bool {
     upload(id, pixels, None)
 }
 

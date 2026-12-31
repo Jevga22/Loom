@@ -309,6 +309,26 @@ fn an_early_release_springs_from_the_pressed_size() {
 }
 
 #[test]
+fn reducing_motion_stops_a_press_or_release_at_its_target() {
+    let mut screen = Screen::open();
+    screen.press(1., 100.);
+    check(screen.scale(1.05, 2), 0.92814099);
+    screen.surface.reduces_motion = true;
+    check(screen.scale(1.06, 2), 0.9);
+    screen.release(1.1, 100.);
+    check(screen.scale(1.1, 2), 1.);
+
+    screen.surface.reduces_motion = false;
+    screen.at(2.);
+    screen.press(2.1, 100.);
+    check(screen.scale(2.4, 2), 0.9);
+    screen.release(2.5, 100.);
+    check(screen.scale(2.55, 2), 0.97185901);
+    screen.surface.reduces_motion = true;
+    check(screen.scale(2.56, 2), 1.);
+}
+
+#[test]
 fn reduced_motion_scales_at_once_and_still_dims() {
     let mut screen = Screen::open();
     screen.surface.reduces_motion = true;

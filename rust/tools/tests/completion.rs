@@ -267,6 +267,20 @@ fn a_loop_offers_its_own_modifiers() {
 }
 
 #[test]
+fn hover_describes_a_parameter_of_a_one_line_function_where_it_is_declared() {
+    let mut client = Client::new(Host::default());
+    let functions = "func angle(a) = a\nfunc turn(";
+    for (list, expected) in [
+        ("len‸gth, y) = length + y", "let length *state · This Document*"),
+        ("an‸gle, y) = angle + y", "let angle *state · This Document*"),
+        ("x, y‸) = x + y", "let y *state · This Document*"),
+        ("len‸gth, y) { return length + y }", "let length *state · This Document*"),
+    ] {
+        assert_eq!(client.hover(&format!("{functions}{list}\nText(\"a\")")), expected, "{list}");
+    }
+}
+
+#[test]
 fn hover_describes_the_name_under_the_pointer() {
     let mut client = Client::new(Host::default());
     for (source, expected) in [
@@ -2141,6 +2155,24 @@ fn hover_resolves_theme_color_and_font_tokens_without_hijacking_modifiers() {
 }
 
 #[test]
+fn a_nested_field_an_item_and_a_result_offer_functions_of_values() {
+    let mut client = Client::new(Host::default());
+    for receiver in ["item.author.name", "items[0]", "items[0].name", "item?.author.name", "title(item)"] {
+        let page = format!(
+            "state items = []\nstate item = nil\nfunc title(item) = item.name\nText({receiver}.‸).font(size: 14)"
+        );
+        let labels = client.labels(&page);
+        assert!(labels.iter().any(|label| label == "upper"), "{receiver}: {labels:?}");
+        assert!(!labels.iter().any(|label| label == "padding"), "{receiver}");
+    }
+    for view in ["Text(item.author.name)", "VStack { Text(title(item)) }", "Text(\"a\").bold()"] {
+        let labels = client.labels(&format!("state item = nil\nfunc title(item) = item.name\n{view}.‸"));
+        assert!(labels.iter().any(|label| label == "padding"), "{view}");
+        assert!(!labels.iter().any(|label| label == "upper"), "{view}");
+    }
+}
+
+#[test]
 fn hover_resolves_parameter_labels_after_comments_and_interpolations() {
     let mut client = Client::new(Host::default());
     for (source, expected) in [
@@ -2333,6 +2365,7 @@ fn names_below_an_open_bracket_stay_known() {
         "type Point {\n    x: number",
         "enum Side {\n    left",
         "state list = [1, 2",
+        "func area(width, height) = [width, hei",
     ] {
         for (below, expected) in [
             ("component Row(kind) { Text(kind) }\n\nRo‸w(1)", "Row(kind)"),

@@ -9,9 +9,20 @@ extension LoomTypesetEditor {
     public static func checkSpellingAgain() { editors.live.forEach { $0.checkSpellingAgain() } }
 
     public func misspelling(at point: CGPoint, done: @escaping (LoomMisspelling?) -> Void) {
-        guard let speller = checker, let range = misspelledRange(at: index(at: point)) else { return done(nil) }
-        let word = characters.substring(with: range), isWanted = isStillWanted
-        speller.suggestions(for: word, limit: TextEditorMenuPolicy.maxSpellingGuesses, isWanted: isWanted) { done(isWanted() ? LoomMisspelling(range: range, word: word, guesses: $0) : nil) }
+        guard checker != nil, let range = misspelledRange(at: index(at: point)) else { return done(nil) }
+        answer(range, of: characters.substring(with: range), done)
+    }
+
+    private func answer(_ range: NSRange, of word: String, _ done: @escaping (LoomMisspelling?) -> Void) {
+        guard TextEditorSpellingChoice(range: range, word: word, replacement: nil).applies(to: characters) else { return done(nil) }
+        guard let found = guesses(for: range) else { return later { [weak self] in self?.answer(range, of: word, done) } }
+        done(found.isEmpty ? nil : LoomMisspelling(range: range, word: word, guesses: Array(found.dropFirst().prefix(TextEditorMenuPolicy.maxSpellingGuesses))))
+    }
+
+    private func guesses(for range: NSRange, of token: UInt64 = 0) -> [String]? {
+        guard let speller = checker else { return [] }
+        lines.settle()
+        return speller.guesses(Array(string.utf16)) { loom_editor_correction(lines.session, token, $0, selection.location, range.location, range.length) }
     }
 
     public func correct(_ misspelling: LoomMisspelling, with guess: String) {
@@ -19,31 +30,21 @@ extension LoomTypesetEditor {
         apply(TextEditorSpellingChoice(range: misspelling.range, word: misspelling.word, replacement: guess))
     }
 
-    func misspellings(in range: NSRange, typingAt caret: Int?) -> [NSRange] {
-        guard let speller = checker else { return [] }
-        let letters = Array(characters.substring(with: range).utf16)
-        let found = speller.check(letters, in: 0 ..< letters.count, typingAt: caret.map { $0 - range.location }, isWanted: isStillWanted)
-        let wrong = found.misspellings + (found.typed.map { [$0] } ?? [])
-        return wrong.map { NSRange(location: range.location + $0.lowerBound, length: $0.count) }
-    }
-
-    private var checker: LoomSpellingChecker? { isSecret ? nil : Self.speller }
-
-    private var isStillWanted: @Sendable () -> Bool { { [requests] in !requests.isCancelled } }
+    var checker: LoomSpellingChecker? { isSecret ? nil : Self.speller }
 
     func followSecrecy() {
         guard let view else { return }
         let secret = view.isInSecureTextField || sequence(first: view as LoomHostView, next: \.superview).contains { ($0 as? LoomView)?.accessibility.isSecure == true }
         guard secret != isSecret else { return }
         isSecret = secret
-        requests.cancel()
-        requests = DispatchWorkItem {}
         if let id = lines.editor?.id { _ = loom_checking_record(id, true, false, .init(), 0, length) }
-        if secret { checkText(in: NSRange(location: 0, length: length), skippingCaretWord: false) } else { checkSpellingAgain() }
+        if secret { checkText(in: NSRange(location: 0, length: length), skippingCaretWord: false) }
+        checksAgain = true
+        askSpellerAgain()
         refresh()
     }
 
-    private func checkSpellingAgain() {
+    func checkSpellingAgain() {
         let all = NSRange(location: 0, length: length)
         guard composition == nil else {
             lines.hasFlags = loom_checking_record(lines.session, false, true, all.checking, 0, length)
@@ -57,26 +58,23 @@ extension LoomTypesetEditor {
     private var canCorrect: Bool { isAutomaticSpellingCorrectionEnabled && isEditable && composition == nil && selection.length == 0 }
 
     func correctWord(typed: Bool) {
-        guard canCorrect, let speller = checker else { return }
-        lines.settle()
-        let place = loom_editor_completed_word(lines.session, selection.location, typed)
+        guard canCorrect, checker != nil else { return }
+        let place = askSpeller(isPending: \.pending) { loom_editor_completed_word(lines.session, selection.location, typed, $0) }
+        waitForSpeller(place.pending)
         guard place.length > 0, let token = try? LoomBridgeObject(place.token) else { return }
-        let end = place.length - 1, isWanted = isStillWanted
-        guard let wrong = speller.check([], in: end ..< end, place: token, isWanted: isWanted).misspellings.last, canCorrect else { return }
-        let range = NSRange(location: place.start + wrong.lowerBound, length: wrong.count)
-        lines.settle()
-        guard token.use({ loom_editor_correction(lines.session, $0, selection.location, range.location, range.length) }) else { return }
-        speller.correction(at: token, isWanted: isWanted) { [weak self] guess in
-            guard isWanted(), let self, let guess, self.canCorrect else { return }
-            self.lines.settle()
-            let caret = self.selection.location, style = self.typingAttributes
-            guard token.use({ loom_editor_correction(self.lines.session, $0, caret, range.location, range.length) }) else { return }
-            let correction = self.isAutomaticQuoteSubstitutionEnabled ? guess.replacingOccurrences(of: "'", with: "\u{2019}") : guess
-            guard self.replace(range, keepingStyleIn: correction) else { return }
-            let next = token.use { loom_typing_caret(caret, [range.location, range.length, correction.utf16.count], 1, self.length, self.lines.session, $0) }
-            self.setSelection(NSRange(location: next, length: 0), user: false)
-            self.typingAttributes = style
-        }
+        let range = NSRange(location: place.start, length: place.length)
+        if checker?.answersAtOnce == true { correct(range, of: token) } else { later { [weak self] in self?.correct(range, of: token) } }
+    }
+
+    private func correct(_ range: NSRange, of token: LoomBridgeObject) {
+        guard let found = token.use({ guesses(for: range, of: $0) }) else { return later { [weak self] in self?.correct(range, of: token) } }
+        guard let guess = found.first, !guess.isEmpty, canCorrect else { return }
+        let caret = selection.location, style = typingAttributes
+        let correction = isAutomaticQuoteSubstitutionEnabled ? guess.replacingOccurrences(of: "'", with: "\u{2019}") : guess
+        guard replace(range, keepingStyleIn: correction) else { return }
+        let next = token.use { loom_typing_caret(caret, [range.location, range.length, correction.utf16.count], 1, length, lines.session, $0) }
+        setSelection(NSRange(location: next, length: 0), user: false)
+        typingAttributes = style
     }
 }
 #endif

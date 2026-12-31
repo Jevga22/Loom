@@ -32,15 +32,16 @@ pub struct FieldSpeech {
 }
 
 impl FieldSpeech {
-    pub fn unseen(edit: &TextEdit, is_edited: bool) -> Option<Self> {
+    pub fn unseen(edit: &TextEdit, is_edited: bool, words: impl Fn(&str) -> Vec<usize>) -> Option<Self> {
         let breaks = edit.text().match_indices('\n').map(|(at, _)| at + 1);
         let starts: Vec<_> = std::iter::once(0).chain(breaks).collect();
-        Self::unplaced(edit, &starts, |_, _| false, None, is_edited)
+        Self::unplaced(edit, &starts, words, |_, _| false, None, is_edited)
     }
 
     fn unplaced(
         edit: &TextEdit,
         starts: &[usize],
+        words: impl Fn(&str) -> Vec<usize>,
         is_backwards: impl FnMut(usize, Range<usize>) -> bool,
         spot: Option<FieldSpot>,
         is_edited: bool,
@@ -49,7 +50,7 @@ impl FieldSpeech {
         if text.contains('\0') {
             return None;
         }
-        let runs = FieldTextRuns::new(text, starts, is_backwards);
+        let runs = FieldTextRuns::with_dictionary(text, starts, words, is_backwards);
         let position = |unit| runs.position(unit, spot.filter(|spot| spot.offset == unit).map(|spot| spot.line));
         let selection = is_edited.then(|| SpokenSelection { anchor: position(edit.anchor()), caret: position(edit.caret()) });
         Some(Self { runs, lines: Vec::new(), selection })
@@ -57,7 +58,7 @@ impl FieldSpeech {
 }
 
 impl<S: ShapedField> FieldLayout<'_, S> {
-    pub fn speech(&self, is_edited: bool) -> Option<FieldSpeech> {
+    pub fn speech(&self, is_edited: bool, words: impl Fn(&str) -> Vec<usize>) -> Option<FieldSpeech> {
         let FieldBytes::Plain { prefix } = self.bytes else { return None };
         let starts: Vec<_> = if self.edit.text().is_empty() && prefix == 0 {
             vec![0]
@@ -67,7 +68,7 @@ impl<S: ShapedField> FieldLayout<'_, S> {
         let is_backwards = |line, bytes: Range<usize>| {
             is_edited && line < self.lines.len() && self.shape.is_backwards(line, prefix + bytes.start)
         };
-        let mut speech = FieldSpeech::unplaced(self.edit, &starts, is_backwards, self.spot, is_edited)?;
+        let mut speech = FieldSpeech::unplaced(self.edit, &starts, words, is_backwards, self.spot, is_edited)?;
         if is_edited {
             speech.lines = speech.runs.runs().map(|run| self.spoken_line(&run, prefix)).collect();
         }
@@ -160,7 +161,7 @@ mod tests {
             wraps: true,
             spot: spot.map(|line| FieldSpot { offset: edit.caret(), line, at_glyph: false }),
         }
-        .speech(true)
+        .speech(true, |_| Vec::new())
     }
 
     fn frames(speech: &FieldSpeech) -> Vec<Option<[f64; 4]>> {
@@ -206,11 +207,11 @@ mod tests {
     fn a_field_out_of_sight_tells_its_lines_and_its_caret_without_places() {
         let mut edit = TextEdit::new("ab\n\ncd", 0, true);
         edit.select(1, 5);
-        let told = FieldSpeech::unseen(&edit, true).unwrap();
+        let told = FieldSpeech::unseen(&edit, true, |_| Vec::new()).unwrap();
         assert_eq!(told.runs.runs().map(|run| (run.line, run.bytes)).collect::<Vec<_>>(), [(0, 0..3), (1, 3..4), (2, 4..6)]);
         let selection = told.selection.unwrap();
         assert_eq!([selection.anchor, selection.caret], [Position { run: 0, character: 1 }, Position { run: 2, character: 1 }]);
         assert!(told.lines.is_empty());
-        assert!(FieldSpeech::unseen(&edit, false).unwrap().selection.is_none());
+        assert!(FieldSpeech::unseen(&edit, false, |_| Vec::new()).unwrap().selection.is_none());
     }
 }

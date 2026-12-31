@@ -510,6 +510,11 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     if command == "pointerDown" { prefix.count(0)?; }
                     restore_missed = !missed.is_empty();
                     live.page.miss_layers(missed);
+                    let (parts, sample) = match *parts {
+                        [Input::Int(3), .., x, y, Input::Int(count), timestamp] if parts.len() == 14 && live.display_link =>
+                            (&parts[..10], Some(([number(x)?, number(y)?], count, number(timestamp)?))),
+                        _ => (parts, None),
+                    };
                     let mut policy = None;
                     let mut fired = false;
                     let mut event = match *parts {
@@ -589,7 +594,18 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     let mut inputs = [TimedInput { time: surface.now, event }; 5];
                     let jumps = matches!(event, Control::ClickPress { .. } | Control::BarPress { .. })
                         && modifiers & loom_runtime::controls::keyboard::OPTION != 0;
+                    let wheel;
                     let first = match event {
+                        Control::Wheel { dx, dy, phase, momentum, precise: true, .. }
+                            if (phase.flags().0 | momentum.flags().0) != 0 && sample.is_some() => {
+                            let (unaccelerated, scroll_count, timestamp) = sample?;
+                            wheel = loom_motion::ScrollEvent {
+                                accelerated: [dx, dy], unaccelerated, timestamp, scroll_count,
+                                phase: loom_motion::Phase(phase.flags().0),
+                                momentum_phase: loom_motion::Phase(momentum.flags().0),
+                            };
+                            Some(Control::HostTrackpad(&wheel))
+                        }
                         Control::Wheel { phase, momentum, .. } if live.display_link => {
                             use loom_runtime::controls::wheel::Phase;
                             Some(Control::HostBounces(phase != Phase::None || momentum != Phase::None))

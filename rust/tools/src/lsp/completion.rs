@@ -606,6 +606,9 @@ impl Data<'_> {
             }
             return self.value_completions(partial, scope);
         }
+        if self.reads_value(receiver, &chain) {
+            return self.value_completions(partial, scope);
+        }
         if !matches!(previous, Some('}' | ')')) {
             return rank(&index.modifiers, partial);
         }
@@ -1521,7 +1524,7 @@ impl Data<'_> {
         if has_dot {
             return self.member_documentation(range, &word);
         }
-        if let Some(local) = symbols.locals.iter().find(|l| l.range == range) {
+        if let Some(local) = symbols.local_named_at(&range) {
             return found(Symbols::local_entry(local));
         }
         if self.is_label(&range) {

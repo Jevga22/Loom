@@ -2,6 +2,7 @@ import Foundation
 import LoomBridge
 import LoomCore
 import LoomGeometry
+import LoomNavigation
 
 public final class LoomNativeSlotRegistry {
     private final class Slot {
@@ -208,15 +209,21 @@ struct LoomPageSlots {
     struct CubeFace {
         let container: UInt64, index: Int, frame: CGRect, state: LoomCubeState
     }
+    struct Clip {
+        enum Kind: UInt8 { case bounds, strip, scroll, host, page, detached, own }
+        let kind: Kind, outline: LoomRoundedClip, path: String?
+    }
     struct Mount {
-        let rank: Int, element: Element, ancestors: [Element], scrolls: [(Element, ArraySlice<Int>)]
+        let rank: Int, element: Element, ancestors: [Element], scrolls: [(Element, ArraySlice<Int>)], clips: [Clip], opacity: Double
         let pin: UInt64, flags: UInt8, level: Float, pathOpacity: Double?, pose: LoomTransform3D?, slide: CGPoint?, cube: CubeFace?, tracks: [LoomSlotTrack]
         var isRaised: Bool { flags & 2 != 0 }
     }
     private weak var source: LoomBridgeObject?
-    private var cursor = 0, fields: [UInt64: Int] = [:]
+    private var cursor = 0, fields: [UInt64: Int] = [:], keys: [ObjectIdentifier: UInt64] = [:]
     private(set) var mounts: [UInt64: Mount] = [:], edits: [Element]?, movesOnly = false
     var elements: [Element] { mounts.values.sorted { $0.rank < $1.rank }.map(\.element) }
+
+    func mount(of element: Element) -> Mount? { keys[ObjectIdentifier(element)].flatMap { mounts[$0] } }
 
     func media(on page: UInt64, _ visit: (UInt64, Element) -> Void) {
         guard source?.id == page, cursor != 0 else { return }
@@ -249,23 +256,33 @@ struct LoomPageSlots {
             movesOnly = false
             stale.remove(id)
             if kind == .textField && !controls { guard r.isAtEnd else { return nil }; fields[id] = rank; continue }
-            guard let index = r.count(), let pin = r.integer(8), let frame = r.rect(), let opacity = r.double(), let flags = r.byte(), let own = r.counts(), let clips = r.count() else { return nil }
-            var chain: [Element] = [], scrolls: [(Element, ArraySlice<Int>)] = [], style = Style(), pose: LoomTransform3D?, slide: CGPoint?, cube: CubeFace?, tracks: [LoomSlotTrack] = []
-            for _ in 0..<clips {
+            guard let index = r.count(), let pin = r.integer(8), let frame = r.rect(), let opacity = r.double(), let flags = r.byte(), let own = r.counts(), let count = r.count() else { return nil }
+            var chain: [Element] = [], clips: [Clip] = [], scrolls: [(Element, ArraySlice<Int>)] = [], style = Style(), pose: LoomTransform3D?, slide: CGPoint?, cube: CubeFace?, tracks: [LoomSlotTrack] = []
+            for _ in 0..<count {
                 guard let tag = r.byte() else { return nil }
                 if tag == 3 {
                     guard let at = r.count(), presented.indices.contains(at) else { return nil }
                     chain.append(presented[at].element); continue
+                }
+                if controls {
+                    guard let clip = r.clip(tag) else { return nil }
+                    clips.append(clip); continue
                 }
                 if tag > 5 {
                     guard let track = LoomSlotTrack(&r, kind: tag) else { return nil }
                     tracks.append(track); continue
                 }
                 guard let depth = r.count(), depth <= own.count, let rect = r.rect(), let radius = r.double(), let corners = r.value(), let path = r.value() else { return nil }
-                let clip = Element.slotAncestor(tag == 0 ? .zstack : tag == 2 ? .scroll : .hscroll, rect, corners: corners, path: path, radius: radius, clips: tag != 1 || chain.contains { $0.kind == .scroll }, hidden: tag == 5)
+                let clip = Element.slotAncestor(tag == 0 ? .zstack : tag == 2 ? .scroll : .hscroll, rect, corners: corners, path: path, radius: radius, clips: tag != 1 || chain.contains { $0.kind == .scroll })
                 scrolls.append((clip, own[depth...])); chain.append(clip)
             }
-            if opacity != 1 { chain.insert(.slotAncestor(.zstack, .zero, corners: .null, radius: 0, clips: false, opacity: opacity), at: 0) }
+            var outer = CGPoint.zero
+            for clip in clips.reversed() where clip.kind != .bounds && clip.kind != .own {
+                let rect = clip.outline.rect.offsetBy(dx: -outer.x, dy: -outer.y)
+                chain.insert(.slotAncestor(clip.kind == .scroll ? .scroll : .hscroll, rect, corners: .null, radius: 0, clips: false, hidden: clip.kind == .detached), at: 0)
+                outer = clip.outline.rect.origin
+            }
+            if opacity != 1, !controls { chain.insert(.slotAncestor(.zstack, .zero, corners: .null, radius: 0, clips: false, opacity: opacity), at: 0) }
             for (e, above) in zip(chain, chain.dropFirst()) { e.adoptSlot(e.frame, under: above) }
             if flags & 4 != 0 {
                 guard let motion = r.rect() else { return nil }
@@ -277,7 +294,7 @@ struct LoomPageSlots {
             }
             if flags & 64 != 0 { guard let x = r.double(), let y = r.double() else { return nil }; slide = CGPoint(x: x, y: y) }
             let hasPath = flags & 128 != 0
-            guard let opacity = hasPath ? r.double() : 1, let scale = hasPath ? r.double() : 1 else { return nil }
+            guard let faded = hasPath ? r.double() : 1, let scale = hasPath ? r.double() : 1 else { return nil }
             if hasPath { style.apply(.scale, .double(scale)) }
             var wires: [Prop] = []
             guard let still = r.double(), let level = r.double(), let locals = r.values(), let size = r.count(), var props = r.slice(size),
@@ -297,10 +314,11 @@ struct LoomPageSlots {
             let e = Element.hostedTarget(former, node: Int32(index), props: wires, locals: locals, style: style, font: leaf.font, foreground: leaf.foreground, kind: kind)
             e.adoptSlot(frame, under: chain.first); scrolls.append((e, own[...]))
             edits?.append(e)
-            mounts[id] = Mount(rank: rank, element: e, ancestors: chain, scrolls: scrolls, pin: pin, flags: flags, level: Float(level), pathOpacity: hasPath ? opacity : nil, pose: pose, slide: slide, cube: cube, tracks: tracks)
+            mounts[id] = Mount(rank: rank, element: e, ancestors: chain, scrolls: scrolls, clips: clips, opacity: opacity, pin: pin, flags: flags, level: Float(level), pathOpacity: hasPath ? faded : nil, pose: pose, slide: slide, cube: cube, tracks: tracks)
         }
         guard data.isAtEnd else { return nil }
         for id in stale { if let old = mounts.removeValue(forKey: id) { remove(old.element) } }
+        if !movesOnly { keys = Dictionary(uniqueKeysWithValues: mounts.map { (ObjectIdentifier($1.element), $0) }) }
         (source, cursor) = (page, Int(truncatingIfNeeded: next))
         return true
     }
@@ -310,5 +328,13 @@ struct LoomPageSlots {
         var ranks = Dictionary(uniqueKeysWithValues: mounts.values.map { (ObjectIdentifier($0.element), $0.rank) })
         for (key, rank) in fields { if let e = field(key) { ranks[ObjectIdentifier(e)] = rank } }
         return ranks
+    }
+}
+
+private extension LoomRustReader {
+    mutating func clip(_ tag: UInt8) -> LoomPageSlots.Clip? {
+        guard let kind = LoomPageSlots.Clip.Kind(rawValue: tag), let rect = rect(), let topLeading = double(), let topTrailing = double(), let bottomLeading = double(), let bottomTrailing = double(), let curve = byte(), let path = value() else { return nil }
+        let corners = LoomCornerGeometry(topLeading: topLeading, topTrailing: topTrailing, bottomLeading: bottomLeading, bottomTrailing: bottomTrailing)
+        return .init(kind: kind, outline: LoomRoundedClip(rect, corners: corners, isContinuous: curve != 0), path: path.asString)
     }
 }

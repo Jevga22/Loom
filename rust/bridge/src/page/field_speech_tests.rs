@@ -360,3 +360,19 @@ fn the_runs_follow_the_text_after_typing() {
     );
     assert!(crate::free(id));
 }
+
+#[test]
+fn each_word_of_a_text_without_spaces_starts_a_word_for_the_screen_reader() {
+    let id = page(
+        "state note = \"say 我们明天去北京\"\nTextField(\"Note\", text: $note).id(\"note\").frame(width: 200)",
+    );
+    for edited in [false, true] {
+        if edited {
+            assert!(select(id, "note", "0 11 0 11"));
+        }
+        let speech = heard(id, "note").speech.unwrap();
+        let words: Vec<_> = speech.runs.runs().map(|run| run.words.to_vec()).collect();
+        assert_eq!(words, [[0, 4, 6, 8, 9]], "{edited}");
+    }
+    assert!(crate::free(id));
+}

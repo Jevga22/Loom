@@ -487,6 +487,8 @@ struct Measurements {
     missing: bool,
     requests: Option<measurements::Requests>,
     hosted: Option<Hosted>,
+    /// The sizes of the theme's pictures, for a runner; a page asks its host itself.
+    dimensions: Option<loom_runtime::layout::page::ImageDimensions>,
 }
 
 impl Measurements {
@@ -1273,6 +1275,19 @@ impl Measurements {
 }
 
 impl TextHost for Measurements {
+    fn image_dimensions(&self) -> Option<loom_runtime::layout::page::ImageDimensions> {
+        self.dimensions
+    }
+
+    /// The width and the line count of a text for a runner's checks, from the sizes its host answers.
+    fn text_lines(&mut self, item: TextItem<'_>, width: f64, session: &Session<'_>) -> Option<(f64, usize)> {
+        let host = self.hosted.as_mut()?;
+        let one = host.text(&item, f64::INFINITY, session, None)?.size;
+        let at = host.text(&item, width, session, None)?.size;
+        let lines = if one.height > 0. { (at.height / one.height).round() as usize } else { 0 };
+        Some((at.width.max(if width >= one.width { one.width } else { 0. }), lines))
+    }
+
     fn opening_scene(&mut self, session: &Session<'_>, instance: usize, frame: loom_runtime::model::Frame) -> Option<std::sync::Arc<dyn loom_runtime::host::SceneHost>> {
         loom_render::scene_pictures::opening_scene(session, instance, frame)
     }
@@ -1937,6 +1952,7 @@ pub(crate) fn open_with_facts(
 
 pub(crate) struct ControlResources<'a> {
     pub(crate) direct: bool,
+    pub(crate) reduces_motion: bool,
     pub(crate) fonts: Option<&'a PageFonts>,
     pub(crate) next_frame: bool,
     hosted: Option<&'a mut Hosted>,
@@ -2037,6 +2053,7 @@ pub(crate) fn with_display<T>(
     let fonts = if live.display_link { Some(live.library.fonts.read().ok()?) } else { None };
     let mut labels = ControlResources {
         direct: live.display_link,
+        reduces_motion: live.surface.reduces_motion,
         fonts: fonts.as_deref().map(AsRef::as_ref),
         next_frame,
         hosted: live.metrics.hosted.as_mut(),
@@ -2717,8 +2734,8 @@ pub fn with_page_snapshot<T>(
 
 /// The text measurer of a page's host, for a runner of the same document.
 #[cfg(feature = "page-tests")]
-pub(crate) fn measurer(asker: host::Asker) -> Box<dyn loom_tools::runner::LayoutHost> {
-    Box::new(Measurements { hosted: Some(Hosted::new(asker, false)), ..Measurements::default() })
+pub(crate) fn measurer(asker: host::Asker, dimensions: loom_runtime::layout::page::ImageDimensions) -> Box<dyn loom_tools::runner::LayoutHost> {
+    Box::new(Measurements { hosted: Some(Hosted::new(asker, false)), dimensions: Some(dimensions), ..Measurements::default() })
 }
 
 /// The translations, formats and locale of a page's host, put over the runner's own environment.
@@ -3445,7 +3462,9 @@ pub(crate) fn advance_display(id: u64, now: f64) -> Option<()> {
     let mut guard = page.try_lock().ok()?;
     let live = guard.as_mut()?;
     if !live.display_link { return None }
-    tick(live, now, Output::Advance).map(|_| ())
+    tick(live, now, Output::Advance)?;
+    audio::follow(live);
+    Some(())
 }
 
 fn tick(live: &mut LivePage, now: f64, output: Output) -> Option<Option<Vec<u8>>> {

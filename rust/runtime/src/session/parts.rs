@@ -137,24 +137,36 @@ pub(super) struct Changes<'a> {
     written: &'a [SlotId],
     before: Before<'a>,
     after: &'a [Value],
-    parts: OnceCell<Vec<Option<Vec<Part>>>>,
+    parts: OnceCell<Box<[OnceCell<Option<Vec<Part>>>]>>,
 }
 
 impl<'a> Changes<'a> {
     pub(super) fn new(written: &'a [SlotId], before: Before<'a>, after: &'a [Value]) -> Option<Self> {
+        debug_assert!(written.windows(2).all(|pair| pair[0].0 < pair[1].0));
         let changes = Self { written, before, after, parts: OnceCell::new() };
         let has_parts = |pair| matches!(pair, Some((Value::Record(_), Value::Record(_)) | (Value::List(_), Value::List(_))));
         (written.len() == 1 || written.iter().any(|&slot| has_parts(changes.values_of(slot)))).then_some(changes)
+    }
+
+    #[inline]
+    fn written_index(&self, slot: SlotId) -> Option<usize> {
+        if self.written.len() == 1 {
+            (self.written[0] == slot).then_some(0)
+        } else {
+            self.written.binary_search_by_key(&slot.0, |written| written.0).ok()
+        }
     }
 
     fn values_of(&self, slot: SlotId) -> Option<(Value, Value)> {
         Some(((self.before)(slot)?, *self.after.get(slot.0 as usize)?))
     }
 
-    fn parts_of(&self, values: Values<'_>, slot: SlotId) -> Option<&[Part]> {
-        let changed = |&slot: &SlotId| self.values_of(slot).and_then(|(before, after)| changed_parts(values, before, after));
-        let parts = self.parts.get_or_init(|| self.written.iter().map(changed).collect());
-        parts[self.written.iter().position(|&written| written == slot)?].as_deref()
+    fn parts_at(&self, values: Values<'_>, index: usize) -> Option<&[Part]> {
+        let cells = self.parts.get_or_init(|| (0..self.written.len()).map(|_| OnceCell::new()).collect());
+        let slot = self.written[index];
+        cells[index]
+            .get_or_init(|| self.values_of(slot).and_then(|(before, after)| changed_parts(values, before, after)))
+            .as_deref()
     }
 
     pub(super) fn reaches_target(&self, values: Values<'_>, program: &Program, tree: &FrameState, consumer: &Consumer) -> bool {
@@ -209,14 +221,19 @@ impl<'a> Changes<'a> {
             self.values_of(slot), Some((Value::Record(old), Value::Record(new))) if old != new
         ));
         let Some(reads) = KnownParts::read_by(program, expression, record) else { return true };
-        let mut slots = consumer.slots().iter().filter(|slot| self.written.contains(slot));
-        if slots.clone().any(|&slot| reads.of_slot(slot).iter().any(|&(_, part)| part.is_none())) {
-            return true;
+        let mut touched = false;
+        for &slot in consumer.slots() {
+            let Some(index) = self.written_index(slot) else { continue };
+            let read_parts = reads.of_slot(slot);
+            if read_parts.iter().any(|&(_, part)| part.is_none()) {
+                return true;
+            }
+            if !touched {
+                let Some(changed) = self.parts_at(values, index) else { return true };
+                touched = read_parts.iter().filter_map(|&(_, part)| part).any(|part| touches(values, changed, part));
+            }
         }
-        slots.any(|&slot| {
-            let Some(changed) = self.parts_of(values, slot) else { return true };
-            reads.of_slot(slot).iter().filter_map(|&(_, part)| part).any(|part| touches(values, changed, part))
-        })
+        touched
     }
 }
 

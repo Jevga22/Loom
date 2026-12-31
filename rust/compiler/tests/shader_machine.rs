@@ -892,3 +892,38 @@ fn empty_and_clipped_sprites_leave_nothing_and_an_extreme_edge_stays_sparse() {
     placed(&mut color, &mut other, [width, height], points, &corner[..3], Target::Layer(&mut layer));
     assert_eq!(colored(&layer), [(width * height - 1, [1.0, 0.0, 0.0, 1.0])].into());
 }
+
+#[test]
+fn select_and_ternary_keep_float_precision_and_widen_integer_vectors() {
+    let mut m = machine(
+        r#"LOOM_FILL(s) {
+            int n = int(u.args[0].x);
+            bool flag = u.args[1].x > 0.0;
+            float a = select(1.5, 2, !flag);
+            float b = flag ? 1.5 : n;
+            float c = flag ? n : 1.5;
+            float d = select(1.5, n, !flag);
+            return half4(a, b, c, d);
+        }"#,
+    );
+    m.set_argument(0, [2.0, 0.0, 0.0, 0.0]);
+    m.set_argument(1, [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(run_one(&mut m), [1.5, 1.5, 2.0, 1.5]);
+    m.set_argument(1, [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(run_one(&mut m), [2.0, 2.0, 1.5, 2.0]);
+
+    let mut vec_m = machine(
+        r#"LOOM_FILL(s) {
+            int n = int(u.args[0].x);
+            bool flag = u.args[1].x > 0.0;
+            int2 v = flag ? n : int2(3, 4);
+            float2 f = select(1.5, int2(3, 4), bool2(flag, !flag));
+            return half4(float2(v), f);
+        }"#,
+    );
+    vec_m.set_argument(0, [2.0, 0.0, 0.0, 0.0]);
+    vec_m.set_argument(1, [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(run_one(&mut vec_m), [2.0, 2.0, 3.0, 1.5]);
+    vec_m.set_argument(1, [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(run_one(&mut vec_m), [3.0, 4.0, 1.5, 4.0]);
+}

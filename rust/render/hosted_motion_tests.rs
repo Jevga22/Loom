@@ -313,7 +313,7 @@ fn a_row_that_the_app_presses_shrinks_and_comes_back() {
 #[test]
 fn the_app_reads_the_opacity_that_is_shown_and_a_loop_rests_in_a_quiet_window() {
     let opacity = |page: &mut Page| {
-        let answer = page.observe(&[text("shownOpacity"), plain(&[1, 0]), num(page.now)]);
+        let answer = page.observe(&[text("shownOpacity"), plain(&[1, 0])]);
         f64::from_le_bytes(answer.try_into().unwrap())
     };
     let near = |shown: f64, known: f64| assert!((shown - known).abs() < 0.001, "{shown} is not {known}");

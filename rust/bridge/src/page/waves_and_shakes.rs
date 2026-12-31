@@ -221,6 +221,28 @@ ZStack(alignment: .topLeading) {
 }
 
 #[test]
+fn a_held_or_fading_ripple_follows_the_palette() {
+    for released in [false, true] {
+        let mut stage = face(RIPPLE);
+        stage.wear(&[
+            ("accent", [1., 0., 0., 1.]),
+            ("background", [1., 0., 0., 1.]),
+        ]);
+        stage.draw(0., &[]);
+        stage.hold(1., INSIDE);
+        stage.draw(1.225, &[]);
+        if released {
+            assert_eq!(stage.let_go(1.225, INSIDE), ["tap"]);
+        }
+        stage.wear(&[("accent", [0.2, 0.4, 1., 1.])]);
+        stage.draw(1.325, &[]);
+        let wave = stage.only_wave();
+        within(wave.opacity, if released { 0.5 } else { 1. }, 0.001);
+        within(wave.radius() / reach(), 0.9613825478043176, 1e-4);
+    }
+}
+
+#[test]
 fn a_release_fades_while_the_circle_grows() {
     let mut stage = face(RIPPLE);
     stage.hold(0., INSIDE);

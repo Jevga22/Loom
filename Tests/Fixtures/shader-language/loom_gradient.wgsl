@@ -10,6 +10,7 @@ struct LoomUniforms {
     targetSize: vec2<f32>,
     origin: vec2<f32>,
     lodBias: vec2<f32>,
+    density: vec2<f32>,
 }
 
 struct LoomInstance {
@@ -41,18 +42,21 @@ fn loom_pixel(t: texture_2d<f32>, p: vec2<f32>, scale: f32) -> vec4<f32> {
     return select(vec4<f32>(0.0), textureSampleLevel(t, loom_linear, px / max(size, vec2<f32>(1.0)), 0.0), inside);
 }
 
+fn loom_covered(color: vec4<f32>) -> vec4<f32> {
+    let shown = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
+    return min(shown, vec4<f32>(shown.a));
+}
+
 struct LoomVertexOut {
     @builtin(position) position: vec4<f32>,
 }
 
 @vertex fn loom_vertex(@builtin(vertex_index) index: u32) -> LoomVertexOut {
     let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u));
-    let pixels = u.origin + corner * u.size * u.scale;
-    let clip = pixels / max(u.targetSize, vec2<f32>(1.0)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    return LoomVertexOut(vec4<f32>(clip, 0.0, 1.0));
+    return LoomVertexOut(vec4<f32>(corner * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0));
 }
 @fragment fn loom_fragment(@builtin(position) loom_frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let loom_position = (loom_frag.xy - u.origin) / u.scale;
+    let loom_position = (loom_frag.xy - u.origin) / u.density;
     var v0: vec2<f32>;
     var v1: vec4<f32>;
     var v2: vec4<f32>;
@@ -65,6 +69,6 @@ struct LoomVertexOut {
     v3 = (select(90.0f, u.args[2].x, (u.args[2].x != 0.0f)) * 0.0174533f);
     v4 = ((v0 / max(u.size, vec2<f32>(1.0f))) - 0.5f);
     v5 = clamp((dot(v4, vec2<f32>(sin(v3), (-cos(v3)))) + 0.5f), 0.0f, 1.0f);
-    return mix(v1, v2, vec4<f32>(v5));
-    return vec4<f32>();
+    return loom_covered(mix(v1, v2, vec4<f32>(v5)));
+    return loom_covered(vec4<f32>());
 }

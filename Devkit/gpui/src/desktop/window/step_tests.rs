@@ -4877,6 +4877,7 @@ fn a_reason_stays_with_its_window_and_ends_with_the_log() {
     frame_log::system::open(false);
 }
 
+mod fill_tests;
 mod inline_tests;
 mod navigation_tests;
 

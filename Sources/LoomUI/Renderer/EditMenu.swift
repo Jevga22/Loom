@@ -3,6 +3,8 @@ import Foundation
 import LoomCore
 import LoomGeometry
 #if LOOM_PORTABLE
+import CLoomBridge
+import LoomBridge
 import LoomSpelling
 import LoomUI
 #endif
@@ -197,15 +199,18 @@ extension Screen {
         let result = speller.check(page: handle, focused: true, at: offset ?? Int(max(shown.anchor, shown.caret)))
         if result.pending { page.spelling?.revision = nil }
         if result.changed { _ = page.tick() }
-        guard result.start < result.end, result.end <= shown.text.utf16.count else { return nil }
+        guard result.start < result.end, result.end <= shown.text.utf16.count, let proposal = try? LoomBridgeObject(result.word) else { return nil }
         let range = result.start..<result.end, word = (shown.text as NSString).substring(with: NSRange(range))
         let room = Int((Double(top.size.height) - EditMenu.spellingHeight) / EditMenu.row)
         let initial = EditMenu.Misspelling(range: range, word: word, guesses: [])
         let waiting = EditMenu(at: p, commands: initial.commands + EditMenu.Command.editing, enabled: [], in: top.size, rightToLeft: rightToLeft)
         openMenu = waiting
-        speller.suggestions(for: word, limit: min(TextEditorMenuPolicy.maxSpellingGuesses, max(1, room)), isWanted: { [weak self, weak panel = waiting.panel] in panel != nil && self?.openMenu?.panel === panel }) { [weak self, weak panel = waiting.panel] guesses in
-            guard let self, let panel, self.openMenu?.panel === panel else { return }
-            let miss = EditMenu.Misspelling(range: range, word: word, guesses: guesses)
+        page.guessing = { [weak self, weak page, weak panel = waiting.panel] in
+            guard let self, let page else { return }
+            guard let panel, self.openMenu?.panel === panel else { return page.guessing = nil }
+            guard let found = speller.guesses(Array(word.utf16), { speller in proposal.use { loom_editor_correction(0, $0, speller, 0, 0, 0) } }) else { return self.painter.again(1.0 / 60) }
+            page.guessing = nil
+            let miss = EditMenu.Misspelling(range: range, word: word, guesses: Array(found.dropFirst().prefix(min(TextEditorMenuPolicy.maxSpellingGuesses, max(1, room)))))
             let actions = miss.commands
             self.openMenu = EditMenu(at: p, commands: actions + EditMenu.Command.editing, enabled: enabled.union(actions).subtracting([.noGuesses]), misspelling: miss, on: self)
             RenderWindows.holding(self.top).perform { requestHostFrame(165) }

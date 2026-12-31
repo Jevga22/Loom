@@ -103,6 +103,28 @@ final class RunnerHostFunctionTests: XCTestCase {
         XCTAssertEqual(runner, live)
     }
 
+    #if canImport(AppKit) && canImport(CoreText)
+    func testTheRustRunnerHasTheLinesInkAndFontOfAText() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("loom-runner-lines-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let test = folder.appendingPathComponent("card.test.loom")
+        try """
+        test "a text function of a test" {
+            expect(count(rows()) == 2 && rows()[0].ink != nil && rows()[0].baseline > 0)
+            expect(count(ink()) == 4 && face().ascender > 0)
+        }
+        test "a text function of the screen" {
+            expect(element("rows").text == "2")
+        }
+        """.write(to: test, atomically: true, encoding: .utf8)
+        let source = "import text\nfunc rows() = text.lines(\"Wide letters and more\", 13, 80)\nfunc ink() = text.ink(\"Ag\", 13)\nfunc face() = text.font(13)\nText(\"\\(count(filter(rows(), r => r.ink != nil)))\").id(\"rows\")"
+        try source.write(to: folder.appendingPathComponent("card.loom"), atomically: true, encoding: .utf8)
+        let report = try LoomDeveloperTools().test(test)
+        XCTAssertEqual(report.passed, 2, report.summary)
+    }
+    #endif
+
     func testAnUnansweredSourceIsNamedThroughTheDeveloperTools() throws {
         let items = LoomFunction("items", kind: .source, access: .app, summary: "Items.")
         let libraries = LoomLibraries([LoomLibrary(name: "shop", summary: "Sample shop helpers.", functions: [items])])

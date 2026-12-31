@@ -1357,6 +1357,17 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             lift(page)?;
             w.byte(page.foreground_hit(Point { x: number(x)?, y: number(y)? }).ok()?.into())?;
         }
+        [Input::Text("foreground"), x, y, Input::List(ways), Input::List(missed)] => {
+            let point = Point { x: number(x)?, y: number(y)? };
+            lift(page)?;
+            let snapshot = page.snapshot().ok()?;
+            let raised = row_ways::rows(page, ways)?.into_iter().flatten()
+                .filter_map(|id| snapshot.layout.mounted_instance(id)).collect();
+            page.miss_layers(super::interaction::missed_layers(missed)?);
+            let hit = page.foreground_hit_among(point, &raised);
+            page.miss_layers(Vec::new());
+            w.byte(hit.ok()?.into())?;
+        }
         [Input::Text("takesDrops")] => w.byte(page.takes_drops().ok()?.into())?,
         [Input::Text("hostsEmitters"), Input::Bool(hosts)] => page.set_hosts_emitters(hosts),
         [Input::Text("dropShield"), x, y, width, height] => {
@@ -3146,12 +3157,16 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             };
             let stays = matches!(slide, Some(None));
             let known = live.shown_rects.iter().position(|shown| stays && shown.name == name && shown.skips_hidden == skip_hidden);
-            if slide.is_some() && Some(page.revision().ok()?) != live.presented {
+            let undrawn = slide.is_some() && Some(page.revision().ok()?) != live.presented;
+            if undrawn {
                 *reason = Reason::Pending;
                 live.presented?;
-                let f = live.shown_rects.get(known?)?.frame;
-                w.floats(&[f.x, f.y, f.width, f.height])?;
-                return Some(w.0);
+                if let Some(known) = known {
+                    let f = live.shown_rects.get(known)?.frame;
+                    w.floats(&[f.x, f.y, f.width, f.height])?;
+                    return Some(w.0);
+                }
+                if !stays { return None; }
             }
             if let Some(known) = known { live.shown_rects.remove(known); }
             let at = if slide.is_none() { page.named_instance(name)? } else { unique(&page.snapshot().ok()?, name, None, reason)? };
@@ -3162,7 +3177,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 None => page.inspected_frame(laid).ok()?,
                 Some(slide) => page.scroll_frame(laid, slide).ok()??,
             };
-            if stays {
+            if stays && !undrawn {
                 let id = page.snapshot().ok()?.session.instances().get(at as usize)?.identity;
                 if live.shown_rects.len() == SHOWN_RECTS { live.shown_rects.remove(0); }
                 live.shown_rects.push(ShownRect { name: name.to_owned(), skips_hidden: skip_hidden, id, frame: f });
@@ -3727,7 +3742,7 @@ fn decode_host_text_batch(
                                 let origin = Point { x: number(step[6])?, y: number(step[7])? };
                                 let start = steps.len();
                                 let editor = crate::find::<crate::text_editor::Kept>(integer(step[1])?)?;
-                                let mut editor = editor.try_lock().ok()?;
+                                let mut editor = editor.0.try_lock().ok()?;
                                 let (marks, inks) = editor.shown_marks(showing);
                                 let metrics = editor.layout.draw(area, scale, origin, &marks, &inks, &mut steps)?;
                                 if matches!(step[8], Input::Null) {
@@ -4823,6 +4838,102 @@ VStack { Rect().frame(width: 40, height: 30).id("row").disabled(locked) }.disabl
         assert!(crate::free(id));
     }
 
+    fn anchor_the_app_asks_for(source: &str, name: &str, forget: Option<Input<'static>>) -> Option<[f64; 4]> {
+        use loom_runtime::{model::SlotId, session::Event};
+        let id = test_page(source);
+        let handle = find::<PageHandle>(id).unwrap();
+        let change = |events: &[Event<'static>]| {
+            let mut guard = handle.lock().unwrap();
+            let live = guard.as_mut().unwrap();
+            let surface = live.surface;
+            super::super::perform(live, surface, events, &[], super::super::Output::Advance).unwrap();
+        };
+        change(&[]);
+        assert!(crate::page_presented(id, crate::with_page_snapshot(id, |s| s.revision).unwrap()));
+        if let Some(value) = forget { change(&[Event::Set(SlotId(0), value)]); }
+        let rect = query(id, &[Input::Text("rect"), Input::Text(name), Input::Bool(false), Input::Null, Input::Double(0.)])
+            .map(|rect| [0, 8, 16, 24].map(|at| f64::from_le_bytes(rect[at..at + 8].try_into().unwrap())));
+        assert!(crate::free(id));
+        rect
+    }
+
+    #[test]
+    fn a_profile_header_shape_is_found_by_the_menu_that_changes_the_page_first() {
+        let rect = anchor_the_app_asks_for(r#"state headerMenu = -1
+            component Action(b) {
+                ZStack(alignment: .topLeading) {
+                    ZStack { Rect().frame(width: 20, height: 20) }.frame(width: 54, height: 54)
+                        .glass(radius: 27, shadow: true, border: true, interactive: true, ancestorPress: true)
+                        .id("peerHeader:action:" + b + ":shape")
+                }.frame(width: 60, height: 80)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                for b in ["2:more"] key b { Action(b: b).tapOnPress().id("peerHeader:action:" + b) }
+                Spacer()
+            }.fillWidth().fillHeight()"#, "peerHeader:action:2:more:shape", Some(Input::Int(0)));
+        assert_eq!(rect.map(|r| [r[2], r[3]]), Some([54., 54.]));
+    }
+
+    #[test]
+    fn a_compose_button_is_found_by_the_menu_that_forgets_it_first() {
+        let rect = anchor_the_app_asks_for(r#"state menuButton = "header-control"
+            VStack { Rect().frame(width: 34, height: 34).id("header-control") }"#, "header-control", Some(Input::Null));
+        assert_eq!(rect.map(|r| [r[2], r[3]]), Some([34., 34.]));
+    }
+
+    #[test]
+    fn a_news_more_button_is_found_by_its_menu() {
+        let rect = anchor_the_app_asks_for(r#"HStack { Rect().frame(width: 32, height: 32).id("more").tapOnPress() }"#, "more", None);
+        assert_eq!(rect.map(|r| [r[2], r[3]]), Some([32., 32.]));
+    }
+
+    #[test]
+    fn a_gift_actions_button_is_found_by_its_menu() {
+        let rect = anchor_the_app_asks_for(r#"state menuMotion = false
+            ZStack { ZStack { Rect().frame(width: 30, height: 30).opacity(menuMotion ? 0 : 1).tapOnPress().id("actionsButton") } }"#, "actionsButton", None);
+        assert_eq!(rect.map(|r| [r[2], r[3]]), Some([30., 30.]));
+    }
+
+    #[test]
+    fn a_community_header_button_is_found_by_its_menu() {
+        let rect = anchor_the_app_asks_for(r#"component Button(id) { Rect().frame(width: 36, height: 36).id(id) }
+            VStack { Button(id: "header-more") }"#, "header-more", None);
+        assert_eq!(rect.map(|r| [r[2], r[3]]), Some([36., 36.]));
+    }
+
+    #[test]
+    fn a_place_read_between_frames_is_not_kept_as_the_shown_one() {
+        use loom_runtime::{model::SlotId, session::Event};
+        let id = test_page(r#"state step = 0
+            VStack(alignment: .leading, spacing: 0) {
+                Rect().frame(width: 10, height: 10 + step * 10)
+                Rect().frame(width: 34, height: 34).id("button")
+                Spacer()
+            }.fillWidth().fillHeight()"#);
+        let handle = find::<PageHandle>(id).unwrap();
+        let change = |events: &[Event<'static>]| {
+            let mut guard = handle.lock().unwrap();
+            let live = guard.as_mut().unwrap();
+            let surface = live.surface;
+            super::super::perform(live, surface, events, &[], super::super::Output::Advance).unwrap();
+        };
+        let step = |to| change(&[Event::Set(SlotId(0), Input::Int(to))]);
+        let top = || query(id, &[Input::Text("rect"), Input::Text("button"), Input::Bool(false), Input::Null, Input::Double(0.)])
+            .map(|rect| f64::from_le_bytes(rect[8..16].try_into().unwrap()));
+        let present = || assert!(crate::page_presented(id, crate::with_page_snapshot(id, |s| s.revision).unwrap()));
+        change(&[]);
+        present();
+        step(1);
+        assert_eq!(top(), Some(20.));
+        step(2);
+        assert_eq!(top(), Some(30.));
+        present();
+        assert_eq!(top(), Some(30.));
+        step(3);
+        assert_eq!(top(), Some(30.));
+        assert!(crate::free(id));
+    }
+
     #[test]
     fn named_queries_follow_display_geometry_and_visibility() {
         let id = test_page(r#"ZStack {
@@ -5671,6 +5782,46 @@ fn keyboard_row_uses_the_key_and_preserves_the_previous_height() {
     assert_eq!(answer.len(), 12);
     assert_eq!(answer[..8], identity.to_le_bytes());
     assert_eq!(answer[8..], 0u32.to_le_bytes());
+    assert!(crate::free(id));
+}
+
+#[test]
+fn a_named_raised_view_is_hit_where_it_is_painted() {
+    let id = super::motion_tests::test_page(r##"
+        ZStack(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                Rect().fill("#ff0000").frame(width: 40, height: 40).margin(leading: 180)
+                Rect().fill("#00ff00").frame(width: 40, height: 40).hitThrough()
+            }.frame(width: 100, height: 100).clip()
+            Rect().fill("#0000ff").frame(width: 40, height: 40).offset(x: 30, y: 140)
+            ZStack { Spacer() }.frame(width: 40, height: 40).margin(leading: 200, top: 100).onLongPress { emit("long") }
+            ZStack { Spacer() }.frame(width: 40, height: 40).margin(leading: 250, top: 100)
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) { Rect().fill("#000000").frame(width: 250, height: 40) }
+            }.frame(width: 100, height: 40).margin(leading: 100, top: 40)
+        }.frame(width: 300, height: 200)
+    "##);
+    let (nodes, identities) = super::with_page_snapshot(id, |s| {
+        let all = s.session.instances();
+        (all.iter().map(|i| i64::from(i.node.0)).collect::<Vec<_>>(), all.iter().map(|i| i.identity.0 as i64).collect::<Vec<_>>())
+    }).unwrap();
+    let way = |chain: &[usize]| chain.iter().flat_map(|&at| [Input::Int(nodes[at]), Input::Int(0), Input::Null]).collect::<Vec<_>>();
+    let ask = |chain: &[usize], x, y, missed: &[Input<'_>]| {
+        let way = way(chain);
+        query(id, &[Input::Text("foreground"), Input::Double(x), Input::Double(y), Input::List(&[Input::List(&way)]), Input::List(missed)]).unwrap()[0]
+    };
+    assert_eq!(ask(&[0, 1, 2], 190., 10., &[]), 0, "clipped by its parent");
+    assert_eq!(ask(&[0, 1, 3], 10., 10., &[]), 0, "lets the pointer through");
+    assert_eq!(ask(&[0, 4], 50., 150., &[]), 1, "where the offset draws it");
+    assert_eq!(ask(&[0, 4], 10., 10., &[]), 0);
+    assert_eq!(ask(&[0], 50., 150., &[]), 1, "something in the named view");
+    assert_eq!(ask(&[0, 5], 220., 120., &[]), 1, "a container with a gesture is painted");
+    assert_eq!(ask(&[0, 7], 270., 120., &[]), 0, "a bare container is not");
+    assert_eq!(ask(&[0, 9], 150., 60., &[]), 1, "content inside a scroll view");
+    assert_eq!(ask(&[0, 9], 270., 60., &[]), 0, "a scroll view paints nothing outside its frame");
+    assert_eq!(ask(&[0, 4], 50., 150., &[Input::Int(identities[4])]), 0, "its host layer declines the point");
+    assert_eq!(ask(&[0, 4], 50., 150., &[]), 1, "declined layers last one question");
+    assert_eq!(query(id, &[Input::Text("foreground"), Input::Double(50.), Input::Double(150.), Input::List(&[]), Input::List(&[])]), Some(vec![0]));
     assert!(crate::free(id));
 }
 

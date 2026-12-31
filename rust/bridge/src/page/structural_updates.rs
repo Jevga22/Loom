@@ -57,6 +57,20 @@ fn suppressed_rows_take_their_new_places_without_requesting_frames() {
             assert!(top > 0. && top < 20.);
         }
         assert_eq!((first.is_none(), middle.is_none()), (suppress, suppress), "{first:?} {middle:?} {top}");
+        let part = if suppress { 1. } else { eased(0.5) };
+        for (row, from) in [("1", 0.), ("2", 20.), ("3", 40.)] {
+            within(stage.look(row).frame.y, from + 20. * part, 1e-6);
+        }
+        if suppress {
+            stage.animate(ease(1.));
+            let more = numbers([8, 9, 1, 2, 3]);
+            assert!(stage.draw(2., &[("items", List(&more))]).is_some());
+            assert_eq!((stage.look("1").frame.y, stage.placed("1")), (20., 40.));
+            assert!(stage.draw(2.5, &[]).is_some());
+            within(stage.look("1").frame.y, 20. + 20. * eased(0.5), 1e-6);
+            assert_eq!(stage.draw(3., &[]), None);
+            assert_eq!(stage.look("1").frame.y, 40.);
+        }
     }
 }
 
@@ -74,6 +88,18 @@ fn rows_slide_when_a_row_is_added_removed_or_resized() {
         assert_eq!(stage.draw(3., &[]), None);
         assert!(!stage.look("2").covers);
     }
+}
+
+#[test]
+fn every_old_row_starts_where_it_was_when_a_row_comes_above() {
+    let mut stage = structural(LIST);
+    stage.draw(1., &[("items", List(&numbers([9, 1, 2, 3])))]);
+    let rows = ["1", "2", "3"];
+    assert_eq!(
+        rows.map(|row| (stage.look(row).frame.y, stage.placed(row))),
+        [(0., 20.), (20., 40.), (40., 60.)]
+    );
+    assert_eq!((stage.look("9").frame.y, stage.placed("9")), (0., 0.));
 }
 
 #[test]

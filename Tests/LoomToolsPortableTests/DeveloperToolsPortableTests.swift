@@ -16,7 +16,7 @@ final class DeveloperToolsPortableTests: XCTestCase {
         try fixture.write(to: file, atomically: true, encoding: .utf8)
         try mock?.write(to: folder.appendingPathComponent("screen.mock.json"), atomically: true, encoding: .utf8)
         let registry = LoomLibraries.standard
-        let report = try LoomDeveloperTools().test(fixture: file, document: LoomCompiler.compile(screen, libraries: registry), registry: registry, invoke: invoke, filter: filter)
+        let report = try LoomDeveloperTools().runnerTest(fixture: file, source: screen, registry: registry, invoke: invoke?.arguments.first, filter: filter)
         return Dictionary(uniqueKeysWithValues: report.tests.map { ($0.name, $0.error ?? "") })
     }
 
@@ -124,7 +124,7 @@ final class DeveloperToolsPortableTests: XCTestCase {
         XCTAssertEqual(Value(json: ["on": true, "one": 1, "half": 0.5] as [String: Any]), .record(["on": .bool(true), "one": .int(1), "half": .double(0.5)]))
     }
 
-    func testStepsThatNeedAScreenSayWhichOne() throws {
+    func testStepsThatUseAScreenRun() throws {
         let screen = #"""
         state picked = 0
         state rows = [1, 2]
@@ -142,7 +142,7 @@ final class DeveloperToolsPortableTests: XCTestCase {
         test "move" { move("row-2", to: 0) }
         """)
         XCTAssertEqual(errors.keys.sorted(), ["focus", "key", "menu", "move", "select"])
-        XCTAssertEqual(Set(errors.values), ["this step needs a screen of LoomDesktop, and the view has none"])
+        XCTAssertEqual(Set(errors.values), [""], "\(errors)")
     }
 
     func testThemeFoldersAreWrittenAndReadBack() throws {
@@ -155,16 +155,6 @@ final class DeveloperToolsPortableTests: XCTestCase {
         XCTAssertEqual([read.name, read.theme.fontSizes["body"]?.1, "\(read.theme.fontSizes["body"]?.0 ?? 0)"], ["day", "medium", "13.5"])
         XCTAssertEqual(read.theme.colors["veil"], LoomTheme.rgb(0, 128.0 / 255))
         XCTAssertNil(LoomTheme(exported: ["isDark": true]))
-    }
-
-    func testSharedFixtureLoadingHelpers() throws {
-        let fixture = folder.appendingPathComponent("chat.test.loom")
-        try "".write(to: fixture, atomically: true, encoding: .utf8)
-        XCTAssertThrowsError(try LoomTestReport.loadFixture(fixture)) { XCTAssertEqual("\($0)", "expected at least one test") }
-        try "test \"Send Message\" { expect(true) }\ntest \"Scroll List\" { expect(true) }".write(to: fixture, atomically: true, encoding: .utf8)
-        let blocks = try LoomTestReport.loadFixture(fixture)
-        XCTAssertEqual([nil, "", "send", "missing"].map { LoomTestReport.filterCases(blocks, filter: $0).count }, [2, 2, 1, 0])
-        XCTAssertEqual(["chat.test.loom", "chat.mock.json"].map { LoomTestReport.fixtureScreen(for: folder.appendingPathComponent($0)).lastPathComponent }, ["chat.loom", "chat.loom"])
     }
 }
 #endif

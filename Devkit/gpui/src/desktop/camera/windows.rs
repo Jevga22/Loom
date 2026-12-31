@@ -1,3 +1,4 @@
+use super::super::capture_devices::link_of_camera;
 use super::{ACCESS, Camera, FAILED, LoomCameraFrame, REMOVED, STALL, WAIT};
 use ::windows::{
     Foundation::{IPropertyValue, TypedEventHandler},
@@ -40,13 +41,14 @@ const OPENING: Duration = Duration::from_secs(10);
 #[ffi_export]
 pub fn loom_camera_start(
     id: u32,
-    link: char_p::Ref<'_>,
+    device: char_p::Ref<'_>,
     frame: extern "C" fn(u32, LoomCameraFrame, c_slice::Raw<u8>),
     finish: extern "C" fn(u32, u32),
 ) {
     let camera = Camera { id, frame, finish };
-    let link = link.to_str().to_owned();
-    if !camera.start(move || camera.open(&link).map_or_else(|error| status(error.code()), |()| 0)) {
+    let device = device.to_str().to_owned();
+    let open = move || link_of_camera(&device).map_or(REMOVED, |link| camera.open(&link).map_or_else(|error| status(error.code()), |()| 0));
+    if !camera.start(open) {
         camera.end(FAILED);
     }
 }
@@ -318,6 +320,22 @@ mod tests {
         let (luma, colors) = nv12.split_at(24);
         let every_other = |start| colors.iter().copied().skip(start).step_by(2).collect::<Vec<_>>();
         assert_eq!(planar(nv12.clone()), [luma, &every_other(0), &every_other(1)].concat());
+    }
+
+    #[test]
+    fn an_unknown_id_opens_no_camera_and_says_that_it_is_gone() {
+        static ENDED: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
+        extern "C" fn frame(_: u32, _: LoomCameraFrame, _: c_slice::Raw<u8>) {}
+        extern "C" fn finish(id: u32, failure: u32) {
+            ENDED.lock().unwrap().push((id, failure));
+        }
+        let id = u32::MAX - 100;
+        loom_camera_start(id, char_p::new("loom-no-such-camera").as_ref(), frame, finish);
+        let started = Instant::now();
+        while ENDED.lock().unwrap().is_empty() && started.elapsed() < STALL {
+            std::thread::sleep(WAIT);
+        }
+        assert_eq!(*ENDED.lock().unwrap(), [(id, REMOVED)]);
     }
 
     #[test]

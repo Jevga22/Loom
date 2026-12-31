@@ -217,6 +217,33 @@ extension LoomRustSession {
     }
 }
 
+extension LoomMacDisplay {
+    func bindShaders(passthrough: Bool = false) -> () -> Void {
+        blurLayer = { radius, scale, rect, flags, contentsScale, list in
+            let layer = LoomLayer(), within = rect.isEmpty ? nil : SIMD4<Float>(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height))
+            layer.contentsScale = contentsScale
+            let shader = layer.beginShading()
+            shader.name = "identity"; shader.software = LoomShaders.softwarePasses
+            let pass = LoomShaderPass(name: nil, radius: Float(radius.width), radiusY: Float(radius.height),
+                                      scale: Float(scale.width), scaleY: Float(scale.height), extendsEdges: flags & 1 != 0, within: within, linearLight: flags & 2 != 0)
+            shader.setList(list, passes: [pass])
+            return layer
+        }
+        var inputs: [LoomShaderState] = []
+        shaderSource = { layer in
+            if let shader = (layer as? LoomLayer ?? layer.sublayers?.first as? LoomLayer)?.shader {
+                inputs.append(shader)
+                return shader.source
+            }
+            return passthrough ? layer : nil
+        }
+        return {
+            for shader in inputs.reversed() where shader.owner?.superlayer != nil { shader.refresh(firstFrame: true) }
+            inputs.removeAll(keepingCapacity: true)
+        }
+    }
+}
+
 private extension LoomMacDisplay {
     func bindPageLayers() -> () -> Void {
         var masks: [LoomCaptureMask] = []
@@ -232,26 +259,7 @@ private extension LoomMacDisplay {
         }
         detachInline = { ($0 as? LoomInlineEmoji)?.removeAll() }
         bindDeferredPaint = { TextRasterizer.shared.bindDeferred($0, to: $1) }
-        blurLayer = { radius, scale, rect, flags, contentsScale, list in
-            let layer = LoomLayer(), within = rect.isEmpty ? nil : SIMD4<Float>(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height))
-            layer.contentsScale = contentsScale
-            let shader = layer.beginShading()
-            shader.name = "identity"; shader.software = LoomShaders.softwarePasses
-            let pass = LoomShaderPass(name: nil, radius: Float(radius.width), radiusY: Float(radius.height),
-                                      scale: Float(scale.width), scaleY: Float(scale.height), extendsEdges: flags & 1 != 0, within: within, linearLight: flags & 2 != 0)
-            shader.setList(list, passes: [pass])
-            return layer
-        }
-        var inputs: [LoomShaderState] = []
-        shaderSource = { layer in
-            guard let shader = (layer as? LoomLayer ?? layer.sublayers?.first as? LoomLayer)?.shader else { return nil }
-            inputs.append(shader)
-            return shader.source
-        }
-        return {
-            for shader in inputs.reversed() where shader.owner?.superlayer != nil { shader.refresh(firstFrame: true) }
-            inputs.removeAll(keepingCapacity: true)
-        }
+        return bindShaders()
     }
 }
 
@@ -369,7 +377,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     var shownContent: CALayer? { isLive ? root : nil }
     private var isTicking = false
     private var routesChanged = false
-    private var hosted: [Hosted] = [], pinnedLayers: [UInt64: CALayer] = [:]
+    private var hosted: [Hosted] = []
     private final class Fill {
         weak var element: Element?
         let layer = CALayer()
@@ -761,7 +769,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         if kind == .text {
             guard s.isDirectText else { return nil }
             let color = theme.color(foreground, default: "text"), revealed = textFlags & 1 != 0, space = renderer.space
-            let entry = page?.isLive != false || s.pushesContent || s.keepsShownText ? nil : page?.openingText(text.key(s, font: font, foreground: foreground))
+            let entry = page?.isLive != false || s.pushesContent || s.keepsShownText || s.glyphRange != .null ? nil : page?.openingText(text.key(s, font: font, foreground: foreground))
             func paint(_ image: CGImage?, _ gravity: CALayerContentsGravity) -> Any { LoomMacPaintImage(image, scale, gravity, false, ImageLayer.fullCenter, true) }
             if textFlags & 16 == 0, let hit = entry?.raster, hit.size == size, hit.scale == scale, hit.color == color, hit.image.colorSpace == space, (!TextLayer.drawsIntoStores || renderer.prefersSharedTextRasters), !LoomRasterSpace.isChromatic(color) { return paint(hit.image, hit.gravity) }
             let box = entry.flatMap { text.reuse($0.boxes, maxWidth: size.width) } ?? text.box(s, font: font, foreground: foreground, maxWidth: size.width)
@@ -1229,7 +1237,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     }
 
     func adoptRustScrolls() {
-        if !pinnedLayers.isEmpty { showPinned() }
+        if view.runtime.document.hasRowPins, let pins = view.rowPins, !pins.layers.isEmpty { pins.show(on: display) }
         for place in places { place.adopt() }
     }
 
@@ -1491,16 +1499,16 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         guard let page, var reply = observe([.string("namedLayer"), target]), let key = reply.integer(8),
               let node = reply.integer(4), let name = reply.integer(4) else { return [] }
         if LoomFlights.landings.contains(where: { $0.view === view && $0.identity == key }) { return [] }
-        if let layer = pinnedLayers[key] { return [layer] }
+        if let layer = view.rowPins?.layers[key] { return [layer] }
         return display.layers(page: page.id, node: UInt32(node), ordinal: UInt32(name))
     }
 
     func pinnedLayer(of element: Element) -> CALayer? {
         guard element.style.rowPin != .null else { return nil }
-        if let pair = pinnedLayers.first(where: { view.runtime.projectedElement(instance: $0.key) === element }) { return pair.value }
+        if let pair = view.rowPins?.layers.first(where: { view.runtime.projectedElement(instance: $0.key) === element }) { return pair.value }
         if !element.style.id.isEmpty, var reply = observe([.string("namedLayer"), .string(element.style.id)]),
            let id = reply.integer(8), let node = reply.integer(4), let ordinal = reply.integer(4) {
-            return pinnedLayers[id] ?? display.pinnedLayer(node: UInt32(node), ordinal: UInt32(ordinal))
+            return view.rowPins?.layers[id] ?? display.pinnedLayer(node: UInt32(node), ordinal: UInt32(ordinal))
         }
         var layer: CALayer?
         forEachName(where: { $0 === element }) { layer = display.pinnedLayer(node: UInt32(bitPattern: $0.node), ordinal: $1) }
@@ -1793,7 +1801,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         }
         guard pins.changed || plugin.transition != nil || plugin.glide == nil && !plugin.follower.isEmpty else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        showPinned(rebind: pins.reset)
+        plugin.show(on: display, rebind: pins.reset)
         CATransaction.commit()
         if !view.renderer.playingHosts.isEmpty { view.scheduleInlinePlayback() }
         if !mediaPins.isEmpty { mediaStale = true; _ = placeMediaSlots() }
@@ -1860,36 +1868,14 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         }
     }
 
-    private func showPinned(rebind: Bool = true) {
-        guard let plugin = view.plugin(LoomRowPins.self) else { return }
-        let pins = plugin.changes
-        if rebind {
-            let old = pinnedLayers
-            pinnedLayers = pins.layers.compactMapValues { display.pinnedLayer(node: $0.node, ordinal: $0.ordinal) }
-            for (id, layer) in old where pinnedLayers[id] !== layer {
-                plugin.follower.stop(layer)
-                if !pinnedLayers.values.contains(layer) { display.placePin(layer, at: 0, fixed: true) }
-            }
+    func movePin(_ id: UInt64, _ move: LoomPinLayers.Movement, shift: CGFloat, plugin: LoomRowPins) {
+        if !view.rustDeferredLayout, let element = view.runtime.projectedElement(instance: id) {
+            view.refreshTransform(element)
+            if !view.rustScrollSurface, let layer = element.renderObject as? CALayer { plugin.apply(move, to: layer, shift: shift) }
         }
-        if plugin.glide == nil, !plugin.follower.isEmpty { plugin.follower.stopAll() }
-        for (id, layer) in pinnedLayers where rebind || pins.movements[id] != nil {
-            guard let pin = pins.layers[id] else { continue }
-            display.placePin(layer, at: pin.local, fixed: pin.fixed)
+        for (key, control) in view.natives where mediaPins[key] == id {
+            if let layer = control.view.layer { plugin.apply(move, to: layer, shift: shift) }
         }
-        display.scrollPins(pins.offset)
-        for (id, move) in pins.movements {
-            guard let shift = pins.shift(id) else { continue }
-            if let layer = pinnedLayers[id] { plugin.apply(move, to: layer, shift: shift) }
-            if !view.rustDeferredLayout, let element = view.runtime.projectedElement(instance: id) {
-                view.refreshTransform(element)
-                if !view.rustScrollSurface, let layer = element.renderObject as? CALayer { plugin.apply(move, to: layer, shift: shift) }
-            }
-            for (key, control) in view.natives where mediaPins[key] == id {
-                if let layer = control.view.layer { plugin.apply(move, to: layer, shift: shift) }
-            }
-        }
-        if plugin.transition != nil { plugin.finish() }
-        pins.presented()
     }
 
     private var spokenSurface: LoomSpokenSurface { .init(bounds: .init(view.visibleRect), shown: shown, slide: slid.map(UInt32.init) ?? .max) }
@@ -2027,7 +2013,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         forgetMediaSlots()
         liftHost?.removeFromSuperview()
         liftHost = nil
-        pinnedLayers.removeAll()
+        view.rowPins?.layers.removeAll()
         placeFields(inRust: false)
         moveLayers.removeAll(); capturedMoves = false
         hasRowDrag = false
@@ -2742,7 +2728,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         if next != opening {
             let sameDocument = opening?.document == next.document; opening = next
             guard open() else { return fail("open", reason) }
-            if !sameDocument { places = []; pinnedLayers.removeAll(); pageStrips.removeAll() }
+            if !sameDocument { places = []; view.rowPins?.layers.removeAll(); pageStrips.removeAll() }
             if deferred, !sameDocument { guard distances(&elements, adoptOffset: true) != nil else { return fail("scroll", reason) } }
             else if !settleScrolls(&elements) { return fail("scroll", reason) }
         } else {
@@ -2786,7 +2772,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         }
         moveRows()
         lift(lifted, on: page.id)
-        flashArrival(); showBounce(); showRoutes(); showPinned(); placeFields(inRust: true); placeHostedLayers()
+        flashArrival(); showBounce(); showRoutes(); view.rowPins?.show(on: display); placeFields(inRust: true); placeHostedLayers()
         paintSwift(opacity: 0); paintBackground(shown: true)
         if !isLive { LoomRustFallbacks.noteLive(runtime.document.rustSignature) }
         view.readNativeState(page)

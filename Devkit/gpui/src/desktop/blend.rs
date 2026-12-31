@@ -97,18 +97,18 @@ pub fn area(bounds: Bounds<Pixels>, scale: f32) -> Option<Bounds<ScaledPixels>> 
     (!area.is_empty()).then_some(area)
 }
 
-pub(super) fn paint_effect(shader: EffectShader, vertex: &'static str, fragment: &'static str, area: Bounds<ScaledPixels>, bindings: Vec<EffectBinding>, window: &mut Window) {
-    window.paint_backdrop_effect(Rc::new(BackdropEffect {
+pub(super) fn drawing(shader: EffectShader, vertex: &'static str, fragment: &'static str, area: Bounds<ScaledPixels>, bindings: Vec<EffectBinding>) -> BackdropEffect {
+    BackdropEffect {
         bounds: area,
         textures: Vec::new(),
         steps: vec![EffectStep::Draw { shader, vertex, fragment, bindings, target: EffectTarget::Frame, blend: EffectBlend::SourceOver, vertices: 0..3, area: Some(area) }],
-    }));
+    }
 }
 
 fn draw(shader: EffectShader, fragment: &'static str, area: Bounds<ScaledPixels>, params: Vec<f32>, extra: impl IntoIterator<Item = EffectBinding>, window: &mut Window) {
     let mut bindings = vec![EffectBinding::FramePixel, EffectBinding::Uniform(params.into())];
     bindings.extend(extra);
-    paint_effect(shader, "blend_vert", fragment, area, bindings, window);
+    window.paint_backdrop_effect(Rc::new(drawing(shader, "blend_vert", fragment, area, bindings)));
 }
 
 pub(super) fn gradient_axis(angle: f32, width: f32, height: f32) -> (f32, f32, f32) {

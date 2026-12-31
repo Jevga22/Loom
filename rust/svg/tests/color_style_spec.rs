@@ -241,3 +241,161 @@ fn gradient_color_interpolation_explicit_values_still_override() {
     assert_eq!(read("", "color-interpolation='linearRGB'"), linear);
     assert_eq!(read("", "color-interpolation='unset'"), srgb);
 }
+
+#[test]
+fn paint_unset_inherits_or_resets_without_warnings() {
+    let compile_rect = |svg: &str| {
+        let out = compile(svg, &Limits::APP).unwrap();
+        let node = out
+            .vector
+            .nodes
+            .into_iter()
+            .find(|n| !n.group)
+            .unwrap();
+        (node, out.warnings)
+    };
+    let mut wrong = Vec::new();
+    for (name, svg, expected_fill, expected_stroke) in [
+        (
+            "fill_attr",
+            "<svg viewBox='0 0 10 10'><g fill='red'><rect width='4' height='4' fill='unset'/></g></svg>",
+            Color(0xff00_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "fill_attr_mixed_case_ws",
+            "<svg viewBox='0 0 10 10'><g fill='red'><rect width='4' height='4' fill=' UnSeT '/></g></svg>",
+            Color(0xff00_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "fill_inline_overrides_attr",
+            "<svg viewBox='0 0 10 10'><g fill='red'><rect width='4' height='4' fill='blue' style='fill:unset'/></g></svg>",
+            Color(0xff00_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "fill_inline_overrides_earlier",
+            "<svg viewBox='0 0 10 10'><g fill='red'><rect width='4' height='4' style='fill:blue;fill:unset'/></g></svg>",
+            Color(0xff00_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "fill_inline_respects_important",
+            "<svg viewBox='0 0 10 10'><g fill='red'><rect width='4' height='4' style='fill:blue!important;fill:unset'/></g></svg>",
+            Color(0x0000_ffff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "fill_stylesheet",
+            "<svg viewBox='0 0 10 10'><style>rect{fill:blue} .u{fill:unset}</style><g fill='red'><rect width='4' height='4' class='u'/></g></svg>",
+            Color(0xff00_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "fill_inline_important_overrides_sheet",
+            "<svg viewBox='0 0 10 10'><style>rect{fill:blue!important}</style><g fill='red'><rect width='4' height='4' style='fill:unset!important'/></g></svg>",
+            Color(0xff00_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "fill_root_default",
+            "<svg viewBox='0 0 10 10' fill='unset'><rect width='4' height='4'/></svg>",
+            Color(0x0000_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "stroke_attr",
+            "<svg viewBox='0 0 10 10'><g stroke='blue'><rect width='4' height='4' stroke='unset'/></g></svg>",
+            Color(0x0000_00ff),
+            Color(0x0000_ffff),
+        ),
+        (
+            "stroke_inline_overrides_attr",
+            "<svg viewBox='0 0 10 10'><g stroke='blue'><rect width='4' height='4' stroke='red' style='stroke:unset'/></g></svg>",
+            Color(0x0000_00ff),
+            Color(0x0000_ffff),
+        ),
+        (
+            "stroke_stylesheet",
+            "<svg viewBox='0 0 10 10'><style>rect{stroke:red} .u{stroke:unset}</style><g stroke='blue'><rect width='4' height='4' class='u'/></g></svg>",
+            Color(0x0000_00ff),
+            Color(0x0000_ffff),
+        ),
+        (
+            "stroke_inline_important_overrides_sheet",
+            "<svg viewBox='0 0 10 10'><style>rect{stroke:red!important}</style><g stroke='blue'><rect width='4' height='4' style='stroke:unset!important'/></g></svg>",
+            Color(0x0000_00ff),
+            Color(0x0000_ffff),
+        ),
+        (
+            "stroke_root_default",
+            "<svg viewBox='0 0 10 10' stroke='unset'><rect width='4' height='4'/></svg>",
+            Color(0x0000_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "color_inline_overrides_attr",
+            "<svg viewBox='0 0 10 10'><g color='red'><rect width='4' height='4' color='blue' style='color:unset' fill='currentColor'/></g></svg>",
+            Color(0xff00_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "color_stylesheet",
+            "<svg viewBox='0 0 10 10'><style>rect{color:blue} .u{color:unset}</style><g color='red'><rect width='4' height='4' class='u' fill='currentColor'/></g></svg>",
+            Color(0xff00_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+        (
+            "color_inline_important_overrides_sheet",
+            "<svg viewBox='0 0 10 10'><style>rect{color:blue!important}</style><g color='red'><rect width='4' height='4' style='color:unset!important' fill='currentColor'/></g></svg>",
+            Color(0xff00_00ff),
+            loom_svg::vector::Paint::None,
+        ),
+    ] {
+        let (node, warnings) = compile_rect(svg);
+        if node.fill != expected_fill || node.stroke != expected_stroke || !warnings.is_empty() {
+            wrong.push(format!(
+                "{name}: fill={:?} stroke={:?} warnings={warnings:?}",
+                node.fill, node.stroke
+            ));
+        }
+    }
+    for (name, svg) in [
+        (
+            "stop_color_attr",
+            "<svg viewBox='0 0 10 10'><defs><linearGradient id='g'><stop stop-color='unset'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='10' height='10' fill='url(#g)'/></svg>",
+        ),
+        (
+            "stop_color_inline_overrides_attr",
+            "<svg viewBox='0 0 10 10'><defs><linearGradient id='g'><stop stop-color='red' style='stop-color:unset'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='10' height='10' fill='url(#g)'/></svg>",
+        ),
+        (
+            "stop_color_stylesheet",
+            "<svg viewBox='0 0 10 10'><style>.a{stop-color:red} .u{stop-color:unset}</style><defs><linearGradient id='g'><stop class='a u'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='10' height='10' fill='url(#g)'/></svg>",
+        ),
+        (
+            "stop_color_inline_important_overrides_sheet",
+            "<svg viewBox='0 0 10 10'><style>.a{stop-color:red!important}</style><defs><linearGradient id='g'><stop class='a' style='stop-color:unset!important'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='10' height='10' fill='url(#g)'/></svg>",
+        ),
+        (
+            "stop_color_parent_unset_with_inherit",
+            "<svg viewBox='0 0 10 10'><defs stop-color='red'><linearGradient id='g' stop-color='unset'><stop stop-color='inherit'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='10' height='10' fill='url(#g)'/></svg>",
+        ),
+    ] {
+        let out = compile(svg, &Limits::APP).unwrap();
+        let colors = &out.vector.gradients[0].colors;
+        if colors != &[0x0000_00ff, 0x0000_ffff] || !out.warnings.is_empty() {
+            wrong.push(format!("{name}: colors={colors:08x?} warnings={:?}", out.warnings));
+        }
+    }
+    let bad = compile(
+        "<svg viewBox='0 0 10 10'><linearGradient id='g'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient><g fill='#0f0'><rect width='4' height='4' fill='url(#g) unset'/></g></svg>",
+        &Limits::APP,
+    )
+    .unwrap();
+    if bad.warnings != ["unknown paint url(#g) unset"] {
+        wrong.push(format!("url_fallback_unset: warnings={:?}", bad.warnings));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

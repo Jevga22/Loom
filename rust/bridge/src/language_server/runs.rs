@@ -1,4 +1,5 @@
-//! The runner in a host's own process: the tests, component contracts and budgets of a page.
+//! The runner in a host's own process: the tests, component contracts, budgets and layout tasks of
+//! a page.
 
 use loom_compiler::{
     Prelude, Value,
@@ -99,8 +100,9 @@ fn function_request(name: &str, args: &[Value]) -> Option<Vec<u8>> {
 }
 
 thread_local! {
-    /// The page whose host measures the runner's text, and the way to the thread that may ask it.
-    static MEASURING: std::cell::RefCell<Option<(Sender<Question>, u64)>> = const { std::cell::RefCell::new(None) };
+    /// The pages whose host measures the runner's text, in a light and in a dark scenario, and the
+    /// way to the thread that may ask them.
+    static MEASURING: std::cell::RefCell<Option<(Sender<Question>, [u64; 2])>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A text question of the runner's measurer, taken to the thread that made the request.
@@ -112,9 +114,16 @@ extern "C" fn relay(page: u64, kind: u32, request: u64, _: usize) {
     }
 }
 
-fn measurer(_: &Scenario) -> Box<dyn LayoutHost> {
-    let page = MEASURING.with_borrow(|held| held.as_ref().map_or(0, |held| held.1));
-    crate::page::measurer(crate::page::host::Asker::new(page, relay))
+fn measurer(scenario: &Scenario) -> Box<dyn LayoutHost> {
+    let dark = scenario.theme.as_deref() == Some("dark");
+    let page = MEASURING.with_borrow(|held| held.as_ref().map_or(0, |held| held.1[usize::from(dark)]));
+    crate::page::measurer(crate::page::host::Asker::new(page, relay), pictured)
+}
+
+/// The size of a picture of the host's theme, which the host's page knows.
+fn pictured(name: &str, dark: bool) -> Option<[f64; 2]> {
+    let page = MEASURING.with_borrow(|held| held.as_ref().map(|held| held.1[usize::from(dark)]))?;
+    crate::page::host::Asker::new(page, relay).image_dimensions(name)
 }
 
 /// The pure functions of the host behind `page`.
@@ -172,6 +181,7 @@ pub(super) fn call(
         "test" => test(request, questions),
         "contractTest" => contract(request),
         "measureBudget" => budget(request, questions),
+        "task" => task(request, questions),
         _ => return None,
     })
 }
@@ -190,7 +200,8 @@ fn running(request: &Value, questions: &Sender<Question>) -> Result<Environment,
         env.fonts = Fonts::Host(measurer);
     }
     env.system = host.map(|page| crate::page::system(crate::page::host::Asker::new(page, relay)));
-    MEASURING.set(host.map(|page| (questions.clone(), page)));
+    let dark = request.integer("darkHost").and_then(|page| u64::try_from(page).ok());
+    MEASURING.set(host.map(|page| (questions.clone(), [page, dark.unwrap_or(page)])));
     Ok(env)
 }
 
@@ -231,6 +242,30 @@ fn budget(request: &Value, questions: &Sender<Question>) -> Result<String, Strin
         request.string("scenario").unwrap_or("default"),
     )?;
     report.set("passed", Value::Bool(passed));
+    Ok(encode(&Value::Record(report)))
+}
+
+/// `loom_task` on the text of a screen. The host installs `accepted`, the source that reaches the
+/// goal.
+fn task(request: &Value, questions: &Sender<Question>) -> Result<String, String> {
+    let mut env = running(request, questions)?;
+    env.themes = [("light", false), ("dark", true)]
+        .into_iter()
+        .filter_map(|(name, dark)| {
+            let theme = env.themes.iter().find(|(_, theme)| theme.is_dark == dark)?;
+            Some((name.to_owned(), theme.1.clone()))
+        })
+        .collect();
+    let (mut report, accepted) = loom_tools::agent::task::tool_with_source(
+        field(request, "screen")?,
+        Path::new(field(request, "path")?),
+        &env,
+        request,
+        None,
+    )?;
+    if let Some((_, source)) = accepted {
+        report.set("accepted", Value::string(&source));
+    }
     Ok(encode(&Value::Record(report)))
 }
 
@@ -550,5 +585,146 @@ mod tests {
             "{text}"
         );
         assert!(crate::page::host::tests::OTHER_ASKS.lock().unwrap().is_empty());
+    }
+
+    /// A page whose host knows a picture of 15×21 and otherwise measures as `wide`.
+    extern "C" fn pictures(host: u64, kind: u32, request: u64, length: usize) {
+        const IMAGE_DIMENSIONS: u32 = 13;
+        if kind == IMAGE_DIMENSIONS {
+            let mut answer = b"LPI1\x06\x02\0\0\0".to_vec();
+            for side in [15f64, 21.] {
+                answer.push(4);
+                answer.extend(side.to_le_bytes());
+            }
+            assert!(crate::page::host::answer(request, Some(&answer)));
+        } else {
+            wide(host, kind, request, length);
+        }
+    }
+
+    #[test]
+    fn the_size_of_a_theme_picture_is_asked_of_the_host() {
+        let blank = crate::page::motion_tests::test_document(r#"Text("")"#);
+        let opening = crate::page::host::tests::opening();
+        let asker = crate::page::host::Asker::new(1, pictures);
+        let page = crate::page::open_hosted(Some(&blank), 2, Some(&opening), asker).id;
+
+        let folder = super::super::support::Folder::new();
+        std::fs::write(folder.join("card.loom"), r#"Text("\(imageSize("icon.probe") ?? "nil")").id("size")"#).unwrap();
+        std::fs::write(
+            folder.join("card.test.loom"),
+            "test \"by the page\" {\n    expect(element(\"size\").text != \"nil\")\n    expect(imageSize(\"icon.probe\") == [15, 21])\n}\n",
+        )
+        .unwrap();
+        let mut request = loom_compiler::Record::empty();
+        request.set("operation", Value::string("test"));
+        request.set("path", Value::string(folder.join("card.test.loom").to_str().unwrap()));
+        request.set("host", Value::Int(page as i64));
+        request.set("measures", Value::Bool(true));
+        let mut input = String::new();
+        loom_compiler::json::write_value(&Value::Record(request), &mut input);
+        let answer = crate::language_server::request(0, input.as_bytes());
+        let answer = crate::find::<Vec<u8>>(answer.id).unwrap();
+        let text = String::from_utf8_lossy(&answer[1..]).into_owned();
+        assert_eq!(loom_compiler::json::parse(&text).unwrap().field("passed"), &Value::Int(1), "{text}");
+    }
+
+    /// A page whose host measures every text as 55×20.
+    extern "C" fn narrow(host: u64, kind: u32, request: u64, length: usize) {
+        if kind == crate::page::host::TEXT {
+            let mut answer = b"LPI1\x06\x02\0\0\0".to_vec();
+            for side in [55f64, 20.] {
+                answer.push(4);
+                answer.extend(side.to_le_bytes());
+            }
+            assert!(crate::page::host::answer(request, Some(&answer)));
+        } else {
+            wide(host, kind, request, length);
+        }
+    }
+
+    #[test]
+    fn a_dark_scenario_is_measured_by_the_dark_page() {
+        let blank = crate::page::motion_tests::test_document(r#"Text("")"#);
+        let opening = crate::page::host::tests::opening();
+        let open = |call| {
+            let asker = crate::page::host::Asker::new(1, call);
+            crate::page::open_hosted(Some(&blank), 2, Some(&opening), asker).id
+        };
+        let (light, dark) = (open(wide), open(narrow));
+
+        let folder = super::super::support::Folder::new();
+        std::fs::write(folder.join("card.loom"), "VStack { Text(\"hi\").id(\"title\") }").unwrap();
+        std::fs::write(folder.join("card.mock.json"), r#"{"scenarios":{"night":{"theme":"dark"}}}"#).unwrap();
+        std::fs::write(
+            folder.join("card.test.loom"),
+            "test \"by day\" {\n    expect(element(\"title\").frame.width == 123)\n}\ntest \"by night\" {\n    scenario(\"night\")\n    expect(element(\"title\").frame.width == 55)\n}\n",
+        )
+        .unwrap();
+        let mut request = loom_compiler::Record::empty();
+        request.set("operation", Value::string("test"));
+        request.set("path", Value::string(folder.join("card.test.loom").to_str().unwrap()));
+        request.set("host", Value::Int(light as i64));
+        request.set("darkHost", Value::Int(dark as i64));
+        request.set("measures", Value::Bool(true));
+        let mut input = String::new();
+        loom_compiler::json::write_value(&Value::Record(request), &mut input);
+        let answer = crate::language_server::request(0, input.as_bytes());
+        let answer = crate::find::<Vec<u8>>(answer.id).unwrap();
+        let text = String::from_utf8_lossy(&answer[1..]).into_owned();
+        assert_eq!(loom_compiler::json::parse(&text).unwrap().field("passed"), &Value::Int(2), "{text}");
+    }
+
+    #[test]
+    fn a_task_changes_the_text_it_was_given_and_hands_it_back() {
+        let folder = super::super::support::Folder::new();
+        let task = |goal: &str, source: &str| {
+            let mut request = loom_compiler::Record::empty();
+            request.set("operation", Value::string("task"));
+            request.set("screen", Value::string("card"));
+            request.set("path", Value::string(folder.join("card.loom").to_str().unwrap()));
+            request.set("source", Value::string(source));
+            request.set("goal", Value::string(goal));
+            request.set("budget", Value::Int(3));
+            request.set("tokens", Value::Int(4000));
+            let answer = call(&Value::Record(request)).unwrap().unwrap();
+            loom_compiler::json::parse(&answer).unwrap()
+        };
+        let cut = r#"VStack { Text("Skin name").frame(width: 12).lineLimit(1).id("title") }"#;
+        let done = task("fix truncation", cut);
+        assert_eq!(done.field("stop"), &Value::string("success"), "{done:?}");
+        let accepted = done.field("accepted").as_str().unwrap();
+        assert!(!accepted.contains("width: 12"), "{accepted}");
+        let held = task("fix truncation", accepted);
+        assert_eq!(held.field("stop"), &Value::string("satisfied"), "{held:?}");
+        assert_eq!(held.field("accepted"), &Value::Null);
+    }
+
+    #[test]
+    fn a_task_finds_a_cut_text_with_the_sizes_of_the_host() {
+        let blank = crate::page::motion_tests::test_document(r#"Text("")"#);
+        let opening = crate::page::host::tests::opening();
+        let asker = crate::page::host::Asker::new(1, wide);
+        let page = crate::page::open_hosted(Some(&blank), 2, Some(&opening), asker).id;
+
+        let folder = super::super::support::Folder::new();
+        let mut request = loom_compiler::Record::empty();
+        request.set("operation", Value::string("task"));
+        request.set("screen", Value::string("card"));
+        request.set("path", Value::string(folder.join("card.loom").to_str().unwrap()));
+        request.set("source", Value::string(r#"VStack { Text("Skin name").frame(width: 12).lineLimit(1).id("title") }"#));
+        request.set("goal", Value::string("fix truncation"));
+        request.set("budget", Value::Int(3));
+        request.set("tokens", Value::Int(4000));
+        request.set("host", Value::Int(page as i64));
+        request.set("measures", Value::Bool(true));
+        let mut input = String::new();
+        loom_compiler::json::write_value(&Value::Record(request), &mut input);
+        let answer = crate::language_server::request(0, input.as_bytes());
+        let answer = crate::find::<Vec<u8>>(answer.id).unwrap();
+        let text = String::from_utf8_lossy(&answer[1..]).into_owned();
+        let report = loom_compiler::json::parse(&text).unwrap();
+        assert_eq!(report.field("before"), &Value::Int(2), "{text}");
+        assert_eq!(report.field("stop"), &Value::string("success"), "{text}");
     }
 }

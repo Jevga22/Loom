@@ -217,7 +217,8 @@ impl Reader<'_, '_> {
             } else {
                 raw
             };
-            (!value.eq_ignore_ascii_case("initial")).then_some(value)
+            (!value.eq_ignore_ascii_case("initial") && !value.eq_ignore_ascii_case("unset"))
+                .then_some(value)
         };
         let found = color(
             property("flood-color").unwrap_or("black"),

@@ -20,6 +20,7 @@ use std::{
 
 pub(super) mod enlarged;
 mod extent;
+pub mod fill;
 mod hosted;
 mod pattern;
 mod pixels;
@@ -711,9 +712,12 @@ impl Draw {
     }
 
     pub(super) fn paint_shifted(&self, by: gpui::Point<Pixels>, image_by: gpui::Point<Pixels>, window: &mut Window) {
+        if fill::paint(self, [by, image_by], window) {
+            return;
+        }
         let scale = window.scale_factor();
         let (bounds, image) = (stage::settled(self.bounds + by, scale), stage::settled(self.image + image_by, scale));
-        let draw = Draw { bounds, image, radii: self.radii, opacity: self.opacity, data: self.data.clone() };
+        let draw = Draw { bounds, image, radii: self.radii, opacity: self.opacity, data: fill::still(&self.data) };
         let whole = (self.radii == Corners::default()).then(|| pixels::enlarged(&draw, window)).flatten();
         let (bounds, image, data) = whole.map_or_else(|| (bounds, image, draw.data), |(place, data)| (place, place, data));
         let painted = window.with_element_opacity((self.opacity < 1.).then_some(self.opacity), |window| {
@@ -1022,6 +1026,7 @@ pub fn sweep(cx: &mut App, window: &mut Window) {
         remove_live_retirements(s, &mut retired);
     });
     retired.extend(pixels::sweep());
+    retired.extend(fill::sweep());
     for image in retired {
         cx.drop_image(image, Some(window));
     }
@@ -1073,7 +1078,7 @@ fn prepare(pixels: &Pixmap, tint: u32) -> Option<Arc<RenderImage>> {
         return Some(Arc::clone(&pixels.image));
     }
     let (width, height) = (pixels.width as usize, pixels.height as usize);
-    let data = Bitmap::new(pixels.bytes(), width, height, width * 4)?.tinted(tint);
+    let data = Bitmap::new(fill::still(&pixels.image).as_bytes(0)?, width, height, width * 4)?.tinted(tint);
     let image = BgraImage::keep_premultiplied(pixels.width, pixels.height, data).ok()?;
     Some(Arc::new(RenderImage::from_frames([ImageFrame { image, delay: Duration::ZERO }])))
 }
@@ -1291,6 +1296,7 @@ pub fn loom_image_paint(
 ) -> bool {
     let scale = stage::scale();
     let Some(data) = image_data(id, time, iw, ih, tint, grows, scale) else { return false };
+    let data = if pose.is_some() || stage::is_smooth() { fill::still(&data) } else { data };
     if let Some(&pose) = pose {
         stage::park(ParkedStill {
             pose, frame: loom_render::Frame { x: ix.into(), y: iy.into(), width: iw.into(), height: ih.into() },

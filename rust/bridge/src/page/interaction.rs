@@ -73,7 +73,7 @@ pub fn set_dictionary(words: fn(&str) -> Vec<usize>) {
     let _ = WORDS.set(words);
 }
 
-fn dictionary(text: &str) -> Vec<usize> {
+pub(crate) fn dictionary(text: &str) -> Vec<usize> {
     WORDS.get().map_or_else(Vec::new, |words| words(text))
 }
 
@@ -1264,7 +1264,7 @@ fn field_speech(snapshot: &loom_runtime::page::Snapshot<'_, '_>, node: &loom_run
     let field = loom_runtime::access::spoken_field(snapshot.session, snapshot.layout, node).ok()??;
     let identity = snapshot.session.instances().get(node.instance as usize)?.identity;
     TYPING.get().and_then(|host| (host.speech)(snapshot.layout, identity, &field))
-        .or_else(|| FieldSpeech::unseen(&field.edit, field.is_edited))
+        .or_else(|| FieldSpeech::unseen(&field.edit, field.is_edited, dictionary))
 }
 
 pub(super) fn write_speech(w: &mut frame::Writer, snapshot: &loom_runtime::page::Snapshot<'_, '_>, node: &loom_runtime::access::AccessNode) -> Option<loom_text_tools::FieldTextRuns> {
@@ -1294,7 +1294,7 @@ pub(super) fn write_speech(w: &mut frame::Writer, snapshot: &loom_runtime::page:
     Some(speech.runs)
 }
 
-fn edit_spoken(live: &mut super::LivePage, identity: loom_runtime::identity::InstanceId, part: u32, change: Option<&str>, selection: Option<[usize; 2]>) -> Option<()> {
+fn edit_spoken(live: &mut super::LivePage, identity: loom_runtime::identity::InstanceId, part: u32, change: Option<&str>, selection: Option<([usize; 2], bool)>) -> Option<()> {
     let surface = live.surface;
     if live.page.field_edit().is_some_and(|edit| edit.marked().is_some()) {
         if selection.is_some() { return None; }
@@ -1328,8 +1328,9 @@ fn edit_spoken(live: &mut super::LivePage, identity: loom_runtime::identity::Ins
         } else { text };
         let end = live.page.field_edit()?.length();
         typed_reply(live, Typed::Replace { range: [0, end], text, marked: None }, surface, true)?;
-    } else if let Some(range) = selection {
-        typed_reply(live, Typed::Select(range), surface, true)?;
+    } else if let Some((range, upstream)) = selection {
+        let select = if upstream { Typed::SelectUpstream(range) } else { Typed::Select(range) };
+        typed_reply(live, select, surface, true)?;
         let edit = live.page.field_edit()?;
         let (chosen, rules) = ([edit.anchor(), edit.caret()], field_rules(TYPING.get()));
         let [anchor, caret] = chosen.map(|unit| edit.grapheme_boundary(&rules, unit, false));
@@ -1471,11 +1472,13 @@ fn act_spoken(live: &mut super::LivePage, part: u32, mode: u32, args: &[Input<'_
                     let mut position = || runs.offset(loom_text_tools::Position {
                         run: parts.next()?.parse().ok()?,
                         character: parts.next()?.parse().ok()?,
-                    }).map(|(offset, _)| offset);
-                    let range = [position()?, position()?];
+                    });
+                    let (anchor, _) = position()?;
+                    let (caret, line) = position()?;
+                    let upstream = runs.position(caret, Some(line)) != runs.position(caret, None);
                     if parts.next().is_some() { return None }
                     drop(snapshot);
-                    edit_spoken(live, identity, part, None, Some(range))?;
+                    edit_spoken(live, identity, part, None, Some(([anchor, caret], upstream)))?;
                     None
                 }
                 _ => return None,
@@ -7723,6 +7726,25 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
     }
 
     #[test]
+    fn a_field_gives_no_word_to_guess_once_it_is_secret() {
+        install_field_host();
+        let id = hosted(r#"
+            state hidden = false
+            state name = "wrold"
+            TextField("Name", text: $name).lineLimit(3).secure(hidden).frame(width: 200, height: 50)
+        "#);
+        let checker = crate::spelling::given(b"SET UTF-8\n", b"1\nhello\n").id;
+        let asked = || crate::page::spelling::check(id, checker, 0, true, true, Some(1)).unwrap().word.id;
+        type_field(id, Typed::Focus(Some(0), None));
+        let word = asked();
+        assert!(word != 0 && crate::free(word));
+        update_first_slot(id, Input::Bool(true));
+        assert_eq!(asked(), 0);
+        assert!(crate::free(checker));
+        assert!(crate::free(id));
+    }
+
+    #[test]
     fn the_spelling_of_a_field_hears_what_is_seen_and_typed_but_never_a_secret() {
         install_field_host();
         let id = open(r#"
@@ -8965,7 +8987,7 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
         assert_eq!(all(), second);
         present();
         hover(6., 150);
-        assert_eq!(all().0[2], None);
+        assert_eq!(all().0[2], Some([0., 50., 50.]));
         present();
         assert_eq!(all().0[2], Some([0., 50., 50.]));
         assert!(crate::free(id));
