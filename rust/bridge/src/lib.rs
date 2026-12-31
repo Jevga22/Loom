@@ -23,6 +23,7 @@ pub use loom_runtime::{
         Point,
         caret_places::{CaretPlaces, GlyphEdges, Letter},
         paging::Fling,
+        pointer::PressTravel,
         typing::{Row, Rows},
     },
     identity::InstanceId,
@@ -30,8 +31,19 @@ pub use loom_runtime::{
 pub use page::{
     Hosted, PageFonts, PageStyle, PageText, PageTexts, TypingHost, effect_seen, letters_arrived,
     letters_measured, media_played, page_fonts, page_presented, page_shown, page_wait, picture_shown,
-    set_dictionary, set_page_texts, set_text_queries, set_typing_host, wake_for_every_frame, window_finger, window_pointer, window_scroll,
+    PageSpots, set_dictionary, set_page_spots, set_page_texts, set_text_queries, set_typing_host, wake_for_every_frame, window_finger, window_pointer, window_scroll,
     with_detached_page, with_page_snapshot, with_painted_page, with_presented_page,
+};
+pub use page::commands;
+pub use page::spelling::{Spelled, spell_page};
+pub use page::program::{
+    CallKind, Opening, PageCall, SpokenItem, View, act_on_spoken, ask_page, command_page, input_page, menu_rows, open_page, page_calls, selected_text, set_page_pictures, spoken_items, with_page,
+};
+pub use loom_motion::{Point as MenuPoint, Rect as MenuRect, Size as MenuSize, menu as menu_places};
+pub use loom_runtime::controls::{edit_menu, field_speech, keyboard::{self, KeyChord}, menu::{MenuKey, UnicodeMenuText}, menu_stack as menu_levels, submenu};
+pub use loom_runtime::{
+    access::{Allowed, spoken_word}, display::{Sign, Theme}, environment::Environment, host::{Kind as FunctionKind, NamedBinding, TextStyles}, layout::{box_model::Size, tree::Kind as ElementKind}, model::{Frame, Trust},
+    page::{Page, Snapshot}, session::Input,
 };
 mod pixels;
 mod dust;
@@ -42,6 +54,7 @@ mod split;
 mod shader;
 mod shapes;
 mod spelling;
+pub use audio::open_sounds;
 pub use loom_spelling::{Surroundings, SystemChecker, report as spelling_report};
 pub use spelling::open_speller;
 mod text_editor;

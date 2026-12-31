@@ -11,23 +11,51 @@ use std::{
 };
 
 const NONE: u32 = u32::MAX;
-const REPEATED_TEXT: u32 = 9;
+pub(super) const REPEATED_TEXT: u32 = 9;
 const MAX_IDLE_FIELD_TEXT: usize = 4096;
 
 #[derive_ReprC]
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct LoomHostRect {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    found: bool,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    pub(super) found: bool,
+}
+
+pub(super) struct Edit<'a> {
+    pub(super) kind: u32,
+    pub(super) range: Option<Range<usize>>,
+    pub(super) text: &'a str,
+    pub(super) selected: Option<Range<usize>>,
+}
+
+#[derive(Clone, Copy)]
+enum Edits {
+    Host(extern "C" fn(u32, u32, u32, u32, char_p::Raw, u32, u32, u32)),
+    Program(fn(Edit<'_>)),
+}
+
+impl Edits {
+    fn give(self, session: u32, edit: Edit<'_>, physical: u32) {
+        let host = match self {
+            Self::Program(give) => return give(edit),
+            Self::Host(host) => host,
+        };
+        let ((start, end), (from, to)) = (ends(edit.range), ends(edit.selected));
+        if edit.text.is_empty() {
+            host(edit.kind, session, start, end, char_p::Ref::from(c"").into(), from, to, physical);
+        } else if let Some(text) = sanitized_c_box(edit.text) {
+            host(edit.kind, session, start, end, text.as_ref().into(), from, to, physical);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Hooks {
-    edit: extern "C" fn(u32, u32, u32, u32, char_p::Raw, u32, u32, u32),
+    edit: Edits,
     rect: extern "C" fn(u32, u32, u32) -> LoomHostRect,
     index: extern "C" fn(u32, f32, f32) -> u32,
 }
@@ -124,13 +152,7 @@ pub(super) fn sanitized_c_box(text: &str) -> Option<char_p::Box> {
 
 fn edit(kind: u32, session: u32, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>) {
     let Some(hooks) = HOOKS.get().filter(|_| session != 0) else { return };
-    let ((start, end), (from, to)) = (ends(range), ends(selected));
-    if text.is_empty() {
-        (hooks.edit)(kind, session, start, end, char_p::Ref::from(c"").into(), from, to, 0);
-        return;
-    }
-    let Some(text) = sanitized_c_box(text) else { return };
-    (hooks.edit)(kind, session, start, end, text.as_ref().into(), from, to, 0);
+    hooks.edit.give(session, Edit { kind, range, text, selected }, 0);
 }
 
 pub fn slice(text: &str, range: Range<usize>) -> (Range<usize>, String) {
@@ -200,8 +222,8 @@ pub fn paste_keyboard(text: &str) {
 }
 
 fn without_session(kind: u32, text: &str, physical: u32) {
-    if let (Some(hooks), Some(text)) = (HOOKS.get(), sanitized_c_box(text)) {
-        (hooks.edit)(kind, 0, NONE, NONE, text.as_ref().into(), NONE, NONE, physical);
+    if let Some(hooks) = HOOKS.get() {
+        hooks.edit.give(0, Edit { kind, range: None, text, selected: None }, physical);
     }
 }
 
@@ -401,7 +423,15 @@ pub fn loom_host_text_input(
     rect: extern "C" fn(u32, u32, u32) -> LoomHostRect,
     index: extern "C" fn(u32, f32, f32) -> u32,
 ) {
-    HOOKS.set(Some(Hooks { edit, rect, index }));
+    HOOKS.set(Some(Hooks { edit: Edits::Host(edit), rect, index }));
+}
+
+pub(super) fn edit_with(
+    edit: fn(Edit<'_>),
+    rect: extern "C" fn(u32, u32, u32) -> LoomHostRect,
+    index: extern "C" fn(u32, f32, f32) -> u32,
+) {
+    HOOKS.set(Some(Hooks { edit: Edits::Program(edit), rect, index }));
 }
 
 #[ffi_export]

@@ -144,13 +144,7 @@ pub(super) fn occluder<'a>(session: &'a Session<'_>) -> Result<Option<&'a str>> 
     if session.trust() != crate::model::Trust::App {
         return Ok(None);
     }
-    let Some(meta @ Value::Record(_)) = session.document().meta else {
-        return Ok(None);
-    };
-    match session.values().lookup(meta, "textInteractionOccluder")? {
-        Value::String(name) => Ok(Some(session.values().string(name)?).filter(|name| !name.is_empty())),
-        _ => Ok(None),
-    }
+    Ok(session.meta_text("textInteractionOccluder").filter(|name| !name.is_empty()))
 }
 
 pub(crate) fn is_named(values: Values<'_>, props: &[EvaluatedProperty], id: &str) -> Result<bool> {

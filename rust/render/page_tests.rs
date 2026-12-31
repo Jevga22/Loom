@@ -205,6 +205,27 @@ fn software_letters_use_the_prepared_page_without_a_window() {
 }
 
 #[test]
+fn software_pictures_show_what_stands_behind_the_letters() {
+    let shown = |span: &str, scale: f32| {
+        let source = format!(r##"Text(spans: [["text": "Longer text\nHi", "color": "#00000000"{span}]]).font(size: 12)"##);
+        let image = software_text_page(&scroll_document(&source), scale).unwrap();
+        image.bgra().as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 0).copied().collect::<Vec<_>>()
+    };
+    for scale in [1., 2.] {
+        let count = |pixels: &[[u8; 4]], color: [u8; 4]| pixels.iter().filter(|&&pixel| pixel == color).count();
+        assert!(shown("", scale).is_empty(), "{scale}");
+        let yellow = [0x66, 0xcc, 0xff, 255];
+        let lines = count(&shown(r##", "background": "#ffcc66""##, scale), yellow);
+        let block = count(&shown(r##", "background": "#ffcc66", "block": true"##, scale), yellow);
+        assert!(lines > 0 && block > lines, "{scale} {lines} {block}");
+        let quote = shown(r##", "quote": ["id": "q", "color": "#2266ff", "secondary": "#ffaa11", "tertiary": "#44aa77"]"##, scale);
+        for color in [[0xff, 0x66, 0x22, 255], [0x11, 0xaa, 0xff, 255], [0x77, 0xaa, 0x44, 255]] {
+            assert!(count(&quote, color) > 0, "{scale} {color:?}");
+        }
+    }
+}
+
+#[test]
 fn a_shot_needs_no_pictures_and_views_of_the_app_and_a_comparison_refuses_the_page() {
     use loom_render::{scene_drawing::SceneDrawing, software::paint_on_background};
     let hex = concat!(

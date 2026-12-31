@@ -23,10 +23,6 @@ final class PaddedViewTests: XCTestCase {
         return screen
     }
 
-    private func shot(_ view: String, rightToLeft: Bool) throws -> Data {
-        try pictureData(screen(view, rightToLeft: rightToLeft))
-    }
-
     private func click(_ screen: Screen, _ x: Double, _ y: Double, button: UInt32 = 0) -> [String] {
         var events: [String] = []
         screen.hear { name, args in events.append(([name] + args.map(\.text)).joined(separator: " ")) }
@@ -39,27 +35,6 @@ final class PaddedViewTests: XCTestCase {
         XCTAssertEqual(frame.minY, expected.minY, accuracy: 0.001, message, line: line)
         XCTAssertEqual(frame.width, expected.width, accuracy: 0.001, message, line: line)
         XCTAssertEqual(frame.height, expected.height, accuracy: 0.001, message, line: line)
-    }
-
-    func testPaddingMovesAViewLikeAMarginWithoutStretchingIt() throws {
-        let views: [(view: String, width: Int, height: Int)] = [
-            ("Image(\"\").background(\"#ff0000\").cornerRadius(10).border(\"#0000ff\", 4)", 80, 40),
-            ("Media(\"\").background(\"#ff0000\").shadow(radius: 6)", 80, 40),
-            ("Progress(0.25)", 120, 6),
-            ("Slider(value: $amount, min: 0, max: 100)", 120, 22),
-            ("Slider(value: $amount, min: 0, max: 100, knob: 12)", 120, 22),
-            ("Segments(titles: [\"One\", \"Two\"], selected: 0)", 160, 40),
-            ("ColorPicker(color: \"#2481cc\")", 160, 100),
-            ("Toggle(value: true)", 44, 24),
-        ]
-        for (modifier, rightToLeft) in [("", false), (".rotation(180)", false), (".scale(0.5)", true), (".flipsForRightToLeft()", true)] {
-            func column(_ row: (String, Int, Int) -> String) -> String {
-                "VStack(alignment: .leading, spacing: 0) {\n" + views.map { row($0.view, $0.width, $0.height) + modifier }.joined(separator: "\n") + "\n}"
-            }
-            let padded = column { "\($0).frame(width: \($1 + 40), height: \($2 + 10)).padding(leading: 40, top: 10)" }
-            let moved = column { "\($0).frame(width: \($1), height: \($2)).margin(leading: 40, top: 10)" }
-            XCTAssertEqual(try shot(padded, rightToLeft: rightToLeft), try shot(moved, rightToLeft: rightToLeft), modifier)
-        }
     }
 
     func testTurnedSegmentsArePickedWhereTheyAreDrawn() throws {

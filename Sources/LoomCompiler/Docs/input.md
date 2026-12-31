@@ -360,6 +360,7 @@ Only the chosen `ViewThatFits` alternative and `Pager` page have stops; switchin
 ### dropKinds
 
 `dropKinds("files,image,text")` sets accepted kinds for a view with `onDropHover` or `onDrop` (default all three).
+`dropKinds("app")` takes the app's own drag, only when named and only in a page with `app` trust; `text` is the app's token. Only the app can start one: on macOS the drag's source is a `LoomAppDragSource` and its pasteboard carries `loomAppDrag` (the type alone does nothing, another program can write it); on Linux and Windows the app calls `LoomView.dragApp`. The app checks the token and the target again when it drops. The pointer shows a copy only over a view with `onDrop` that isn't disabled; `onDropHover` alone follows the drag. Lists under it scroll near their edges while the pointer rests.
 
 ### onDropHover
 
@@ -369,7 +370,3 @@ Only the chosen `ViewThatFits` alternative and `Pager` page have stops; switchin
 
 `onDrop { actions }` runs on the innermost accepting view under the pointer with `kinds`, `files` (paths), `text` and `pasteboard` (the drag pasteboard's name, for a library).
 Native text fields take drags over themselves unless an accepting `.aboveNatives()` view covers them. Its frame takes every drag of an accepted kind, as a screen-wide drop overlay would. Other drags reach the fields. Put drop cards inside the overlay so it stays targeted as the pointer crosses them.
-
-### Host drop targets
-
-To accept a host pasteboard type, such as a chat dragged onto a folder tab, assign a `LoomHostDropTarget` to `LoomView.hostDrop` without wrapping the view in an `NSView` subclass. The view registers `dropTypes`, sends matching drags to `update`, `perform` and `exit`, and routes other drags to the document. It holds the target weakly.

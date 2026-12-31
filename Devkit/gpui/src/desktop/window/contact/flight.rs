@@ -39,7 +39,7 @@ fn launch(at: Point<Pixels>, speed: f64, dy: f32, time: f64, curve: FlingCurve) 
     if STEP.get().is_none() || LIFT.get().is_none() { return None; }
     let generation = GLIDE_GENERATION.get().wrapping_add(1).max(1);
     let mut shown = NEXT.with_borrow(Option::clone).or_else(|| SHOWN.with_borrow(Option::clone))
-        .filter(|s| s.paint == super::super::PaintState::Current && !s.private_scene && s.private_page.is_none())?;
+        .filter(|s| s.paint == super::super::PaintState::Current && s.is_open())?;
     let limit = shown.scene.scroll_limit()?;
     let mut position = 0.;
     let band = shown.scene.strip(at, generation, |start| {

@@ -277,6 +277,61 @@ pub(crate) fn state_slot(doc: &Document, name: &str) -> Option<usize> {
         .position(|slot| loom_strings::equal(&slot.name, name))
 }
 
+fn check_field(name: &str) -> Result<(), String> {
+    match name {
+        "state" | "update" | "libraries" | "strings" | "actions" | "theme" | "direction"
+        | "width" | "height" => Ok(()),
+        _ => Err(format!("unknown scenario field {name}")),
+    }
+}
+
+enum Arguments {
+    Named,
+    Record,
+    Library,
+    Single,
+}
+
+fn arguments(step: &fixture::Step, first: Option<&Value>) -> Result<Arguments, &'static str> {
+    let args = &step.arguments;
+    let (can_be_record, can_be_string) = match (first, args.first()) {
+        (Some(v), _) | (_, Some((_, Expr::Literal(v)))) => {
+            (v.as_record().is_some(), v.as_str().is_some())
+        }
+        (_, Some((_, Expr::Record(_)))) => (true, false),
+        (_, Some((_, Expr::EnumCase(_) | Expr::Interpolation(_)))) => (false, true),
+        (_, Some((_, Expr::List(_) | Expr::Unary(..)))) => (false, false),
+        _ => (true, true),
+    };
+    match step.name.as_str() {
+        "state" | "update" | "strings" => {
+            if matches!(args.as_slice(), [(None, _)]) && can_be_record {
+                Ok(Arguments::Record)
+            } else if !args.is_empty() && args.iter().all(|(key, _)| key.is_some()) {
+                Ok(Arguments::Named)
+            } else {
+                Err("expected named arguments or a record")
+            }
+        }
+        "library" => {
+            if args.len() == 2 && can_be_string {
+                Ok(Arguments::Library)
+            } else {
+                Err("expected a library name and response")
+            }
+        }
+        _ if args.len() == 1 => Ok(Arguments::Single),
+        _ => Err("expected one argument"),
+    }
+}
+
+pub(crate) fn check_step(step: &fixture::Step) -> Result<(), String> {
+    if matches!(arguments(step, None)?, Arguments::Single) {
+        check_field(&step.name)?;
+    }
+    Ok(())
+}
+
 impl Scenario {
     pub fn validate(&self, doc: &Document, registry: &Libraries) -> Result<(), String> {
         self.validate_names(
@@ -304,20 +359,7 @@ impl Scenario {
     }
     pub fn apply(&mut self, input: &Record) -> Result<(), String> {
         for (k, _) in input.iter() {
-            if !matches!(
-                k.as_ref(),
-                "state"
-                    | "update"
-                    | "libraries"
-                    | "strings"
-                    | "actions"
-                    | "theme"
-                    | "direction"
-                    | "width"
-                    | "height"
-            ) {
-                return Err(format!("unknown scenario field {k}"));
-            }
+            check_field(k)?;
         }
         for (key, fields) in [
             ("state", &mut self.state),
@@ -432,7 +474,15 @@ impl Scenarios {
                 screen.file_name().unwrap_or_default().to_string_lossy()
             ));
         }
-        let loaded = read(&file).and_then(|bytes| {
+        Self::read(&file, read, parse).map(Some)
+    }
+
+    pub(crate) fn read(
+        file: &Path,
+        read: impl FnOnce(&Path) -> Result<Vec<u8>, String>,
+        parse: impl FnOnce(&str) -> Result<Self, String>,
+    ) -> Result<Self, String> {
+        let loaded = read(file).and_then(|bytes| {
             if file.extension().is_some_and(|ext| ext == "json") {
                 Self::json(&bytes)
             } else {
@@ -440,7 +490,7 @@ impl Scenarios {
                 parse(source.trim_start_matches('\u{feff}'))
             }
         });
-        loaded.map(Some).map_err(|message| format!("{}: {message}", file.display()))
+        loaded.map_err(|message| format!("{}: {message}", file.display()))
     }
 
     pub fn json(bytes: &[u8]) -> Result<Self, String> {
@@ -475,44 +525,28 @@ impl Scenarios {
                     .iter()
                     .map(|(k, v)| Ok((k, constant(v)?)))
                     .collect::<Result<Vec<_>, String>>()?;
-                match step.name.as_str() {
-                    "state" | "update" | "strings" => {
-                        let additions = if args.len() == 1
-                            && args[0].0.is_none()
-                            && args[0].1.as_record().is_some()
-                        {
-                            args[0].1.as_record().unwrap().clone()
-                        } else if !args.is_empty() && args.iter().all(|(k, _)| k.is_some()) {
-                            Record::from_pairs(
-                                args.into_iter()
-                                    .map(|(k, v)| (k.as_deref().unwrap().into(), v)),
-                            )
-                        } else {
-                            return Err(format!(
-                                "line {line}: expected named arguments or a record"
-                            ));
-                        };
-                        let previous = fields.get(&step.name).and_then(Value::as_record);
-                        let added = previous
-                            .map_or_else(|| additions.clone(), |old| old.merging(&additions));
-                        fields.set(&step.name, Value::Record(added))
-                    }
-                    "library" => {
-                        if args.len() != 2 || args[0].1.as_str().is_none() {
-                            return Err(format!(
-                                "line {line}: expected a library name and response"
-                            ));
-                        }
+                let form = arguments(&step, args.first().map(|(_, v)| v))
+                    .map_err(|message| format!("line {line}: {message}"))?;
+                let additions = match form {
+                    Arguments::Record => args[0].1.as_record().unwrap().clone(),
+                    Arguments::Named => Record::from_pairs(
+                        args.into_iter()
+                            .map(|(k, v)| (k.as_deref().unwrap().into(), v)),
+                    ),
+                    Arguments::Library => {
                         let value = args.pop().unwrap().1;
-                        libraries.set(args[0].1.as_str().unwrap(), value)
+                        libraries.set(args[0].1.as_str().unwrap(), value);
+                        continue;
                     }
-                    _ => {
-                        if args.len() != 1 {
-                            return Err(format!("line {line}: expected one argument"));
-                        }
-                        fields.set(&step.name, args.pop().unwrap().1)
+                    Arguments::Single => {
+                        fields.set(&step.name, args.pop().unwrap().1);
+                        continue;
                     }
-                }
+                };
+                let previous = fields.get(&step.name).and_then(Value::as_record);
+                let added =
+                    previous.map_or_else(|| additions.clone(), |old| old.merging(&additions));
+                fields.set(&step.name, Value::Record(added))
             }
             if !libraries.is_empty() {
                 fields.set("libraries", Value::Record(libraries))

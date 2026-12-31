@@ -7,6 +7,7 @@
 //! Time is the fixture clock of `drive`: `wait` and `fling` advance it by the time they
 //! would take, they don't sleep.
 
+use crate::runner::elements::Elements;
 use super::{Desktop, Environment, Row, Screen, located, open, rows};
 use crate::{
     Record, Value,

@@ -78,6 +78,30 @@ fn the_direct_mac_host_plays_a_row_slide_without_asking_for_frames() {
 }
 
 #[test]
+fn a_changed_page_is_laid_out_by_its_host_before_the_display_ticks_again() {
+    use crate::mac_display::{open_with_controls, slide_tests::accept};
+    let document = motion_tests::test_document(r#"state name = "a"
+        Text(name)"#);
+    let page = host::tests::hosted_document(&document, 1);
+    let display = open_with_controls(true).id;
+    let show = |now| crate::border::loom_ca_present(display, page, 2., 0, Some(accept), now);
+    let render = |now: f64| {
+        let surface = list(&[int(300), int(300), num(now), int(1), int(2), int(1 << 25), int(0), int(1)]);
+        ask(page, &[text("render"), surface, list(&[])])
+    };
+    render(0.).unwrap();
+    assert_eq!(show(0.), 1);
+    assert_ne!(show(1.), crate::FAILED);
+    ask(page, &[text("send"), num(1.), list(&[int(0), int(0), text("a longer name")])]).unwrap();
+    assert_eq!(show(1.1), crate::FAILED);
+    render(1.2).unwrap();
+    assert_eq!(show(0.), 1);
+    assert_ne!(show(1.3), crate::FAILED);
+    assert!(crate::free(page));
+    assert!(crate::free(display));
+}
+
+#[test]
 fn the_direct_mac_host_defers_new_images_until_the_display_settles() {
     use crate::mac_display::{open_with_controls, slide_tests::accept};
     let document = motion_tests::test_document(r#"Image("peer:1").frame(width: 40, height: 40)"#);

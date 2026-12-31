@@ -306,7 +306,7 @@ fn shape_ok(shape: BoxShape) -> bool {
 }
 
 impl BoxShape {
-    pub(crate) fn segment(frame: Frame) -> Self {
+    pub fn segment(frame: Frame) -> Self {
         Self {
             frame,
             radii: [(frame.height / 2.) as f32; 4],

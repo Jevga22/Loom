@@ -65,6 +65,12 @@ impl Paging {
         self.samples.push((now, delta));
     }
 
+    pub fn record_offset(&mut self, now: f64, selected: i64, previous: f64, offset: f64) -> i64 {
+        self.selected_at_start.get_or_insert(selected);
+        self.record(now, offset - previous);
+        neighbor(selected, offset).unwrap_or(-1)
+    }
+
     pub fn velocity(&self, now: f64) -> f64 {
         velocity(now, self.samples.iter().copied())
     }

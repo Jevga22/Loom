@@ -38,6 +38,6 @@ public struct LoomStageGeometry: Equatable {
     }
 
     public func scaled(_ base: TimeInterval) -> TimeInterval {
-        loom_route_duration(input, base)
+        base * (1 + Double(max(0, slotLeading) / max(1, width)))
     }
 }

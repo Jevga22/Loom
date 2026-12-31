@@ -1,5 +1,4 @@
 import Foundation
-import CLoomBridge
 import LoomCore
 
 public enum LoomRevealEdge: String, Equatable {
@@ -45,7 +44,7 @@ public final class LoomPendingReveal {
     var isMinimal: Bool { if case .minimal = mode { return true }; return false }
 
     func isDue(isPresent: @autoclosure () -> Bool) -> Bool {
-        loom_reveal_due(isMinimal, waitingForLazyRows) || isPresent()
+        (isMinimal && !waitingForLazyRows) || isPresent()
     }
 
     func recheck(canPlace: @autoclosure () -> Bool) -> Bool {
@@ -56,16 +55,10 @@ public final class LoomPendingReveal {
     }
 
     func step(replacedBy current: LoomPendingReveal?, isPresent: @autoclosure () -> Bool, realizes: @autoclosure () -> Bool) -> Step {
-        var answer: UInt8 = 0
-        while true {
-            switch loom_reveal_pending(isMinimal, current === self, current?.id == id && current?.mode == mode, waitingForLazyRows, answer) {
-            case 1: if case let .centered(flash) = mode { return .center(flash: flash) }; return .reschedule
-            case 2: answer = isPresent() ? 4 : 1
-            case 3: answer = realizes() ? 4 : 5
-            case 4: if case let .minimal(edge, previous) = mode { return .place(edge: edge, previous: previous) }; return .reschedule
-            case 5: waitingForLazyRows = true; return .wait
-            default: return .reschedule
-            }
-        }
+        guard current?.id == id && current?.mode == mode else { return .reschedule }
+        if case let .centered(flash) = mode { return .center(flash: flash) }
+        guard current === self, case let .minimal(edge, previous) = mode else { return .reschedule }
+        guard isPresent() || (!waitingForLazyRows && realizes()) else { waitingForLazyRows = true; return .wait }
+        return .place(edge: edge, previous: previous)
     }
 }

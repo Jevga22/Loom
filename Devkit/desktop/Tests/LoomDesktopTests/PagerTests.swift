@@ -118,7 +118,7 @@ final class PagerTests: ScreenTestCase {
         }.fillWidth().fillHeight().disabled(locked)
         """)
         screen.scroll(CGPoint(x: 100, y: 100), dx: -120, dy: 0, precise: true)
-        XCTAssertFalse(screen.pageSwipes.isEmpty)
+        XCTAssertTrue(screen.holdsPagerChain)
         screen.show(["locked": .bool(true)])
         _ = painted(screen, after: 0)
         _ = screen.lift()
@@ -128,7 +128,7 @@ final class PagerTests: ScreenTestCase {
     func testSelectionChangedDuringASwipeKeepsTheNewPage() throws {
         let screen = try open(Self.pages)
         screen.scroll(CGPoint(x: 100, y: 100), dx: -120, dy: 0, precise: true)
-        XCTAssertFalse(screen.pageSwipes.isEmpty)
+        XCTAssertTrue(screen.holdsPagerChain)
         screen.show(["page": .int(1)])
         _ = painted(screen, after: 0)
         screen.scroll(CGPoint(x: 100, y: 100), dx: -120, dy: 0, precise: true)
@@ -160,6 +160,29 @@ final class PagerTests: ScreenTestCase {
         XCTAssertEqual(try offset(blocks: false, [strip]), 30)
         XCTAssertEqual(try offset(blocks: true, [page]), 30)
         XCTAssertEqual(try offset(blocks: true, [page, strip]), 60)
+    }
+
+    func testHostRefusalDoesNotBeginEitherNestedTurn() throws {
+        let screen = try open("""
+        state inner = 0
+        state outer = 1
+        Pager(selection: $outer) {
+            Rect()
+            Pager(selection: $inner) { Rect(); Rect() }.fillWidth().fillHeight().onPage { emit("inner") }.id("inner")
+            Rect()
+        }.fillWidth().fillHeight().onPage { emit("outer") }.id("outer")
+        """)
+        let pagers = try ["inner", "outer"].map { try XCTUnwrap(screen.element(withId: $0)) }
+        let wheel = { screen.scroll(CGPoint(x: 100, y: 100), dx: -230, dy: 0, precise: true) }
+        screen.refusesWheel = { _, _ in true }
+        XCTAssertEqual(seen { XCTAssertTrue(wheel()) }, [])
+        XCTAssertEqual(pagers.map(\.scrollOffset.x), [0, 200])
+        XCTAssertFalse(screen.holdsPagerChain)
+        screen.refusesWheel = nil
+        XCTAssertEqual(seen { XCTAssertTrue(wheel()) }, ["inner", "outer"])
+        XCTAssertEqual(pagers.map(\.scrollOffset.x), [200, 230])
+        XCTAssertTrue(screen.lift())
+        XCTAssertEqual(["inner", "outer"].map { screen.runtime.value(of: $0) }, [.int(1), .int(2)])
     }
 
     func testAStripAtItsEndKeepsThePage() throws {

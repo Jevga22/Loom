@@ -256,7 +256,7 @@ struct LoomPageSlots {
             }
             movesOnly = false
             stale.remove(id)
-            if kind == .textField && !controls { guard r.isAtEnd else { return nil }; fields[id] = rank; continue }
+            if kind == .textField, r.isAtEnd { fields[id] = rank; continue }
             guard let index = r.count(), let pin = r.integer(8), let frame = r.rect(), let opacity = r.double(), let flags = r.byte(), let own = r.counts(), let count = r.count() else { return nil }
             var chain: [Element] = [], clips: [Clip] = [], scrolls: [(Element, ArraySlice<Int>)] = [], style = Style(), pose: LoomTransform3D?, slide: CGPoint?, cube: CubeFace?, tracks: [LoomSlotTrack] = []
             for _ in 0..<count {

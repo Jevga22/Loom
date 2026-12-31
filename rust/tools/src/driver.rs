@@ -1,3 +1,7 @@
+pub mod loading;
+pub mod models;
+pub mod options;
+mod own_screens;
 mod prelude;
 
 use crate::{arguments::Arguments, check_command, runner::Fonts};
@@ -157,15 +161,10 @@ pub fn run_with_desktop(
             ]);
             let parsed = Arguments::parse("drive", args, &options, &["--drive"])?;
             parsed.require("drive", 1..=1)?;
-            let mut setup = prelude::desktop(&parsed)?.measured_with(fonts);
             let file = std::path::Path::new(parsed.words[0])
                 .canonicalize()
                 .map_err(|e| e.to_string())?;
-            if let Some(path) = parsed.values.get("--strings") {
-                setup.env.strings = crate::runner::strings::load(std::path::Path::new(path))?;
-            } else {
-                crate::runner::strings::load_nearby(&file, &mut setup.env)?;
-            }
+            let mut setup = loading::setup(&parsed, &file)?.measured_with(fonts);
             if parsed.values.get("--data") == Some(&"long") {
                 for text in setup.env.strings.values_mut() {
                     *text = crate::runner::screen_check::longer(text);
@@ -448,12 +447,8 @@ fn check_screen(
     let parsed = Arguments::parse("check", &args, &options, &["--check"])?;
     parsed.require("check", 1..=1)?;
     let get = |name: &str| parsed.values.get(name).copied();
-    let mut setup = prelude::desktop(&parsed)?.measured_with(fonts);
     let file = std::path::Path::new(parsed.words[0]).canonicalize().map_err(|e| e.to_string())?;
-    match get("--strings") {
-        Some(path) => setup.env.strings = crate::runner::strings::load(path.as_ref())?,
-        None => crate::runner::strings::load_nearby(&file, &mut setup.env)?,
-    }
+    let setup = loading::setup(&parsed, &file)?.measured_with(fonts);
     let scenarios = match get("--mock") {
         Some(path) => Scenarios::json(&fs::read(path).map_err(|e| format!("{path}: {e}"))?)?,
         None => Scenarios::load(&file)?,

@@ -22,7 +22,7 @@ pub struct TimeFields {
     pub items: Vec<TimeField>,
 }
 
-pub(crate) fn word(session: &Session<'_>, word: &str) -> String {
+pub fn word(session: &Session<'_>, word: &str) -> String {
     let key = format!("VoiceOver.Common.{word}");
     session.translated_text(&key).filter(|name| *name != key).unwrap_or_else(|| word.to_owned())
 }

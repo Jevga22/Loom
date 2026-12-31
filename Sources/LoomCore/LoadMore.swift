@@ -1,9 +1,8 @@
-import CLoomBridge
 import LoomGeometry
 
 extension Element {
     public func leadingScrollOffset(_ x: CGFloat) -> CGFloat {
-        loom_scroll_leading(x, furthestScrollOffset, kind == .hscroll, rightToLeft, isPager)
+        mirrorsPlainWheel ? furthestScrollOffset - x : x
     }
 
     public var mirrorsPlainWheel: Bool { kind == .hscroll && rightToLeft && !isPager }

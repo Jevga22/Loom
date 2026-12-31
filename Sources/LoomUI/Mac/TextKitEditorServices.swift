@@ -45,12 +45,7 @@ extension LoomTextKitEditor {
 
 extension LoomTextKitEditor: NSDraggingSource {
     public func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        let offer = loom_drag_offer(context == .withinApplication, isEditable)
-        var operations: NSDragOperation = []
-        if offer.copy { operations.insert(.copy) }
-        if offer.move { operations.insert(.move) }
-        if offer.remove { operations.insert(.delete) }
-        return operations
+        isEditable ? [.copy, context == .withinApplication ? .move : .delete] : .copy
     }
 
     public func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {

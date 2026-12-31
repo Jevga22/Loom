@@ -203,6 +203,33 @@ pub(super) fn record(frame: Frame) -> Value {
     ])
 }
 
+pub(super) fn scrollable(page: &PageLayout, i: usize) -> bool {
+    page
+        .element(i)
+        .is_some_and(|e| matches!(page.layout.n(e).kind, Kind::Scroll | Kind::HScroll))
+}
+
+pub(super) fn active(page: &PageLayout, i: usize) -> bool {
+    use loom_runtime::layout::tree::NIL;
+    let Some(mut element) = page.element(i) else {
+        return false;
+    };
+    let tree = &page.layout.tree;
+    while let Some(parent) = tree.host(element) {
+        if tree.n(parent).kind == Kind::Fits {
+            let mut chosen = tree.chosen(parent);
+            while chosen != element && chosen != NIL && chosen != parent {
+                chosen = tree.n(chosen).parent;
+            }
+            if chosen != element {
+                return false;
+            }
+        }
+        element = parent;
+    }
+    true
+}
+
 fn clip_rect(f: Frame, w: f64, h: f64) -> Option<Frame> {
     let x = f.x.max(0.);
     let y = f.y.max(0.);
@@ -293,9 +320,7 @@ impl<'a> Viewport<'a> {
         )
     }
     pub fn scrollable(&self, i: usize) -> bool {
-        self.page
-            .element(i)
-            .is_some_and(|e| matches!(self.page.layout.n(e).kind, Kind::Scroll | Kind::HScroll))
+        scrollable(&self.page, i)
     }
     pub fn scroll(&mut self, i: usize, distance: f64) -> bool {
         self.page.element(i).is_some_and(|e| {
@@ -336,24 +361,7 @@ impl<'a> Viewport<'a> {
         })
     }
     pub(super) fn active(&self, i: usize) -> bool {
-        use loom_runtime::layout::tree::NIL;
-        let Some(mut element) = self.page.element(i) else {
-            return false;
-        };
-        let tree = &self.page.layout.tree;
-        while let Some(parent) = tree.host(element) {
-            if tree.n(parent).kind == Kind::Fits {
-                let mut chosen = tree.chosen(parent);
-                while chosen != element && chosen != NIL && chosen != parent {
-                    chosen = tree.n(chosen).parent;
-                }
-                if chosen != element {
-                    return false;
-                }
-            }
-            element = parent;
-        }
-        true
+        active(&self.page, i)
     }
     fn chosen_part(tree: &mut loom_runtime::layout::tree::Tree, e: u32) -> Option<u32> {
         let mut owner = e;

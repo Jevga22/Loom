@@ -45,6 +45,7 @@ pub(super) struct Mocks<'a> {
     functions: Option<&'a HostFunctions>,
     trace: Mutex<Trace>,
     playing: AtomicBool,
+    is_live: bool,
 }
 impl<'a> Mocks<'a> {
     pub(super) fn new(
@@ -64,7 +65,11 @@ impl<'a> Mocks<'a> {
             functions,
             trace: Mutex::default(),
             playing: AtomicBool::new(false),
+            is_live: false,
         }
+    }
+    pub(super) fn live(self) -> Self {
+        Self { is_live: true, ..self }
     }
     pub(super) fn start(&self) {
         self.playing.store(true, Ordering::Relaxed)
@@ -126,6 +131,9 @@ impl PureHost for Mocks<'_> {
     }
 
     fn observe_call(&self, name: &str, values: Values<'_>, args: &[Runtime]) -> Result<()> {
+        if self.is_live {
+            return Ok(());
+        }
         let args = args
             .iter()
             .map(|&v| export(values, v).map_err(|_| Error::InvalidReference))
@@ -162,6 +170,9 @@ impl PureHost for Mocks<'_> {
         }
         if SYSTEM.iter().any(|library| name.starts_with(library)) && !self.scripts.contains_key(name)
         {
+            return Ok(None);
+        }
+        if self.is_live && name.starts_with("audio.") && !self.scripts.contains_key(name) {
             return Ok(None);
         }
         let args = args

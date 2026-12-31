@@ -59,9 +59,19 @@ extension LoomMacPageView {
     }
 
     package override func isAccessibilityElement() -> Bool { false }
-    package override func accessibilityChildren() -> [Any]? { spoken(at: nil) }
+    private func withHostFields(_ nodes: [Any]) -> [Any] {
+        nodes.flatMap { node -> [Any] in
+            guard let element = node as? LoomAccessibilityElement else { return [node] }
+            if let item = element.rustItem, element.link == nil, let field = hostField(item.identity) { return NSAccessibility.unignoredChildren(from: [field.view]) }
+            element.groupChildren = element.groupChildren.map(withHostFields)
+            return [element]
+        }
+    }
+
+    package override func accessibilityChildren() -> [Any]? { withHostFields(spoken(at: nil)) }
     package override func accessibilityHitTest(_ point: NSPoint) -> Any? {
         guard let window, let node = spoken(at: convert(window.convertPoint(fromScreen: point), from: nil)).first else { return nil }
+        if let item = node.rustItem, let field = hostField(item.identity) { return field.view.accessibilityHitTest(point) }
         return (node.groupChildren as? [LoomAccessibilityElement])?.first { $0.spokenLink != nil && $0.hitTestFrame().contains(point) } ?? node
     }
 }

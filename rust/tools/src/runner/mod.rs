@@ -1,8 +1,10 @@
 pub use loom_mockups as mockups;
+pub mod answers;
 pub mod ast;
 pub mod bench;
 pub mod budget;
 mod commands;
+pub mod elements;
 pub mod contract_rules;
 pub mod contracts;
 pub mod deliveries;
@@ -10,9 +12,12 @@ pub mod drive;
 pub mod profile;
 pub mod run;
 pub mod expression;
+pub mod live;
 mod locale;
 mod lookup;
+pub mod menus;
 mod mocks;
+mod surroundings;
 pub mod preview;
 pub mod previews;
 mod screen;
@@ -118,7 +123,7 @@ impl Report {
 use crate::check::discovery::test_files;
 
 #[derive(Clone, Default)]
-struct Site {
+pub(crate) struct Site {
     place: Option<Value>,
     components: Vec<Value>,
 }
@@ -328,7 +333,7 @@ pub(crate) fn run_as(
     Ok(report)
 }
 
-fn nearby(screen: &Path, name: &str) -> Option<PathBuf> {
+pub fn nearby(screen: &Path, name: &str) -> Option<PathBuf> {
     let mut screen = std::path::absolute(screen).ok()?;
     if screen.components().any(|part| part == Component::ParentDir) {
         screen = files::entry_path(&screen).ok()?;
@@ -384,7 +389,7 @@ fn placed(error: &loom_compiler::CompileError) -> String {
     }
 }
 
-fn compiled_with_observer(
+pub(crate) fn compiled_with_observer(
     file: &Path,
     source: &str,
     env: &Environment,
@@ -424,7 +429,7 @@ fn compiled_with_observer(
     }
 }
 
-fn sites(compiled: &loom_compiler::Compiled, name: impl Fn(Option<&str>) -> String) -> Vec<Site> {
+pub(crate) fn sites(compiled: &loom_compiler::Compiled, name: impl Fn(Option<&str>) -> String) -> Vec<Site> {
     const COMPONENTS: usize = 12;
     let mut sites = vec![Site::default(); compiled.document.nodes.len()];
     let Some(symbols) = &compiled.symbols else {
@@ -447,7 +452,7 @@ fn sites(compiled: &loom_compiler::Compiled, name: impl Fn(Option<&str>) -> Stri
     sites
 }
 
-fn registry<'a>(
+pub(crate) fn registry<'a>(
     screen: &Path,
     env: &'a Environment,
 ) -> Result<std::borrow::Cow<'a, Libraries>, String> {

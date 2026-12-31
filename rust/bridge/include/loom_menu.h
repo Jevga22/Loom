@@ -17,7 +17,6 @@ LoomMenuDimensions loom_menu_size(double width, double height, double minWidth, 
 typedef struct { LoomControlRect frame; double width, gray, alpha, radius; } LoomMenuEdge;
 typedef struct { LoomControlRect shape, backdrop, effect, host, content, hits; LoomMenuEdge rim, hairline; double ground; } LoomMenuPanelLayout;
 LoomMenuPanelLayout loom_menu_layout(LoomControlRect bounds, LoomControlRect body, LoomControlRect collapsed, double radius, bool glass, bool hosts, bool dark);
-double loom_menu_fit(double at, double length, double limit, double margin);
 typedef struct {
     LoomControlRect shown, row, button, source, parent, owner, screen;
     double x, y, pointerX, pointerY, width, height, rowWidth, rowHeight, panelWidth, panelHeight, stripWidth, stripHeight, extra;
@@ -26,7 +25,6 @@ typedef struct {
 } LoomMenuPlace;
 typedef struct { LoomControlRect frame, panel, strip; double x, y, panelX, panelY, cursorX, cursorY; } LoomMenuPlaced;
 LoomMenuPlaced loom_menu_place(LoomMenuPlace place);
-double loom_menu_width(double screen, double minimum);
 
 typedef struct { double fraction, scale, opacity, radius; } LoomBubbleFrame;
 typedef struct { LoomControlRect shape; double width, height, x, y, anchorX, anchorY, scale, radius, seconds; bool flipped, glass, strip; } LoomMenuGrowth;

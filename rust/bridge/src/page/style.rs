@@ -44,14 +44,6 @@ pub(crate) fn extent(text: &str) -> Extent {
     }
 }
 
-pub(crate) fn coordinate(value: f64, length: bool) -> f64 {
-    if length {
-        Input::Double(value).length()
-    } else {
-        Input::Double(value).finite()
-    }
-}
-
 pub(crate) fn node(text: &str) -> u8 {
     NodeKind::named(text).map_or(u8::MAX, |kind| kind as u8)
 }
@@ -114,14 +106,6 @@ pub(crate) fn edges(id: u16, value: f64, sides: Edges) -> Edges {
     }
 }
 
-pub(crate) fn count(id: u16, value: Option<isize>) -> isize {
-    match property_key(id) {
-        Some(PropKey::Columns) => value.unwrap_or(2).clamp(1, 64),
-        Some(PropKey::PlaceholderLines) => value.unwrap_or(1).max(0),
-        _ => value.unwrap_or(0).max(0),
-    }
-}
-
 pub(crate) fn scalar(id: u16, n: f64) -> f64 {
     use PropKey::*;
     use loom_runtime::layout::style::or;
@@ -144,26 +128,6 @@ pub(crate) fn scalar(id: u16, n: f64) -> f64 {
         LongPressDelay => value.clamp(0., 10.),
         _ => or(value, 0.),
     }
-}
-
-pub(crate) fn short_text<R: Default>(
-    head: u64,
-    tail: u64,
-    length: usize,
-    read: impl FnOnce(&str) -> R,
-) -> R {
-    let first = head.to_be_bytes();
-    let mut bytes = [0; 16];
-    let name = match length {
-        0..=8 => &first[8 - length..],
-        9..=16 => {
-            bytes[..8].copy_from_slice(&first);
-            bytes[length - 8..length].copy_from_slice(&tail.to_be_bytes());
-            &bytes[..length]
-        }
-        _ => return R::default(),
-    };
-    str::from_utf8(name).map(read).unwrap_or_default()
 }
 
 #[inline]
@@ -193,15 +157,7 @@ pub(crate) fn choice(id: u16, name: &str) -> u8 {
     }
 }
 
-pub(crate) fn crossfade(seconds: f64, present: bool, boolean: bool) -> f64 {
-    if !present || boolean && seconds != 0. {
-        0.2
-    } else {
-        seconds.max(0.)
-    }
-}
-
-pub(crate) fn markdown(enabled: bool, links: bool, custom: bool) -> u8 {
+fn markdown(enabled: bool, links: bool, custom: bool) -> u8 {
     match (enabled, links, custom) {
         (false, _, _) => 0,
         (_, true, _) => 1,
@@ -376,64 +332,6 @@ pub(crate) fn feature_names(id: u16) -> LoomBridgeAnswer {
     })
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct Inherited {
-    style: bool,
-    size: bool,
-    weight: bool,
-    mono: bool,
-    digits: bool,
-    family: bool,
-    features: bool,
-    height: bool,
-    design: bool,
-}
-
-#[repr(C)]
-pub(crate) struct Font {
-    style: bool,
-    size: bool,
-    weight: bool,
-    mono: bool,
-    fixed: bool,
-    digits: bool,
-    family: u8,
-    design: u8,
-    features: u16,
-    height: u16,
-}
-
-pub(crate) fn inherited(child: Font) -> Inherited {
-    Inherited {
-        style: !child.style,
-        size: !child.style && !child.size,
-        weight: !child.style && !child.weight,
-        mono: !child.mono,
-        digits: !child.mono && !child.digits,
-        family: !child.fixed && child.family == 0,
-        features: child.features == 0,
-        height: child.height == 0,
-        design: child.design == 0,
-    }
-}
-
-pub(crate) fn line_height(value: f64, points: bool, positive: bool) -> u16 {
-    if positive && (!value.is_finite() || value <= 0.) {
-        return 0;
-    }
-    let scale = if points { 16. } else { 1000. };
-    let bits = (value * scale).round().min(32767.).max(1.) as u16;
-    bits | if points { 0x8000 } else { 0 }
-}
-
-pub(crate) fn read_height(bits: u16, points: bool) -> f64 {
-    if bits == 0 || (bits & 0x8000 != 0) != points {
-        return f64::NAN;
-    }
-    f64::from(bits & 0x7fff) / if points { 16. } else { 1000. }
-}
-
 fn design(name: &str) -> u8 {
     match name {
         "default" => 1,
@@ -490,19 +388,9 @@ fn property_rules_distinguish_missing_zero_and_unbounded_values() {
     assert_eq!(scalar(LongPressDelay as u16, 20.), 10.);
     assert!(scalar(LongPressDelay as u16, f64::NAN).is_nan());
     assert!(scalar(Knob as u16, -1.).is_nan());
-    assert_eq!(count(Columns as u16, None), 2);
-    assert_eq!(count(Columns as u16, Some(0)), 1);
-    assert_eq!(count(Columns as u16, Some(199)), 64);
-    assert_eq!(count(PlaceholderLines as u16, None), 1);
-    assert_eq!(count(PlaceholderLines as u16, Some(-3)), 0);
-    assert_eq!(line_height(-1., false, true), 0);
-    assert_eq!(line_height(-1., false, false), 1);
-    assert_eq!(read_height(line_height(19.5, true, true), true), 19.5);
-    assert!(read_height(line_height(1.2, false, true), true).is_nan());
-    assert_eq!(read_height(line_height(1.2, false, true), false), 1.2);
 }
 
-pub(crate) fn scrolls(kind: u8, pager: bool, disabled: bool, width: f64, height: f64, content_width: f64, content_height: f64) -> bool {
+pub(super) fn scrolls(kind: u8, pager: bool, disabled: bool, width: f64, height: f64, content_width: f64, content_height: f64) -> bool {
     match Kind::from_code(kind) {
         Some(Kind::Scroll) => content_height > height,
         Some(Kind::HScroll) => !(pager && disabled) && content_width > width,
@@ -510,40 +398,11 @@ pub(crate) fn scrolls(kind: u8, pager: bool, disabled: bool, width: f64, height:
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Invalidation {
-    pub ancestors: bool,
-    pub descendants: bool,
-    pub root: bool,
-}
-
-pub(crate) fn invalidate(subtree: bool, root: bool) -> Invalidation {
-    Invalidation { ancestors: !subtree, descendants: subtree, root: root && subtree }
-}
-
-pub(crate) fn place_child(kind: u8, hidden: bool) -> u8 {
-    if hidden {
-        0
-    } else if Kind::from_code(kind).is_some_and(Kind::transparent) {
-        1
-    } else {
-        2
-    }
-}
-
 #[test]
-fn host_layout_distinguishes_hidden_rows_and_measured_zero() {
-    assert_eq!(place_child(Kind::Text as u8, true), 0);
-    assert_eq!(place_child(Kind::Group as u8, true), 0);
-    assert_eq!(place_child(Kind::Group as u8, false), 1);
-    assert_eq!(place_child(Kind::Text as u8, false), 2);
+fn host_layout_scrolls_checks_axis_and_pager_disable() {
     assert!(scrolls(Kind::Scroll as u8, false, true, 10., 10., 1., 20.));
     assert!(!scrolls(Kind::HScroll as u8, true, true, 10., 10., 20., 20.));
     assert!(scrolls(Kind::HScroll as u8, true, false, 10., 10., 20., 20.));
-    assert!(invalidate(true, true).root);
-    assert!(!invalidate(true, false).root);
-    assert!(invalidate(false, false).ancestors);
 }
 
 #[test]
@@ -655,69 +514,17 @@ fn pointers(kind: u8, hover: bool, cursor: bool, actions: bool, markup: bool, se
         | u8::from(actions) << 4
 }
 
-pub(crate) fn rtl_align(value: u8, natural: bool) -> u8 {
-    if natural { return value; }
-    match value {
-        0 => Align::End as u8,
-        2 => Align::Start as u8,
-        _ => value,
-    }
-}
-
 #[test]
 fn pointers_separate_text_flags_from_view_actions() {
     assert_eq!(pointers(Kind::Text as u8, true, true, true, true, true), 31);
     assert_eq!(pointers(Kind::Rect as u8, true, true, true, true, true), 19);
     assert_eq!(pointers(Kind::StepSlider as u8, false, false, false, false, false), 2);
     assert_eq!(pointers(Kind::Slider as u8, false, false, false, true, true), 0);
-    for value in 0..4 {
-        assert_eq!(rtl_align(value, true), value);
-        assert_eq!(rtl_align(rtl_align(value, false), false), value);
-    }
-}
-
-pub(crate) fn toggle(id: u16, missing: bool, enabled: bool) -> bool {
-    use PropKey::*;
-    match property_key(id) {
-        Some(Backface | TakesFocus | Focusable) => !missing && !enabled,
-        Some(WindowPointerPress | HoldsFirst | ScrollIndicators) => missing || enabled,
-        _ => enabled,
-    }
-}
-
-pub(crate) fn layers(enabled: bool, in_scroll: bool) -> u8 {
-    u8::from(enabled) | (u8::from(enabled && in_scroll) << 1)
-}
-
-pub(crate) fn radius(numeric: bool, number: f64, missing: bool, truth: bool) -> f64 {
-    use loom_runtime::controls::{batch::MorphRadius, page::resolve_radius};
-    match resolve_radius(numeric.then_some(number), missing || truth) {
-        Some(MorphRadius::Fixed(value)) => value,
-        Some(MorphRadius::Auto) => f64::NAN,
-        None => -1.,
-    }
 }
 
 #[test]
 fn optional_modifiers_distinguish_missing_and_false() {
     use PropKey::*;
-    for key in [TakesFocus, Focusable, Backface] {
-        assert!(!toggle(key as u16, true, false));
-        assert!(toggle(key as u16, false, false));
-        assert!(!toggle(key as u16, false, true));
-    }
-    for key in [WindowPointerPress, HoldsFirst, ScrollIndicators] {
-        assert!(toggle(key as u16, true, false));
-        assert!(!toggle(key as u16, false, false));
-        assert!(toggle(key as u16, false, true));
-    }
-    assert_eq!(layers(false, true), 0);
-    assert_eq!(layers(true, false), 1);
-    assert_eq!(layers(true, true), 3);
-    assert_eq!(radius(true, -1., false, true), 0.);
-    assert_eq!(radius(true, f64::NAN, false, false), 0.);
-    assert!(radius(false, 0., true, false).is_nan());
-    assert_eq!(radius(false, 0., false, false), -1.);
     assert_eq!(choice(ContentTransition as u16, "textMorph"), 3);
     assert_eq!(choice(ContentTransition as u16, ""), 1);
     assert_eq!(choice(ContentTransition as u16, "morph"), 0);
@@ -749,8 +556,6 @@ fn style_names_have_one_meaning() {
     assert_eq!(extent("1100%").percent, 10.);
     assert!(extent("-1%").percent.is_nan());
     assert_eq!(extent("fill").length, f64::INFINITY);
-    assert_eq!(coordinate(f64::NEG_INFINITY, true), -1e7);
-    assert!(coordinate(f64::INFINITY, false).is_nan());
     use loom_runtime::session::Input::{Int, List, Text};
     for (kinds, bits) in [(Text("files, images"), 3), (List(&[Text("file"), Text("string"), Int(42)]), 5), (List(&[Text("file,image")]), 7)] {
         assert_eq!(DropKinds::parse(kinds).bits(), bits);

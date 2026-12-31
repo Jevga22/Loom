@@ -1,4 +1,4 @@
-import CLoomBridge; import Foundation; import LoomApp; import LoomCore; import LoomGeometry
+import Foundation; import LoomApp; import LoomCore; import LoomGeometry
 
 public struct LoomFlightLaunch {
     public var id: String, frame: CGRect, cornerRadius: CGFloat
@@ -13,6 +13,6 @@ public struct LoomFlightLaunch {
         (self.parks, self.timeout, self.drop, self.conceals) = (parks, timeout, drop, conceals)
     }
 
-    public var isVisible: Bool { loom_flight_visible(.init(frame)) }
-    public var wait: Double { loom_flight_wait(timeout) }
+    public var isVisible: Bool { frame.width > 0 && frame.height > 0 }
+    public var wait: Double { max(0.05, timeout) }
 }

@@ -103,6 +103,7 @@ pub struct FieldRun<'a> {
     pub ends_with_break: bool,
 }
 
+#[derive(Clone)]
 struct Start {
     line: usize,
     byte: usize,
@@ -115,6 +116,7 @@ struct Start {
     ends_with_break: bool,
 }
 
+#[derive(Clone)]
 pub struct FieldTextRuns {
     starts: Vec<Start>,
     bytes: usize,

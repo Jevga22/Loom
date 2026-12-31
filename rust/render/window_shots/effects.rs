@@ -154,3 +154,22 @@ fn effects_tween_their_arguments_and_blur_passes() {
         check(&mut stage, &[(1., true), (1.5, true), (2.1, false)]);
     }
 }
+
+#[test]
+fn a_variable_blur_uses_its_tint_only_with_glass() {
+    let draw = |modifiers: &str| {
+        let bars = format!("HStack(spacing: 4) {{ {} }}", "Rect().fill(\"#00aa00\").frame(width: 4, height: 100)\n".repeat(40));
+        let source = format!("ZStack {{ {bars}; Segments(titles: [\"One\", \"Two\"], selected: 0){modifiers} }}.fillWidth().fillHeight().background(\"#ffffff\")");
+        Shown::open(&source, 320., 100., 1.)
+    };
+    let [blur, tinted] = ["", ", tint: \"#5d8ce8\""].map(|tint| format!(".backdrop(material: \"variableBlur\", blur: 8, fade: \"top\"{tint})"));
+    for turn in ["", ".rotation(10)"] {
+        let [mut blur, mut tinted] = [&blur, &tinted].map(|look| draw(&format!("{look}{turn}")));
+        let soft = blur.shot();
+        assert_eq!(tinted.shot(), soft, "{turn}");
+        assert_eq!(soft == draw(turn).shot(), !turn.is_empty(), "{turn}");
+        assert_ne!(tinted.lit().shot(), blur.lit().shot(), "{turn}");
+        tinted.surface.flat_glass = true;
+        assert_eq!(tinted.at(0.).shot(), soft, "{turn}");
+    }
+}

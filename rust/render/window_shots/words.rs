@@ -132,7 +132,8 @@ fn a_placeholder_takes_the_lines_it_is_given_and_keeps_its_height() {
     let [one, two, all] = ["", ".placeholderLines(2)", ".placeholderLines(0)"].map(|lines| height(lines, ""));
     let line = two - one;
     assert!(line > 0. && all > two, "{one} {two} {all}");
-    assert_eq!(((all - one) / line).fract(), 0.);
+    let lines = ((all - one) / line).round() + 1.;
+    assert_eq!(height(&format!(".placeholderLines({lines})"), ""), all);
     assert_eq!(height(".placeholderLines(0)", "A group for everyone who likes long walks and short talks"), all);
     let several = height(".lineLimit(2).placeholderLines(0)", "");
     assert!(several >= all);

@@ -53,6 +53,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
     private var landing: [ElementLink] = [], skipsEntrances = false
     private var concealed: [ElementLink] = [], hasAirborne = false, concealsAgain = false, holds: [(element: ElementLink?, at: Double)] = []
     private var hostPress: ElementLink?
+    private(set) var holdsPagerChain = false
     private var heldPagers: [ObjectIdentifier: Bool] = [:], pagerStepped = false
     final class RowGhost {
         fileprivate let id: Int
@@ -730,18 +731,30 @@ final class RustHostedPage: ElementBodies, HostTextCache {
 
     private func turnsItself(_ pager: Element) -> Bool { pager.isPager && (heldPagers[ObjectIdentifier(pager)] == true || pager.pagerOffset == 0 && pager.revealAnimationFrom.isNaN) }
 
-    func holdPager(_ pager: Element, at x: CGFloat) {
-        heldPagers[ObjectIdentifier(pager)] = nil
-        guard x == pager.pagerRest, let index = handles([pager]).first?.index else { return }
-        if observe([.string("restPager"), .int(index)]) != nil { _ = tick() }
+    func turnPagers(_ chain: [Value], within timeout: Double) {
+        var turned = false
+        guard settle(), let session, session.accept([.string("turnPagers"), .double(now), .double(timeout), .list(chain)], reply: { turned = $0.byte() == 1 }) != nil,
+              turned, readMotion() else { return }
+        _ = syncPagers()
     }
 
     func syncPagers() -> Bool {
         guard pagerStepped || !heldPagers.isEmpty else { return false }
         pagerStepped = false
         var moved = false
-        for (pager, place) in places(runtime) where pager.isPager {
+        for place in scrolls {
+            guard let pager = runtime.projectedElement(instance: place.identity), pager.isPager else { continue }
             let id = ObjectIdentifier(pager)
+            if let drag = place.draggedPage {
+                guard drag.count == pager.pageCount else { continue }
+                heldPagers[id] = true
+                pager.adoptPager(selected: drag.selected, keeping: drag.kept)
+                let next = pager.clampedScrollOffset(place.offset.x)
+                moved = moved || next != pager.scrollOffset.x
+                (pager.scrollOffset.x, pager.pagerOffset, pager.revealAnimationFrom) = (next, pager.pagerOffset(showing: next), .nan)
+                continue
+            }
+            guard !holdsPagerChain else { continue }
             guard pager.pagerKeep >= 0 || pager.pagerOffset != 0 || !pager.revealAnimationFrom.isNaN || place.offset.x != pager.scrollOffset.x || heldPagers[id] != nil else { continue }
             let before = (pager.scrollOffset.x, pager.pagerKeep)
             guard var state = observe([.string("pagerState"), .int(place.instance)]), state.count() == pager.pageCount, let selected = state.count(), let kept = state.count() else { continue }
@@ -763,7 +776,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
         frameRevision = motion.revision
         let runtime = session
         scrolling = motion.flags & 4 != 0
-        pagerStepped = true
+        (pagerStepped, holdsPagerChain) = (true, motion.holdsPagers)
         let wheeled = wheelFrames || isPulled, moved = time == nil && !wheeled ? nil : zip(scrolls, motion.scrolls).first { $0.identity == $1.identity && $0.offset != $1.offset }
         if hasRow, motion.flags & 32 == 0, let runtime {
             _ = session?.adoptFrames(runtime)
@@ -879,8 +892,9 @@ extension Screen {
 
     func inputRustPage(at p: CGPoint, events: [[Value]]) -> (consumed: Bool, moved: Bool) {
         guard let hostedPage, let handle = hostedPage.handle, let known = hostedPage.surface else { return (false, false) }
-        let surface = known.values(rustPageNow)
-        let report = document.uses(.vertical) || runtime.hasGeometryBindings || hostedPage.usesSwipes || runtime.hasHandler(Self.liveScrollHandler)
+        let finishesPagers = hostedPage.holdsPagerChain && events.count == 1 && (events[0].first == .int(22) || events[0].first == .int(27))
+        let surface = known.values(finishesPagers ? clock.now : rustPageNow)
+        let report = finishesPagers || document.uses(.vertical) || runtime.hasGeometryBindings || hostedPage.usesSwipes || runtime.hasHandler(Self.liveScrollHandler)
         let at: [Value] = [.double(Double(p.x)), .double(Double(p.y)), .int(Int(scrollModifiers))] + (report ? [.bool(true)] : [])
         let packet = LoomRustPacket(.list([.list(surface), .list([]), .list(at), .list(events.map { .list($0) })])).bytes
         guard var data = try? loom_page_input(handle, packet, packet.count).bytes(), !report || runtime.acceptInput(&data, events: events), data.count >= 9 else { return (false, false) }

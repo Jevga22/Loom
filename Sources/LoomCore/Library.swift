@@ -28,9 +28,9 @@ public enum LoomTrust: UInt8, CaseIterable, Comparable {
 
     public static func < (a: LoomTrust, b: LoomTrust) -> Bool { a.rawValue < b.rawValue }
 
-    public func allows(_ access: LoomAccess) -> Bool { loom_host_allows(rawValue, access.rawValue) }
+    public func allows(_ access: LoomAccess) -> Bool { rawValue >= access.rawValue }
 
-    public var blurLimit: CGFloat { loom_host_blur_limit(rawValue) }
+    public var blurLimit: CGFloat { self == .untrusted ? 30 : 200 }
 
     private static let names = ["untrusted", "user", "app"]
     public var name: String { Self.names[Int(rawValue)] }
@@ -626,7 +626,7 @@ public final class LoomLibraries {
 
     public func granted(_ names: Set<String>) -> LoomLibraries {
         let declarations = libraries.values.compactMap { library -> LoomLibrary? in
-            let functions = library.functions.filter { names.contains($0.name) && !loom_host_restricted($0.access.rawValue) }
+            let functions = library.functions.filter { names.contains($0.name) && $0.access <= .user }
             guard !functions.isEmpty else { return nil }
             return LoomLibrary(library, functions: functions)
         }

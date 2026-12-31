@@ -142,7 +142,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             _ = hostedPage.readMotion()
             scenes.finish(moving: hostedPage.isMoving)
         }
-        let synced = runtime.hasPagers && pageSwipes.isEmpty && hostedPage?.syncPagers() == true
+        let synced = runtime.hasPagers && hostedPage?.syncPagers() == true
         if synced { hostingView?.advanceScrolling() }
         if hostedPage?.isMoving == true || hostedPage?.needsHostTexts == true || synced { redraw(48) }
         finishRustPointer(time)
@@ -433,7 +433,11 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return rolls
     }
 
-    func cancelRustScroll() { if drawsRustPage { _ = inputRustPage(at: .zero, events: [[.int(27)]]) } }
+    func cancelRustScroll() {
+        let pages = holdsPagerChain
+        if drawsRustPage || pages { _ = inputRustPage(at: .zero, events: [[.int(27)]]) }
+        if pages { requestHostFrame(174) }
+    }
 
     private var wheelIsPulled: Bool { hostedPage?.isPulled == true }
 
@@ -566,7 +570,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var movesUnderPointer = false { didSet { if movesUnderPointer, !drawing { asksForFrame() } } }
     var asksForFrame: () -> Void = { requestHostFrame(210) }
     var userScrolled: () -> Void = {}
-    var pageSwipes: [ObjectIdentifier: PageSwipe] = [:]
+    var holdsPagerChain: Bool { hostedPage?.holdsPagerChain == true }
     static weak var touchedScroll: Element?
     public weak var documentLiveScroll: Element?
     var liveScrollIsGesture = false
@@ -2067,10 +2071,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if flags & 2 != 0 { scrollRouter.claim(at: clock.now) } else { scrollRouter.reset() }
             wheelPath.owner = target()
             let moved = route?.isAtEnd == false
-            while let pager = target(), let offset = route?.double() {
+            var chain: [Value] = []
+            while let id = route?.integer(8), let offset = route?.double(), let pager = runtime.projectedElement(instance: id) {
                 userScrolled()
-                apply(offset, to: pager)
+                prepareScroll(pager, fromAction: false)
+                chain.append(.list([.int(Int(truncatingIfNeeded: id)), .double(offset)]))
             }
+            if !chain.isEmpty { hostedPage?.turnPagers(chain, within: scrollRouter.gestureTimeout) }
             if moved || parent == nil && pointerChanged { hoverAfterScroll(p) }
             return flags & 1 != 0
         }
@@ -2085,20 +2092,26 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return false
     }
 
-    public func apply(_ offset: CGFloat, to e: Element, fromAction: Bool = false) {
+    private func prepareScroll(_ e: Element, fromAction: Bool) {
         if runtime.hasGeometryBindings { wakeForReading() }
         if !fromAction {
             scrollActions.cancel(e)
             hostingView?.preservePendingScroll(e)
-            if e.isPager { hostedPage?.holdPager(e, at: offset) }
             hostedPage?.isAwake = true
         }
         _ = e.takeRevealAnimation()
+    }
+
+    public func apply(_ offset: CGFloat, to e: Element, fromAction: Bool = false) {
+        prepareScroll(e, fromAction: fromAction)
         if e.kind != .hscroll {
             e.settleScroll(at: offset)
             if !fromAction { painter.scrolled = (e, clock.now) }
         } else if e.isPager {
-            swipe(e, to: offset)
+            if hostedPage == nil { _ = updateHostedPage(shownSize, scale: scale, time: clock.now) }
+            if let page = hostedPage, let id = page.handles([e]).first?.id {
+                page.turnPagers([.list([.int(id), .double(offset)])], within: scrollRouter.gestureTimeout)
+            }
         } else {
             e.scrollOffset.x = offset
         }

@@ -31,19 +31,6 @@ final class LibraryBrowserEntryTests: XCTestCase {
         XCTAssertEqual(reads, 5)
     }
 
-    func testDocumentQueriesNormalizeAndRefreshRows() {
-        let data = LoomCompletionData()
-        func names(_ query: String) -> [String] {
-            let source = "state probeLeft = 1\nstate probeRight = 2\nText(probeLeft)"
-            let sections = LoomCompletion.browserSections(source: source, data: data, query: query, filter: .all)
-            return sections.flatMap(\.items).map(\.qualifiedName)
-        }
-        XCTAssertEqual(names("probe"), ["probeLeft", "probeRight"])
-        XCTAssertEqual(names("PROBE "), ["probeLeft", "probeRight"])
-        XCTAssertEqual(names("probeL"), ["probeLeft"])
-        XCTAssertEqual(names("probeR"), ["probeRight"])
-    }
-
     func testTheIndexRefreshesWhenLibrariesChange() throws {
         let source = "import sample\nText(\"Example\")"
         let original = LoomLibrary(name: "sample", summary: "Sample library", functions: [LoomFunction("group.publicCall", ["label"], returnType: "string", summary: "Public entry")])

@@ -252,7 +252,8 @@ pub(crate) fn turn(
                 (false, true) => PageDirection::Down,
                 (false, false) => PageDirection::Up,
             };
-            position.turning(direction, layout.scroll_goal(e))
+            let from = layout.scroll_goal(e).unwrap_or(position.value);
+            position.turning(direction, Some(layout.from_leading(e, from)))
         }
         AccessAction::ScrollTo(percent) if percent.is_finite() => Some(position.at_percent(percent)),
         _ => None,

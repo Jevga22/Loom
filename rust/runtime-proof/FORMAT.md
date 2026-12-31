@@ -8,10 +8,9 @@ From the checkout on macOS or Linux, build one tool at a time.
 CARGO_TARGET_DIR=../out/rust cargo build --offline --release -j 6 --manifest-path rust/Cargo.toml -p loom-bridge --features page-tests
 LOOM_RUST_LIBRARY="$PWD/../out/rust/release" LOOM_PORTABLE=1 LOOM_RUNTIME_PROOF=1 CLANG_MODULE_CACHE_PATH="$PWD/../out/clang" swift build -j 6 -c release --disable-sandbox --scratch-path ../out/swift --cache-path ../out/cache --config-path ../out/config --security-path ../out/security -Xswiftc -num-threads -Xswiftc 1 --product loom-runtime-record
 CARGO_TARGET_DIR=../out/rust cargo build --release -j 6 --manifest-path rust/Cargo.toml -p loom-runtime-proof
-python3 rust/runtime-proof/corpus.py smoke
 ```
 
-The executable is development-only. The corpus driver runs two independent processes. Pass `--candidate /path/to/rust-recorder` to substitute an executable backed by loom-runtime. Each engine takes `record BUNDLE` and writes only the transcript to stdout. Diagnostics go to stderr and failures return nonzero. Compare individual bundles with `loom-runtime-proof REFERENCE CANDIDATE BUNDLE...`.
+The executable is development-only. Each engine takes `record BUNDLE` and writes only the transcript to stdout. Diagnostics go to stderr and failures return nonzero. Compare individual bundles with `loom-runtime-proof REFERENCE CANDIDATE BUNDLE...`.
 
 ## Replay inputs
 
@@ -38,11 +37,6 @@ Each UTF-8 row has four fields separated by ASCII TAB and ends with LF. The fiel
 Run the following from the checkout after the Swift build. The decoder is the existing example in the runtime crate. Its six fields check slot, function, expression, action and node counts and the root index against model.tsv. Full step comparison requires an executable implementing the record protocol.
 
     CARGO_TARGET_DIR=../out/rust cargo build --release -j 6 --manifest-path rust/Cargo.toml -p loom-runtime --example decode --example proof-session
-    python3 -B rust/runtime-proof/corpus.py all --telegram /path/to/prland --rust-decoder ../out/rust/release/examples/decode --rust-session ../out/rust/release/examples/proof-session
-
-The `local` and `all` selections take the gallery pages from a checkout of [TelegramMessenger/Loom-demo](https://github.com/TelegramMessenger/Loom-demo): set `LOOM_DEMOS_DIR` to it. Its commit is written to `generated/loom-demo-commit`.
-
-Results go to ../out/proof. The corpus includes Telegram modules, English localization, tests and mocks, gallery sources and their modules, runtime fuzz samples and seeded layout benchmark pages. Paths identify source and binary inputs independently. results.jsonl records each page and bundle, preparation or playback error, observed parity, failed assertions and optional Rust decoder result.
 
 The proof host assigns consecutive timer-handle suffixes starting at 1 within each script. Unmocked theme.key yields 1 for light and 2 for dark. Unmocked time.media returns the script clock in seconds. Generated layout benchmark dimensions are capped at the test host's 2,048-point limit. Scene rasters, host windows, native resources and device compositor output are outside this projection.
 
@@ -56,19 +50,13 @@ Each frame begins with its little-endian UInt32 payload size, followed by three 
 
 ## Full Rust comparison
 
-Use the same Release builds and the existing corpus manifest. Run from the checkout.
-
-    python3 -B rust/runtime-proof/replay.py
-
-The replay driver selects only completed Swift recordings. It stages references beneath the manifest's projection directory. Use --prepare-only to refresh them and --prepared to reuse them with a new runtime build. results.jsonl lists the first failing step, channel and property or error, plus matching step counts per channel. The command exits nonzero for any gap. An incomplete script resumes at its next open. A page matches when all scheduled steps agree in all four channels.
-
 The project command takes a bundle and an empty host file. Each script writes a length-prefixed core value to that file containing step count, width, height, dark mode, host calls, right-to-left direction and an optional record of scenario translations. Each call carries name, kind, arguments, answer presence, value and optionally the raw mock response for delayed deliveries. For pure calls, the optional final field marks a scripted sequence, the live media clock or a fixed media reply with the strings `sequence`, `clock` and `fixed`. Stdout alternates a framed core command and a framed UTF-8 transcript for each step. Length prefixes are little-endian UInt32. The driver stores this stream in steps.gz. To replay one page, decompress it into the standard input of proof-session BUNDLE project HOSTS. The driver supplies the English strings table for profile pages and Swift grapheme offsets for non-ASCII initials in seeded chat lists.
 
 Rust receives the resolved inputs and mock responses. It executes Session events, matches subscription and await arguments, runs scheduled replies on the script clock and lays out with the portable cell measurer. Without CoreText the Swift recorder answers text.measure, text.size and text.drawingSize with the same cells. The layout engine uses two pixels per point. The paint grid uses one. Comparison uses typed slots, element paths with kind, node, frame and scroll geometry, ordered logical paint rows. Element kind names follow Rust's lowercase variant spelling. Coordinates and paint values retain their original binary64 bits. Device pixels and scene rasters are outside the comparison. The fourth one is described under Comparing the calls.
 
 ### Native locale service
 
-The replay driver starts its Release Swift recorder in `locale` mode on the first unresolved locale query. The process serves batches for the lifetime of the projection. An explicit `--locale-host PATH` or `LOOM_PROOF_LOCALE_HOST` selects another installation of the same service. The host inherits the recorder's locale and time zone.
+`LOOM_PROOF_LOCALE_HOST` names the program that answers locale queries. It starts in `locale` mode on the first unresolved query and serves batches for the lifetime of the projection. The program inherits the locale and time zone.
 
 Each request is one JSON line containing an array of queries. A query is an array beginning with the numeric opcode and followed by its arguments. Strings have an s prefix, signed decimal integers an i prefix and hexadecimal IEEE binary64 bit patterns a d prefix. Record keys, booleans and null use their JSON representations. The reply uses the existing length-prefixed CoreValue encoding. It contains one array of scalar Foundation fields per query, in the same order. The service receives only the arguments supplied by Rust.
 

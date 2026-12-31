@@ -15,9 +15,9 @@ public enum LoomTokenFlow {
         while let w = next {
             next = iterator.next()
             if !heightOnly { origins.append(point) }
-            let step = loom_token_advance(point.x, point.y, w, Double(next ?? 0), next != nil, width)
-            point = CGPoint(x: step.x, y: step.y)
-            height = CGFloat(step.height)
+            point.x += w + spacing.x
+            if width - (point.x + (next ?? min(80, width / 3)) + spacing.x) < spacing.x { point = CGPoint(x: spacing.x, y: point.y + 26) }
+            height = max(minimumHeight, point.y + 26)
             if heightOnly && height >= maximumHeight { break }
         }
         return (origins, point, height)

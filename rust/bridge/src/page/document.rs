@@ -21,41 +21,6 @@ fn take<'a>(input: &mut &'a [i32]) -> Option<&'a [i32]> {
 }
 
 #[repr(C)]
-pub(crate) struct Arguments {
-    take: usize,
-    pad: usize,
-}
-
-pub(crate) fn arguments(parameters: usize, supplied: usize) -> Arguments {
-    Arguments { take: supplied.min(parameters), pad: parameters.saturating_sub(supplied) }
-}
-
-pub(crate) fn asynchronous(exclusive: bool, actions: u32) -> bool {
-    exclusive || actions & ((1 << 14) | (1 << 15) | (1 << 16)) != 0
-}
-
-#[test]
-fn action_markers_include_exclusive_and_continuation_operations() {
-    assert!(asynchronous(true, 0));
-    assert!(!asynchronous(false, 0));
-    for op in 0..=16 {
-        assert_eq!(asynchronous(false, 1 << op), op >= 14);
-    }
-}
-
-#[test]
-fn host_arguments_follow_the_declared_parameter_count() {
-    for count in 0..=16 {
-        for supplied in 0..=18 {
-            let plan = arguments(count, supplied);
-            assert_eq!(plan.take + plan.pad, count);
-            assert_eq!(plan.pad > 0, supplied < count);
-            assert_eq!(plan.take, supplied.min(count));
-        }
-    }
-}
-
-#[repr(C)]
 pub(crate) struct Uses {
     instructions: u32,
     actions: u32,

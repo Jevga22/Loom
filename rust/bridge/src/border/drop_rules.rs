@@ -1,8 +1,8 @@
 use super::{
-    loom_drag_offer, loom_drop_begin, loom_drop_hover, loom_drop_removed, loom_editor_follow,
+    loom_drop_begin, loom_drop_hover, loom_drop_removed, loom_editor_follow,
     loom_text_service,
 };
-use loom_runtime::controls::text_drop::{Action, DragOffer, Offer};
+use loom_runtime::controls::text_drop::{self, Action, DragOffer, Offer};
 use loom_runtime::controls::text_checking::{NOT_FOUND, Span};
 use crate::text_tools::EditorPositions;
 
@@ -59,10 +59,10 @@ fn a_read_only_editor_offers_only_a_copy() {
         movable,
         delete,
     };
-    assert_eq!(loom_drag_offer(true, true), offer(true, true, false));
-    assert_eq!(loom_drag_offer(false, true), offer(true, false, true));
-    assert_eq!(loom_drag_offer(true, false), offer(true, false, false));
-    assert_eq!(loom_drag_offer(false, false), offer(true, false, false));
+    assert_eq!(text_drop::offer(true, true), offer(true, true, false));
+    assert_eq!(text_drop::offer(false, true), offer(true, false, true));
+    assert_eq!(text_drop::offer(true, false), offer(true, false, false));
+    assert_eq!(text_drop::offer(false, false), offer(true, false, false));
 }
 
 #[test]

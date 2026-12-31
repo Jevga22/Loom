@@ -1,3 +1,4 @@
+use super::elements::Elements;
 use super::{
     Environment, Prepared, Screen, Test,
     drive::{bounds, everything, validation::validate},

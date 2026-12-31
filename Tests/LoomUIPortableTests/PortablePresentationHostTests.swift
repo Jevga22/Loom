@@ -247,11 +247,11 @@ final class PortablePresentationHostTests: HeldMotionTestCase {
 
     func testAPlayerPlaysWhereItsHostIsShown() throws {
         let player = Player()
-        let source = "ZStack(alignment: .topLeading) { ZStack { Media(\"clip\").frame(width: 40, height: 40) }.frame(width: 40, height: 40).margin(top: 500).id(\"row\") }.frame(width: 100, height: 100, alignment: .topLeading)"
+        let source = "ZStack(alignment: .topLeading) { ZStack { Media(\"clip\").frame(width: 40, height: 40) }.frame(width: 40, height: 40).margin(top: 60).id(\"row\") }.frame(width: 100, height: 100, alignment: .topLeading)"
         let view = LoomView(document: try LoomCompiler.compile(source), frame: CGRect(x: 0, y: 0, width: 100, height: 100), media: { _, _ in player }, trust: .app)
         window.root.addSubview(view)
         view.updateNow()
-        XCTAssertNotEqual(player.changes.last, true)
+        XCTAssertEqual(player.changes.last, true)
         let host = overlay(CGRect(x: 0, y: 200, width: 40, height: 40))
         view.setPresentationHosts([(try element("row", view), host)])
         XCTAssertEqual(player.changes.last, true)

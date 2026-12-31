@@ -45,10 +45,9 @@ public final class LoomNavigationStage: LoomStageView {
     }
 
     public func setPageFrame(_ frame: CGRect, for page: LoomHost, animated: Bool) {
-        guard let view = page.stageView else { return }
-        let step = loom_nav_step(.init(view.frame), .init(frame), animated, view.hasStageLayer), motion = Self.headerMotion
-        guard step != LOOM_NAV_FRAME_KEEP else { return }
-        view.place(in: frame, step == LOOM_NAV_FRAME_ANIMATE ? LoomAnimationTiming(kind: motion.timing.kind, duration: motion.duration, delay: 0) : nil)
+        guard let view = page.stageView, view.frame != frame else { return }
+        let motion = Self.headerMotion
+        view.place(in: frame, animated && view.hasStageLayer ? LoomAnimationTiming(kind: motion.timing.kind, duration: motion.duration, delay: 0) : nil)
     }
 
     public static func move(_ host: LoomHost, to x: CGFloat, duration: TimeInterval, animated: Bool = true, curve: LoomStageCurve? = nil, timing: LoomStageTiming? = nil, completion: ((Bool) -> Void)? = nil) {

@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 struct ModalMorphOrigin<Image, Corners, Live> {
@@ -28,7 +27,7 @@ struct ModalMorphOrigin<Image, Corners, Live> {
             return (shape: shape, image: image, live: nil)
         }
         guard let landing = control.live else { return (shape: control.shape(), image: image, live: nil) }
-        guard loom_nav_moves(container.width, container.height), let live = landing() else { return nil }
+        guard container.width >= 1, container.height >= 1, let live = landing() else { return nil }
         return (shape: control.shape(), image: nil, live: live)
     }
 }

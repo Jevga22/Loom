@@ -206,7 +206,7 @@ impl Writer {
     fn singles(&mut self, values: &[f32]) -> Option<()> {
         values.iter().try_for_each(|value| self.put(&value.to_le_bytes()))
     }
-    fn args(&mut self, v: Values<'_>, args: &[Value]) -> Option<()> {
+    pub(super) fn args(&mut self, v: Values<'_>, args: &[Value]) -> Option<()> {
         self.count(args.len())?;
         for &value in args {
             self.value(v, value, 0)?;
@@ -470,8 +470,14 @@ fn access_rows(w: &mut Writer, s: &Snapshot<'_, '_>) -> Option<()> {
     Some(())
 }
 
+pub(super) fn offers_text(row: &loom_runtime::access::Told, session: &loom_runtime::session::Session<'_>) -> bool {
+    use loom_runtime::{access::ToldRole, layout::tree::Kind};
+    let kind = || session.instances().get(row.instance as usize).and_then(|instance| Kind::from_code(instance.kind));
+    !row.secret && row.part == 0 && matches!(row.role, ToldRole::Field | ToldRole::Area | ToldRole::Search)
+        && !row.value.contains('\0') && matches!(kind(), Some(Kind::TextField | Kind::TokenField | Kind::SearchField))
+}
+
 pub(super) fn told(rows: &[loom_runtime::access::Told], nodes: &[loom_runtime::access::AccessNode], snapshot: loom_runtime::page::Snapshot<'_, '_>, scoped: bool, told_runs: &mut Vec<(u32, loom_text_tools::FieldTextRuns)>) -> Option<Vec<u8>> {
-    use loom_runtime::access::ToldRole;
     let instances = snapshot.session.instances();
     let mut w = Writer(Vec::new());
     if scoped { w.u64(snapshot.revision)?; w.u32(0)?; }
@@ -496,9 +502,7 @@ pub(super) fn told(rows: &[loom_runtime::access::Told], nodes: &[loom_runtime::a
         let mut flags = 0;
         if scoped {
             flags = u32::from(row.secret) << 15;
-            if !row.secret && row.part == 0 && matches!(row.role, ToldRole::Field | ToldRole::Area | ToldRole::Search)
-                && !row.value.contains('\0') && matches!(loom_runtime::layout::tree::Kind::from_code(instances[row.instance as usize].kind),
-                    Some(loom_runtime::layout::tree::Kind::TextField | loom_runtime::layout::tree::Kind::TokenField | loom_runtime::layout::tree::Kind::SearchField)) {
+            if offers_text(row, snapshot.session) {
                 fields.push(row.instance);
                 flags |= 1 << 17 | u32::from(row.allowed.has(loom_runtime::access::Allowed::FOCUS) && !composes) << 13;
             }

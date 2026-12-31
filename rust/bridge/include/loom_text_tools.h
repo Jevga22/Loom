@@ -15,12 +15,10 @@ intptr_t loom_text_glyph_count(const uint8_t *_Nonnull text, size_t length);
 size_t loom_text_link_batch(const uint8_t *_Nullable text, size_t length, uint32_t kinds, const uint32_t *_Nullable system, size_t known, uint32_t *_Nonnull answer, size_t count);
 
 typedef struct { bool copy, move, generic; } LoomDropOffer;
-typedef struct { bool copy, move, remove; } LoomDragOffer;
 typedef struct {
     size_t destination, source, start, length;
     bool grouped, erase, restore, finished, accepted;
 } LoomDropTransfer;
-LoomDragOffer loom_drag_offer(bool within, bool editable);
 typedef struct { bool caret; uint8_t action; } LoomDropHover;
 LoomDropHover loom_drop_hover(size_t index, intptr_t start, size_t count, bool same, LoomDropOffer offer, bool local, uint32_t flags);
 bool loom_drop_removed(intptr_t start, size_t count, bool moved, size_t length);
@@ -152,7 +150,6 @@ LoomLabelLay loom_label_lay(uint64_t text, LoomLabelAsk ask, LoomLabelMark mark,
                             LoomLabelRow *_Nullable rows, size_t rowRoom, LoomPlacedGlyph *_Nullable placed, size_t places,
                             LoomLabelRun *_Nullable runs, size_t runRoom, LoomBlockBackdrop *_Nullable boxes, size_t boxRoom,
                             LoomWantedSpot *_Nullable spots, size_t spotRoom);
-bool loom_glyph_plain(uint16_t unit);
 bool loom_glyph_reuse(const char *_Nonnull text, size_t length, const intptr_t *_Nonnull borders, size_t count);
 
 #define LOOM_TEXT_SAVE 1u
@@ -265,8 +262,6 @@ LoomTextMorphPlan loom_text_morph_tracks(const uint16_t *_Nonnull units, size_t 
 LoomBridgeAnswer loom_field_text_runs(const uint8_t *_Nullable text, size_t length, const int64_t *_Nullable starts, size_t count, const int64_t *_Nullable backwards, size_t backwards_count);
 
 typedef struct { size_t start, end; bool updateTyping; } LoomEditorSelection;
-size_t loom_editor_guess_count(size_t count);
-size_t loom_editor_run_end(size_t start, size_t prefix);
 typedef enum {
     LOOM_EDITOR_PASS, LOOM_EDITOR_DENY, LOOM_EDITOR_ALLOW, LOOM_EDITOR_PASTE, LOOM_EDITOR_UNDO, LOOM_EDITOR_REDO, LOOM_EDITOR_SPEAKING
 } LoomEditorPermission;

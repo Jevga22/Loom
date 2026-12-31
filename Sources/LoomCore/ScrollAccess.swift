@@ -15,7 +15,7 @@ extension Element {
         set { if kind == .hscroll { scrollOffset.x = newValue } else { scrollOffset.y = newValue } }
     }
 
-    public var overscroll: CGFloat { loom_scroll_elastic(scrollPosition, furthestScrollOffset) }
+    public var overscroll: CGFloat { scrollPosition - min(max(0, scrollPosition), furthestScrollOffset) }
 
     package var scrollArea: LoomScrollArea { loom_scroll_area(viewport(scrollPosition), kind.isScroll, isPager) }
     public var furthestScrollOffset: CGFloat { kind == .hscroll ? CGFloat(scrollArea.limit) : maxScrollOffset }
@@ -26,9 +26,9 @@ extension Element {
         return target.isNaN ? nil : CGFloat(target)
     }
 
-    public func clampedScrollOffset(_ offset: CGFloat) -> CGFloat { loom_scroll_clamped(offset, furthestScrollOffset) }
+    public func clampedScrollOffset(_ offset: CGFloat) -> CGFloat { min(max(0, offset), furthestScrollOffset) }
 
-    public var isAtBottom: Bool { loom_scroll_bottom(scrollOffset.y, maxScrollOffset) }
+    public var isAtBottom: Bool { scrollOffset.y >= maxScrollOffset - 0.5 }
 
     public func settleScroll(at offset: CGFloat) {
         scrollPosition = offset

@@ -8,7 +8,7 @@ use crate::{
         field_style::FieldHost,
         actions::{Actions, Tap},
         batch::{CapturedInstances, Change, Controls, Pinch, TimedInput},
-        drops::{DropContents, DropShield, DropTargets, accepts, lands},
+        drops::{DropContents, DropKinds, DropShield, DropTargets, accepts, lands},
         edit_menu::{Correction, EditMenu, EditMenus, EditOffer, ShownEditMenu},
         hover::{CursorName, cursor_kind},
         page::ControlPage,
@@ -259,6 +259,7 @@ pub struct Page<'doc> {
     effects: effects::Effects,
     interaction: Option<Box<Interaction>>,
     pager_turns: Vec<Turn>,
+    hosted_pagers: Vec<pager_wheel::HostedDrag>,
     segment_wheel: Option<Box<SegmentsWheel>>,
     navigation: navigation::Navigations,
     host_focus: Option<InstanceId>,
@@ -324,6 +325,7 @@ impl MediaTime {
 struct OpenConfig {
     only_rules: bool,
     deferred: bool,
+    hears_sources: bool,
     scene_only: bool,
     exits: Exits,
     native_loops: bool,
@@ -536,6 +538,7 @@ impl<'doc> Page<'doc> {
                 exits: Exits::Hosted,
                 native_loops: cfg!(target_vendor = "apple") && !surface.renders_frames,
                 deferred,
+                hears_sources: false,
                 host_insets,
                 host_rows,
                 wallpaper: Some(wallpaper),
@@ -545,6 +548,29 @@ impl<'doc> Page<'doc> {
             },
             host,
         )
+    }
+
+    pub fn prepare_program(
+        bytes: &[u8],
+        trust: Trust,
+        initial: &[(SlotId, Input<'_>)],
+        bindings: &[crate::host::NamedBinding<'_, 'doc>],
+        environment: crate::environment::Environment<'doc>,
+        surface: Surface,
+        host: &mut (impl TextHost + AccessHost),
+    ) -> std::result::Result<Box<Self>, OpenError> {
+        let config = OpenConfig {
+            scene_only: true,
+            exits: Exits::Hosted,
+            deferred: true,
+            hears_sources: true,
+            native_loops: cfg!(target_vendor = "apple") && !surface.renders_frames,
+            wallpaper: Some((crate::display::HostWallpaper::Plain, 0)),
+            draws_pins: true,
+            loop_pause: LoopPause::FollowWindow,
+            ..OpenConfig::default()
+        };
+        Self::open_owned_configured(bytes, trust, initial, None, bindings, environment, surface, config, host)
     }
 
     pub fn prepare_rules(
@@ -581,7 +607,7 @@ impl<'doc> Page<'doc> {
                     initial,
                     streamed,
                     bindings,
-                    !config.deferred,
+                    !config.deferred || config.hears_sources,
                     Some(Box::new(environment)),
                 )
                 .map_err(OpenError::Runtime)?
@@ -614,10 +640,10 @@ impl<'doc> Page<'doc> {
         config: OpenConfig,
         host: &mut (impl TextHost + AccessHost),
     ) -> Result<Box<Self>> {
-        let deferred = config.deferred;
+        let OpenConfig { deferred, hears_sources, .. } = config;
         let mut page = Self::unpresented(session, surface, config)?;
         if deferred {
-            if page.session.trust() != Trust::App { page.session.suspend_sources(); }
+            if page.session.trust() != Trust::App && !hears_sources { page.session.suspend_sources(); }
             return Ok(page);
         }
         catch_unwind(AssertUnwindSafe(|| page.present(surface, host, false)))
@@ -663,6 +689,7 @@ impl<'doc> Page<'doc> {
             media: reads_media.then(MediaTime::default),
             interaction: None,
             pager_turns: Vec::new(),
+            hosted_pagers: Vec::new(),
             segment_wheel: None,
             navigation: Default::default(),
             host_focus: None,
@@ -1846,6 +1873,7 @@ impl<'doc> Page<'doc> {
             self.interaction.as_ref().and_then(|i| i.drops.due()),
             self.document_events_due(),
             self.effects.due(),
+            self.hosted_pager_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -2106,6 +2134,9 @@ impl<'doc> Page<'doc> {
                 self.failed = true;
                 return Err(Error::PageFault);
             }
+        }
+        if !surface.layout_only && !defer_bar_page && self.hosted_pager_deadline().is_some_and(|due| due <= surface.now) {
+            self.finish_hosted_pagers(None, surface, host)?;
         }
         if self.layout.charts.waits() || self.interaction.as_ref().is_some_and(|i| i.controls.follows_frames()) {
             let report = TimedInput {
@@ -2488,7 +2519,12 @@ impl<'doc> Page<'doc> {
             .step_events(events, &[], surface, host, true, wheel_repaint)
             .and_then(|()| {
                 Session::project_with(self, |page| &mut page.session, |page| {
-                    page.step_window_inputs(inputs, surface, host, tap)?;
+                    let lifts = matches!(inputs, [TimedInput { event: crate::controls::batch::Input::LiftSpeed { .. }, .. }])
+                        && !page.hosted_pagers.is_empty();
+                    if lifts || !page.hosted_pagers.is_empty() && inputs.iter().any(|i| matches!(i.event, crate::controls::batch::Input::CancelScroll)) {
+                        page.finish_hosted_pagers(Some(!lifts), surface, host)?;
+                    }
+                    if !lifts { page.step_window_inputs(inputs, surface, host, tap)?; }
                     use crate::controls::batch::Input;
                     let tap = page.interaction.as_mut().and_then(|s| s.controls.take_text_action());
                     let hover = inputs.iter().any(|i| matches!(i.event, Input::Hover { .. } | Input::LeaveLook | Input::HoverAction { point: None, .. }));
@@ -2868,6 +2904,10 @@ impl<'doc> Page<'doc> {
     pub fn inspected_frame_in(&mut self, instance: u32, container: Option<u32>) -> Result<Frame> {
         self.sync_controls()?;
         self.interaction.as_ref().and_then(|state| state.view.inspected_frame_in(instance, container)).ok_or(Error::PageFault)
+    }
+
+    pub fn answers(&self, instance: u32) -> bool {
+        self.interaction.as_ref().is_some_and(|state| state.view.answers(instance))
     }
 
     pub fn resting_frame_in(&mut self, instance: u32, container: Option<u32>) -> Result<Frame> {
@@ -3819,6 +3859,12 @@ impl<'doc> Page<'doc> {
         Ok(EditOffer { commands: commands.into_iter().map(offered).collect(), correction })
     }
 
+    pub fn copy_offer(&self) -> EditOffer {
+        use crate::controls::edit_menu::{EditCommand, OfferedCommand};
+        let title = EditCommand::Copy.title(|key| self.session.translated_text(key));
+        EditOffer { commands: vec![OfferedCommand { command: EditCommand::Copy, title, enabled: true }], correction: None }
+    }
+
     pub fn offered_edits(&mut self) -> Result<Option<[bool; 7]>> {
         use crate::controls::edit_menu::EditCommand;
         let Some(field) = self.focused_identity() else { return Ok(None) };
@@ -4460,6 +4506,10 @@ impl<'doc> Page<'doc> {
             .and_then(|state| state.view.drop_shield(bounds, |_| true)))
     }
 
+    fn refuses_drag(&self, contents: &DropContents) -> bool {
+        contents.kinds.overlaps(DropKinds::APP) && self.session.trust() != crate::model::Trust::App
+    }
+
     pub fn drag_over(
         &mut self,
         point: Point,
@@ -4468,17 +4518,17 @@ impl<'doc> Page<'doc> {
         host: &mut (impl TextHost + AccessHost),
     ) -> Result<bool> {
         self.catch_up(surface, host)?;
-        if contents.kinds.is_empty() {
+        if contents.kinds.is_empty() || self.refuses_drag(contents) {
             if let Some(state) = &mut self.interaction {
                 state.drops.rest();
             }
             return Ok(false);
         }
         self.drag_over_live(point, contents, surface, host)?;
-        Ok(self
-            .interaction
-            .as_ref()
-            .is_some_and(|state| !state.drops.is_empty()))
+        let Some(state) = &mut self.interaction else { return Ok(false) };
+        let lands_here = !contents.kinds.overlaps(DropKinds::APP)
+            || state.view.drop_target(point, |target| lands(target, contents.kinds)).is_some();
+        Ok(lands_here && !state.drops.is_empty())
     }
 
     fn drag_over_live(
@@ -4590,6 +4640,9 @@ impl<'doc> Page<'doc> {
             state.drops.rest();
         }
         self.catch_up(surface, host)?;
+        if self.refuses_drag(contents) {
+            return Ok(false);
+        }
         self.sync_controls()?;
         let state = self.interaction.as_mut().ok_or(Error::PageFault)?;
         let target = state
@@ -5826,7 +5879,7 @@ impl<'doc> Page<'doc> {
             if surface.viewport != self.surface.viewport {
                 state.edit_menus.resize(surface.viewport);
             }
-            state.edit_menus.follow(surface.now, surface.reduces_motion);
+            state.edit_menus.follow(surface.now, surface.reduces_motion || surface.capturing);
         }
         self.validate_scrolls(scrolls)?;
         let captured = self
@@ -6119,13 +6172,17 @@ impl<'doc> Page<'doc> {
         self.layout.fields = surface.fields;
         self.layout.builds_rows_later = true;
         let environment_changed = std::mem::take(&mut self.pending_environment) || environment_changed;
-        let theme_changed = surface.dark != self.surface.dark;
+        let theme_changed = surface.dark != self.surface.dark || surface.flat_glass != self.surface.flat_glass;
+        let theme = |session: &Session<'_>| {
+            let mut theme = session.theme(surface.dark);
+            theme.flat_glass = surface.flat_glass;
+            theme
+        };
         if self.revision == 0 {
-            self.layout.theme = self.session.theme(surface.dark);
+            self.layout.theme = theme(&self.session);
         } else if theme_changed || environment_changed {
             self.layout.sync(&self.session)?;
-            self.layout
-                .wear(self.session.theme(surface.dark), &self.session)?;
+            self.layout.wear(theme(&self.session), &self.session)?;
         }
         if self.revision == 0
             || environment_changed

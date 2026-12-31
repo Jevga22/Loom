@@ -1093,7 +1093,7 @@ struct Cutter<'a> {
 impl<'a> Cutter<'a> {
     fn new(scene: &Scene, moving: &'a [Range<usize>], scale: f32) -> Self {
         let mut still = scene.clone();
-        still.parts.clear();
+        still.parts = Default::default();
         Self { scene: Rc::new(still), start: scene.visible_start(scale), scale, moving, pieces: Vec::new(), lines: None, views: VecDeque::new() }
     }
 

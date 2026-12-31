@@ -3319,6 +3319,8 @@ fn desktop_recipes_run_through_the_headless_commands() {
         let base = std::slice::from_ref(&screen);
         let fonts = Fonts::Fixed;
         assert!(!drive::tree(base, fonts).unwrap().is_empty());
+        let texts = drive::query(&[screen.clone(), "kind=text".into()], fonts).unwrap();
+        assert!(json::parse(&texts).unwrap().integer("count") > Some(0), "{name}");
         let validation = json::parse(&drive::validate(base, fonts).unwrap()).unwrap();
         for issue in validation.as_list().unwrap() {
             assert!(matches!(issue.string("theme"), Some("light" | "dark")));

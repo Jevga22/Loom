@@ -235,6 +235,7 @@ version = "0.1.0"
 dependencies = [
  "loom-ascii-3d",
  "loom-compiler",
+ "loom-editor-blocks",
  "loom-glass",
  "loom-model-poses",
  "loom-motion",

@@ -522,6 +522,15 @@ fn is_plain_style(name: &str) -> bool {
         .unwrap_or_else(|| style(name).is_some())
 }
 
+pub fn page_styles(own: &TextStyles) -> Vec<(String, f64, f64)> {
+    let standard = ["largeTitle", "title", "title2", "headline", "body", "callout", "subheadline", "caption", "footnote"];
+    let known = standard.into_iter().filter(|name| !own.contains_key(*name)).filter_map(|name| {
+        standard_style(name).map(|(size, weight)| (name.to_owned(), size.into(), weight.into()))
+    });
+    let of_theme = |(name, (size, weight)): (&String, &(f64, String))| (name.clone(), *size, self::weight(weight).unwrap_or(400.).into());
+    known.chain(own.iter().map(of_theme)).collect()
+}
+
 fn standard_style(name: &str) -> Option<(f32, f32)> {
     Some(match name {
         "largeTitle" => (26., 700.),

@@ -107,7 +107,7 @@ public extension LoomView {
 
 extension LoomView: LoomPendingRevealHost {
     func rustRevealReady(_ id: String) -> Bool? {
-        runtime.pageSession?.handle.map { loom_reveal_ready($0.id, Array(id.utf8), id.utf8.count) }
+        runtime.pageSession?.handle.map { $0.observe([.string("revealReady"), .string(id)])?.firstFlag == true }
     }
 
     func updateForMinimalReveal() { updateIfPending() }

@@ -6,6 +6,11 @@ import LoomCore
 import LoomNavigation
 @testable import LoomUI
 
+private final class AppDrag: NSObject, LoomAppDragSource {
+    let appDragToken = "token"
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+}
+
 final class MacPageTests: XCTestCase, PageEvents {
     var readyCount = 0
     var tickets: [Ticket] = []
@@ -104,6 +109,35 @@ final class MacPageTests: XCTestCase, PageEvents {
             }
         }
     }
+    @available(macOS 14.0, *)
+    func testTheAppsOwnDragDropsOnAViewThatNamesIt() throws {
+        let document = try LoomCompiler.compile(#"state note = ""; Rect().frame(width: 80, height: 40).dropKinds("app").onDrop { note = text }"#)
+        for direct in [false, true] {
+            var context = LoomUIContext(theme: .light, localize: { $0 })
+            context.platform.directPage = direct ? "drop" : "another"
+            let app = LoomApplicationPage(id: "drop", document: document, context: context, initialState: [:],
+                                          frame: CGRect(x: 0, y: 0, width: 80, height: 40), trust: .app)
+            app.startSources()
+            let host: NSView = app.platformView
+            XCTAssertEqual(host is LoomMacPageView, direct)
+            let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            app.platformView.updateNow()
+            let drag = ShieldDraggingInfo(files: [], location: host.convert(CGPoint(x: 40, y: 20), to: nil), window: window)
+            drag.draggingPasteboard.clearContents()
+            drag.draggingPasteboard.setString("token", forType: .loomAppDrag)
+            XCTAssertEqual(host.draggingEntered(drag), [], "another program can write the type, it has no source here")
+            host.draggingExited(drag)
+            drag.draggingSource = AppDrag()
+            XCTAssertEqual(host.draggingEntered(drag), .copy)
+            XCTAssertTrue(host.performDragOperation(drag))
+            XCTAssertEqual(app.value(of: "note"), .string("token"))
+        }
+    }
+
     @available(macOS 14.0, *)
     func testMacPageRefusesUntrustedDestinations() throws {
         let document = try LoomCompiler.compile("Text(\"page\")")
@@ -583,6 +617,8 @@ final class MacPageTests: XCTestCase, PageEvents {
         var context = LoomUIContext(theme: .light, localize: { $0 })
         context.libraries = libraries
         context.platform.directPage = "keys"
+        context.nativeControls = [.textField]
+        context.makeNativeControl = { _, _ in nil }
         let app = LoomApplicationPage(id: "keys", document: document, context: context, initialState: [:],
                                       frame: CGRect(x: 0, y: 0, width: 200, height: 80), trust: .app)
         let view = try XCTUnwrap(app.platformView as? LoomMacPageView)
@@ -640,7 +676,17 @@ final class MacPageTests: XCTestCase, PageEvents {
         XCTAssertEqual(app.value(of: "last"), .string("searchtaken"))
         XCTAssertEqual(app.value(of: "query"), .string(""))
         XCTAssertFalse(view.hasEnteredText)
+        func place(_ length: Int) -> CGRect {
+            view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: NSRange(location: 0, length: length), actualRange: nil)), from: nil)
+        }
+        let caret = place(0)
+        XCTAssertEqual(caret.minX, 0, accuracy: 0.5)
+        XCTAssertLessThan(caret.height, 24)
+        XCTAssertEqual(caret.midY, 60, accuracy: 2)
         view.insertText("keep", replacementRange: NSRange(location: NSNotFound, length: 0))
+        view.updateNow()
+        XCTAssertEqual(place(1).minX, 0, accuracy: 0.5)
+        XCTAssertEqual(place(1).height, caret.height)
         XCTAssertEqual(app.value(of: "query"), .string("keep"))
         XCTAssertTrue(view.hasEnteredText)
     }
@@ -649,12 +695,13 @@ final class MacPageTests: XCTestCase, PageEvents {
     func testHostFollowsTheFirstScrollOfBothPages() throws {
         let document = try LoomCompiler.compile("""
             state rows = range(40)
+            state offset = 0
             VStack(spacing: 0) {
-                Text("Title").frame(height: 20)
-                ScrollView { VStack(spacing: 0) { for row in rows key row { Rect().fill(.accent).frame(width: 100, height: 20) } } }.id("list").fillWidth().fillHeight()
+                Text("Title " + str(offset)).frame(height: 20)
+                ScrollView { List(spacing: 0) { for row in rows key row { Rect().fill(.accent).frame(width: 100, height: 20) }.rowHeight(20) } }.id("list").fillWidth().fillHeight()
             }
             """)
-        var told: [[CGFloat]] = []
+        var told: [[CGFloat]] = [], places: [CGFloat] = []
         for original in [true, false] {
             let app = LoomApplicationPage(id: "scroll", document: document, context: context(.light, original ? "off" : "scroll"), initialState: [:],
                                           frame: CGRect(x: 0, y: 0, width: 200, height: 220), trust: .app)
@@ -670,10 +717,11 @@ final class MacPageTests: XCTestCase, PageEvents {
                 seen += [scroll.scrollOffset.y, scroll.contentSize.height, scroll.frame.height, scroll.contentInsetTop, scroll.contentInsetBottom]
             }
             note(try XCTUnwrap(host.pageScroll))
-            host.followPageScroll(note)
+            host.followPageScroll { note($0); app.set(["offset": .double($0.scrollOffset.y)]) }
             for y in [120.0, 120, 400, 0] {
                 host.scrollPage(to: y, animated: false)
                 host.updateNow()
+                XCTAssertFalse(!original && host.hasPendingUpdate)
             }
             told.append(seen)
             let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -30, wheel2: 0, wheel3: 0))
@@ -682,7 +730,16 @@ final class MacPageTests: XCTestCase, PageEvents {
             if let view = app.view { view.scrollWheel(with: event, scrolling: try XCTUnwrap(view.firstScroll())) } else { host.scrollWheel(with: event) }
             host.updateNow()
             XCTAssertEqual(host.pageScroll?.scrollOffset.y, 30, "\(original)")
+            host.holdRows(in: "list", at: .init(key: .int(10), offset: 5))
+            XCTAssertEqual(host.rowPosition(in: "list")?.key, .int(10))
+            for (first, held) in [(-5, true), (-8, false)] {
+                if !held { host.holdRows(in: "list", at: nil) }
+                app.set(["rows": .list((first ..< 40).map { .int($0) })])
+                host.updateNow()
+                places.append(try XCTUnwrap(host.pageScroll).scrollOffset.y)
+            }
         }
+        XCTAssertEqual(places, [325, 385, 325, 385])
         XCTAssertEqual(told[0], [0, 840, 200, 30, 10, 120, 840, 200, 30, 10, 400, 840, 200, 30, 10, 0, 840, 200, 30, 10])
         XCTAssertEqual(told[1], told[0])
     }
@@ -1613,6 +1670,145 @@ final class MacPageTests: XCTestCase, PageEvents {
     }
 
     @available(macOS 14.0, *)
+    private func showFields(_ source: String, _ body: (LoomApplicationPage, LoomMacPageView, NSWindow, () -> [HostField]) throws -> Void) throws {
+        var made: [HostField] = []
+        var context = LoomUIContext(theme: .light, localize: { $0 }, nativeControls: [.textField], makeNativeControl: { _, changed in
+            made.append(HostField(changed))
+            return made.last
+        })
+        context.measureNativeControl = { _, width in CGSize(width: width, height: 40) }
+        context.platform.directPage = "rich"
+        let app = LoomApplicationPage(id: "rich", document: try LoomCompiler.compile(source), context: context, initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 260, height: 160), trust: .app)
+        let host = try XCTUnwrap(app.platformView as? LoomMacPageView)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { app.page?.close(); window.close() }
+        app.startSources()
+        host.layoutSubtreeIfNeeded()
+        try body(app, host, window) { made }
+    }
+
+    @available(macOS 14.0, *)
+    func testMacPageHostsTheFieldsOfARichPage() throws {
+        try showFields("""
+            state note = "one"
+            state sent = ""
+            VStack {
+                Text("Label" + focusedField)
+                TextField("Note", text: $note).rich(["entities": []]).id("note").frame(width: 200, height: 40).onTap { sent = note }
+            }
+            """) { app, host, window, made in
+            let control = try XCTUnwrap(made().first)
+            XCTAssertTrue(control.field.superview === host)
+            XCTAssertEqual(control.field.string, "one")
+            XCTAssertEqual(control.field.frame.width, 200)
+            func labels(_ layer: CALayer) -> [String] {
+                layer === control.field.layer ? [] : ((layer as? CATextLayer)?.string as? String).map { [$0] } ?? [] + (layer.sublayers ?? []).flatMap(labels)
+            }
+            XCTAssertEqual(labels(try XCTUnwrap(host.layer)).filter { !$0.isEmpty }, ["Label"])
+
+            control.changed(.record(["text": .string("two"), "entities": .list([])]))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(app.value(of: "note"), .string("two"))
+            XCTAssertEqual(control.field.string, "two")
+            control.onSubmit?("two")
+            XCTAssertEqual(app.value(of: "sent"), .string("two"))
+
+            XCTAssertTrue(app.platformView.hasTextInput)
+            XCTAssertTrue(app.platformView.firstTextInputResponder() === control.field)
+            XCTAssertTrue(app.platformView.focusField(id: "note", selectAll: false))
+            XCTAssertEqual(app.platformView.focusedFieldId, "note")
+            XCTAssertEqual(app.value(of: "$focusedField"), .string("note"))
+            XCTAssertTrue(window.makeFirstResponder(host))
+            XCTAssertNil(app.platformView.focusedFieldId)
+            XCTAssertEqual(app.value(of: "$focusedField"), .string(""))
+            XCTAssertEqual(made().count, 1)
+        }
+    }
+
+    @available(macOS 14.0, *)
+    func testMacPageMovesAHostFieldWithItsScrollView() throws {
+        try showFields("""
+            state note = ""
+            VStack {
+                Rect().frame(width: 200, height: 30)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Rect().frame(width: 200, height: 20)
+                        TextField("Note", text: $note).rich(["entities": []]).id("note").frame(width: 200, height: 100)
+                        Rect().frame(width: 200, height: 200)
+                    }
+                }.frame(width: 200, height: 40)
+            }
+            """) { app, host, _, made in
+            let control = try XCTUnwrap(made().first), updates = control.updates
+            func place() throws -> CGRect {
+                let place = try XCTUnwrap(app.platformView.pageRect(id: "note"))
+                XCTAssertEqual(control.field.frame.minX, place.minX, accuracy: 1)
+                XCTAssertEqual(control.field.frame.minY, place.minY, accuracy: 1)
+                XCTAssertNotNil(control.field.layer?.mask)
+                return place
+            }
+            let start = try place()
+            XCTAssertTrue(host.reveal(id: "note", animated: false, flash: false))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertLessThan(try place().minY, start.minY)
+            XCTAssertEqual(control.updates, updates)
+        }
+    }
+
+    @available(macOS 14.0, *)
+    func testMacPageHandsTheKeyboardBetweenItsOwnAndHostFields() throws {
+        try showFields("""
+            state query = ""
+            state note = ""
+            state pasted = ""
+            on paste(id, text) { pasted = id + text }
+            VStack {
+                Text(focusedField)
+                SearchField("Search", text: $query).id("search").frame(width: 200, height: 30)
+                VStack { TextField("Note", text: $note).rich(["entities": []]).id("note").frame(width: 200, height: 40) }.id("card")
+            }
+            """) { app, host, window, made in
+            let control = try XCTUnwrap(made().first), end = NSRange(location: NSNotFound, length: 0)
+            func check(_ id: String, _ text: String) {
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(host.focusedFieldId, id)
+                XCTAssertEqual(app.value(of: "$focusedField"), .string(id))
+                XCTAssertEqual(host.isEditable, id == "search")
+                XCTAssertTrue(host.paste(text))
+                XCTAssertEqual(app.value(of: "pasted"), .string(id + text))
+            }
+            XCTAssertTrue(host.focusField(id: "search", selectAll: false))
+            check("search", "a")
+            XCTAssertTrue(window.makeFirstResponder(control.field))
+            check("note", "g")
+            for _ in 0..<5 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1)); host.layoutSubtreeIfNeeded() }
+            check("note", "h")
+            XCTAssertTrue(host.focusField(id: "search", selectAll: false))
+            host.insertText("one", replacementRange: end)
+            host.doCommand(by: #selector(NSResponder.insertTab(_:)))
+            XCTAssertTrue(control.field === window.firstResponder)
+            check("note", "b")
+            XCTAssertTrue(host.focusField(id: "search", selectAll: false))
+            XCTAssertTrue(host.focusField(id: "card", selectAll: false))
+            check("note", "d")
+            XCTAssertTrue(host.focusField(id: "search", selectAll: false))
+            check("search", "e")
+            XCTAssertTrue(window.makeFirstResponder(control.field))
+            check("note", "f")
+            host.shake(id: "card", silent: true)
+            XCTAssertEqual(control.shakes, 1)
+            XCTAssertTrue(host.focusField(id: "search", selectAll: false))
+            check("search", "c")
+            host.insertText("s", replacementRange: end)
+            XCTAssertEqual(app.value(of: "query"), .string("ones"))
+        }
+    }
+
+    @available(macOS 14.0, *)
     func testMacPageComposesOnlyInTheFocusedField() throws {
         let doc = try LoomCompiler.compile("""
             state first = ""
@@ -1844,4 +2040,20 @@ final class MacPageTests: XCTestCase, PageEvents {
         XCTAssertNotNil(bound?.inputs?.binding(0))
         XCTAssertTrue(failures.isEmpty)
     }
+}
+
+private final class HostField: LoomNativeTextInput {
+    let field = NSTextView()
+    let changed: (LoomApp.Value) -> Void
+    var onSubmit: ((String) -> Void)?
+    var view: NSView { field }
+    var responder: NSResponder? { field }
+
+    private(set) var updates = 0
+
+    init(_ changed: @escaping (LoomApp.Value) -> Void) { self.changed = changed }
+
+    func update(_ element: Element, theme: LoomTheme, animated: Bool) { (field.string, updates) = (element.style.text, updates + 1) }
+    private(set) var shakes = 0
+    func shake() { shakes += 1 }
 }

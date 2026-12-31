@@ -152,7 +152,6 @@ extension Desktop {
     static func holder(of id: String) -> Screen? { stage?.holder(of: id) ?? document }
 
     static func start(with document: Screen) throws -> Screen {
-        guard document.options?.isFixture != true else { return document }
         DesktopStage.install()
         let host = LoomViewWindow(size: document.initialSize), stage = try DesktopStage(host, title: document.title)
         stage.asksFocusedViewFirst = false

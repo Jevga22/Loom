@@ -1,7 +1,7 @@
 use super::{guard, lend_written};
 use crate::{
     FAILED_ANSWER, LoomBridgeAnswer, find, keep,
-    pixels::cache::{self, Book, Change, Picture, Policy, Probe},
+    pixels::cache::{Book, Change, Picture, Policy, Probe},
 };
 use std::sync::Mutex;
 
@@ -77,8 +77,6 @@ control_calls! {
                 Change { removed, orphaned, ..book.totals() }
             })
         });
-    fn loom_image_regions(lengths:*mut isize, count:usize, limit:isize) -> usize = 0,
-        lend_written(lengths,count,|values| values.map_or(0,|values| cache::regions(values,limit)));
 }
 
 #[cfg(test)]
@@ -106,15 +104,6 @@ mod tests {
         assert!(keeps_timer(10.05, 10.));
         assert!(!keeps_timer(10.06, 10.));
         assert!(!keeps_timer(f64::INFINITY, 10.));
-    }
-
-    #[test]
-    fn regions_write_only_the_provided_slice() {
-        let mut data = [4, 7, 3, 1, 97];
-        let n = loom_image_regions(data.as_mut_ptr(), 4, 10);
-        assert_eq!(&data[..n], &[1, 3, 4]);
-        assert_eq!(data[4], 97);
-        assert_eq!(loom_image_regions(std::ptr::null_mut(), 0, 10), 0);
     }
 
     #[test]

@@ -8,7 +8,6 @@ typedef struct { bool marked, pending; LoomCheckingRange next; } LoomCheckingFla
 typedef struct { intptr_t state; LoomCheckingRange spelling; bool hasSkipped; } LoomCheckingMark;
 typedef struct { uint32_t kinds; LoomCheckingRange range; } LoomTypingRequest;
 
-LoomCheckingRange loom_checking_clamp(LoomCheckingRange range, intptr_t length);
 bool loom_checking_record(uint64_t editor, bool reset, bool track, LoomCheckingRange edited, intptr_t delta, intptr_t length);
 LoomCheckingRange loom_checking_rechecks(uint64_t editor, bool pending, bool composing, LoomCheckingRange selection);
 LoomCheckingFlags loom_checking_classify(uint64_t editor, LoomCheckingRange scope, uint64_t speller, intptr_t *_Nonnull rows, size_t count, bool typing, intptr_t caret, intptr_t length, LoomCheckingRange selection);

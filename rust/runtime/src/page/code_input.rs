@@ -88,6 +88,14 @@ impl Page<'_> {
         DraftField::secret_name(self.session.values(), props).map(|name| name.into_owned())
     }
 
+    pub fn holds_secret_input(&self) -> bool {
+        let focus = self.focus().map(|at| at as usize);
+        (0..self.session.instances().len()).any(|at| {
+            let name = self.secret_name(at).filter(|name| !name.is_empty());
+            name.is_some_and(|name| focus == Some(at) || self.secret_text(&name).is_some_and(|text| !text.is_empty()))
+        })
+    }
+
     pub fn named_field(&self, name: &str, secret_only: bool) -> Result<Option<u32>> {
         let mut ordinary = None;
         let values = self.session.values();

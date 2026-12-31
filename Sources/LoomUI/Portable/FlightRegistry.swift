@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation; import LoomApp; import LoomCore
 
 public final class LoomFlightRecord {
@@ -19,7 +18,7 @@ public final class LoomFlightRecord {
         (self.window, self.concealedElement) = (window, concealedElement)
     }
 
-    package var hasSnapshot: Bool { loom_flight_snapshot(launch.snapshot != nil, picture != nil) }
+    package var hasSnapshot: Bool { launch.snapshot != nil || picture != nil }
     package var ghost: String { Self.ghostPrefix + String(serial) }
 
     package func rememberTargets(in page: LoomRustSession) {
@@ -61,9 +60,9 @@ public final class LoomFlightRecord {
         return result
     }
 
-    package func standInEnd(since: Double, hold: Double) -> Double { loom_flight_end(since, hold, launch.timeout) }
+    package func standInEnd(since: Double, hold: Double) -> Double { since + hold + launch.timeout }
 
-    public func isFlight(_ id: String, in window: AnyObject?) -> Bool { loom_flight_same(launch.id == id, self.window === window) }
+    public func isFlight(_ id: String, in window: AnyObject?) -> Bool { launch.id == id && self.window === window }
 }
 
 extension LoomRustReader {

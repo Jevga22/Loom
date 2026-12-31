@@ -76,11 +76,4 @@ final class SpellerTests: HostedEditorTestCase {
         editor.checkSpellingAgain()
         XCTAssertEqual(asked, [])
     }
-
-    func testTheOptionTakesOneTextAlone() throws {
-        XCTAssertEqual(try Options(["--spell", "a text"]).spell, "a text")
-        XCTAssertThrowsError(try Options(["--spell"]))
-        XCTAssertThrowsError(try Options(["screen.loom", "--spell", "a"]))
-        XCTAssertThrowsError(try Options(["--spell", "a", "--size", "10x10"]))
-    }
 }

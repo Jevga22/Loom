@@ -130,7 +130,7 @@ pub(in crate::desktop) fn drag_sheet(event: &gpui::TouchDragEvent, window: &mut 
     if STAGING.get() { return false; }
     let queued = NEXT.with_borrow(Option::clone);
     let Some(mut shown) = queued.clone().or_else(|| SHOWN.with_borrow(Option::clone))
-        .filter(|s| s.window == window.window_handle() && s.scene.handing_over() && s.paint == super::PaintState::Current && !s.private_scene && s.private_page.is_none())
+        .filter(|s| s.window == window.window_handle() && s.scene.handing_over() && s.paint == super::PaintState::Current && s.is_open())
     else { return false; };
     let time = frame_time(cx);
     let at = event.position;
@@ -173,7 +173,7 @@ pub(super) fn travel(event: &MouseMoveEvent, window: &Window, cx: &mut App) -> b
 }
 
 fn eligible(shown: &Shown, window: &Window) -> bool {
-    shown.paint == super::PaintState::Current && !shown.private_scene && shown.private_page.is_none() && shown.window == window.window_handle()
+    shown.paint == super::PaintState::Current && shown.is_open() && shown.window == window.window_handle()
         && shown.viewport == page_size(window) && shown.scale == window.scale_factor()
 }
 

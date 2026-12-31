@@ -1,4 +1,4 @@
-mod text;
+pub(super) mod text;
 
 use super::{panes, screen_reader, window::settle};
 use gpui::{
@@ -13,23 +13,23 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-const DISABLED: u32 = 1;
-const CHECKABLE: u32 = 1 << 1;
-const CHECKED: u32 = 1 << 2;
-const SELECTABLE: u32 = 1 << 3;
-const SELECTED: u32 = 1 << 4;
-const PRESS: u32 = 1 << 5;
+pub(super) const DISABLED: u32 = 1;
+pub(super) const CHECKABLE: u32 = 1 << 1;
+pub(super) const CHECKED: u32 = 1 << 2;
+pub(super) const SELECTABLE: u32 = 1 << 3;
+pub(super) const SELECTED: u32 = 1 << 4;
+pub(super) const PRESS: u32 = 1 << 5;
 const MENU: u32 = 1 << 6;
 const ADJUST: u32 = 1 << 7;
-const RANGE: u32 = 1 << 8;
+pub(super) const RANGE: u32 = 1 << 8;
 const FOCUS: u32 = 1 << 9;
-const FOCUSED: u32 = 1 << 10;
+pub(super) const FOCUSED: u32 = 1 << 10;
 const EDIT: u32 = 1 << 11;
 const REVEAL: u32 = 1 << 12;
-const SELECT: u32 = 1 << 13;
-const LIVE: u32 = 1 << 14;
-const SECRET: u32 = 1 << 15;
-const HORIZONTAL: u32 = 1 << 16;
+pub(super) const SELECT: u32 = 1 << 13;
+pub(super) const LIVE: u32 = 1 << 14;
+pub(super) const SECRET: u32 = 1 << 15;
+pub(super) const HORIZONTAL: u32 = 1 << 16;
 
 const VALUES_ARE_LOST: bool = cfg!(all(unix, not(target_os = "macos")));
 const ACTIONS_ARE_LOST: bool = cfg!(not(target_os = "macos"));
@@ -85,16 +85,16 @@ const ROLES: [Role; 21] = [
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
 pub struct LoomAccessNode {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    role: u32,
-    flags: u32,
-    value: f64,
-    low: f64,
-    high: f64,
-    jump: f64,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    pub(super) role: u32,
+    pub(super) flags: u32,
+    pub(super) value: f64,
+    pub(super) low: f64,
+    pub(super) high: f64,
+    pub(super) jump: f64,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -255,6 +255,12 @@ impl Snapshot {
 
 type Perform = extern "C" fn(u64, u32, u32, f64, char_p::Raw);
 
+#[derive(Clone, Copy)]
+enum Performer {
+    Host(Perform),
+    Program(fn(u64, u32, u32, f64, &str)),
+}
+
 const UPDATE_PERIOD: f64 = 0.1;
 
 #[derive(Default)]
@@ -386,7 +392,7 @@ impl Drop for Tree {
 }
 
 thread_local! {
-    static PERFORM: Cell<Option<Perform>> = const { Cell::new(None) };
+    static PERFORM: Cell<Option<Performer>> = const { Cell::new(None) };
     static TREE: RefCell<Tree> = RefCell::default();
 }
 
@@ -421,9 +427,12 @@ fn record_active(was_active: bool, is_active: bool) {
     }
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, any(feature = "capture", target_os = "windows")))]
 pub(super) fn set_active_for_test(active: bool) {
-    TREE.with_borrow_mut(|tree| tree.set_active(active));
+    TREE.with_borrow_mut(|tree| {
+        tree.set_active(active);
+        tree.updating = active;
+    });
 }
 
 pub fn begin(window: &Window, now: f64) {
@@ -706,12 +715,15 @@ fn describe(builder: &mut A11ySubtreeBuilder) {
 fn perform((id, part): (u64, u32), code: u32, value: f64, text: &str, finish: impl FnOnce()) {
     #[cfg(target_os = "linux")]
     let _paste = super::pasteboard::PasteAction::begin();
-    if let Some(perform) = PERFORM.get() {
-        if text.is_empty() {
-            perform(id, part, code, value, char_p::Ref::from(c"").into());
-        } else if let Some(text) = super::field::sanitized_c_box(text) {
-            perform(id, part, code, value, text.as_ref().into());
+    match PERFORM.get() {
+        Some(Performer::Program(perform)) => perform(id, part, code, value, text),
+        Some(Performer::Host(perform)) if text.is_empty() => perform(id, part, code, value, char_p::Ref::from(c"").into()),
+        Some(Performer::Host(perform)) => {
+            if let Some(text) = super::field::sanitized_c_box(text) {
+                perform(id, part, code, value, text.as_ref().into());
+            }
         }
+        None => (),
     }
     finish();
 }
@@ -815,7 +827,11 @@ impl Element for Described {
 
 #[ffi_export]
 pub fn loom_host_access(perform: Perform) {
-    PERFORM.set(Some(perform));
+    PERFORM.set(Some(Performer::Host(perform)));
+}
+
+pub(super) fn perform_with(perform: fn(u64, u32, u32, f64, &str)) {
+    PERFORM.set(Some(Performer::Program(perform)));
 }
 
 #[ffi_export]
@@ -1494,7 +1510,7 @@ mod tests {
         extern "C" fn capture(id: u64, part: u32, code: u32, _: f64, _: char_p::Raw) {
             CALLS.with_borrow_mut(|calls| calls.push((id, part, code)));
         }
-        let previous = PERFORM.replace(Some(capture));
+        let previous = PERFORM.replace(Some(Performer::Host(capture)));
         CALLS.with_borrow_mut(Vec::clear);
         #[cfg(target_os = "linux")]
         crate::desktop::pasteboard::BEGUN.take();

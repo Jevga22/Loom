@@ -1,6 +1,0 @@
-[
-  {"mode": "day", "scale": 1, "file": "duck-1x.lpib", "name": "duck-frost:duck-blue-rest@121.0x121.0"},
-  {"mode": "night", "scale": 1, "file": "duck-1x.lpib", "name": "duck-frost:duck-blue-rest@121.0x121.0"},
-  {"mode": "day", "scale": 2, "file": "duck-2x.lpib", "name": "duck-frost:duck-blue-rest@121.0x121.0"},
-  {"mode": "night", "scale": 2, "file": "duck-2x.lpib", "name": "duck-frost:duck-blue-rest@121.0x121.0"}
-]

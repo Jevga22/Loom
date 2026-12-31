@@ -5,6 +5,7 @@ mod needless_drawing;
 mod rows_jump;
 mod set;
 
+use crate::runner::elements::Elements;
 use super::{
     Prepared, Screen, compiled,
     drive::{self, theme},
@@ -339,7 +340,7 @@ pub(crate) fn run(file: &Path, env: &Environment, base: &Scenario, request: &Req
     }
     page.themes = themes.into();
     page.simulate_mocks = true;
-    let named = Rc::new(Named::beside(file, request.media, request.icons)?);
+    let named = Rc::new(Named::beside(file, request.media.map(Path::new), request.icons.map(Path::new))?);
     let check = Check {
         page: &page,
         base: &base,

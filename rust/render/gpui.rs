@@ -87,6 +87,7 @@ pub(crate) use desktop_page::desktop_text::{loom_host_page_inline_media, loom_ho
 pub(crate) use desktop_page::{DesktopPages, Placing, Split, answer_pages};
 #[cfg(all(test, feature = "capture"))]
 use desktop_page::DesktopPage;
+pub use desktop_page::{OwnModels, page_styles, set_own_models};
 #[cfg(any(feature = "capture", feature = "desktop-tools"))]
 pub use desktop_page::{DesktopMeasurer, NativePage};
 

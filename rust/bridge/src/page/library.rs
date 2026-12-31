@@ -6,11 +6,13 @@ use super::{
 };
 use loom_render::page_font::{self, PageFont};
 use loom_runtime::{
+    access::TextLink,
+    model::Frame,
     environment::{Answer, FactHost, FormatBatch, Query, asks_letters},
     host::{LibraryCall, LibraryHost, TextQueries},
-    layout::box_model::Size,
+    layout::{box_model::Size, engine::TextAnswer, page::{ShownText, TextItem, TextPress, TextSpot}},
     model::{Trust, Value},
-    session::{Input, Session},
+    session::{EvaluatedProperty, Input, Session},
     values::{Error, Result, Values},
 };
 use std::{
@@ -23,6 +25,7 @@ use std::{
 
 static LETTERS: OnceLock<TextQueries> = OnceLock::new();
 static TEXTS: OnceLock<(PageTexts, PageTitles)> = OnceLock::new();
+static SPOTS: OnceLock<PageSpots> = OnceLock::new();
 static ARRIVED: RwLock<ArrivedLetters> = RwLock::new(ArrivedLetters {
     letters: VecDeque::new(),
     count: 0,
@@ -231,6 +234,22 @@ pub fn set_page_texts(texts: PageTexts, titles: PageTitles) {
     let _ = TEXTS.set((texts, titles));
 }
 
+pub struct PageSpots {
+    pub shown: fn(&super::Hosted, TextSpot, &Session<'_>) -> Option<ShownText>,
+    pub press: fn(&super::Hosted, TextSpot, &Session<'_>) -> Option<TextPress>,
+    pub links: fn(&super::Hosted, TextSpot, &Session<'_>, &[TextLink]) -> Option<Vec<Option<Frame>>>,
+    pub field: fn(TextItem<'_>, f64, &Session<'_>, &[EvaluatedProperty]) -> Option<TextAnswer>,
+    pub field_baseline: fn(&Session<'_>, u32, f64) -> Option<f64>,
+}
+
+pub fn set_page_spots(spots: PageSpots) {
+    let _ = SPOTS.set(spots);
+}
+
+pub(super) fn page_spots() -> Option<&'static PageSpots> {
+    SPOTS.get()
+}
+
 pub(super) fn page_texts() -> Option<PageTexts> {
     TEXTS.get().map(|hooks| hooks.0)
 }
@@ -392,6 +411,7 @@ pub(super) struct Library {
     measured: Arc<Mutex<MeasuredLetters>>,
     sound: Option<std::sync::Arc<super::audio::Seat>>,
     draws_texts: bool,
+    has_own_pictures: bool,
 }
 
 pub(super) fn input(w: &mut Writer, v: Input<'_>) -> Option<()> {
@@ -528,8 +548,21 @@ impl Library {
         Self { sound, ..self }
     }
 
+    pub(super) fn with_sound_files(self, trust: Trust, files: Option<u64>) -> Self {
+        let seat = self.asker.map(|asker| super::audio::Seat::new(asker, trust).with_files(files));
+        Self { sound: seat.map(std::sync::Arc::new), ..self }
+    }
+
     pub(super) fn with_drawn_texts(self, draws_texts: bool) -> Self {
         Self { draws_texts, ..self }
+    }
+
+    pub(super) fn with_own_pictures(self) -> Self {
+        Self { has_own_pictures: true, ..self }
+    }
+
+    pub(super) fn has_own_pictures(&self) -> bool {
+        self.has_own_pictures
     }
 
     pub(super) fn draws_texts(&self) -> bool {
@@ -858,11 +891,6 @@ fn accepts_native_cube_roots_for_oklch() {
     assert!(Library::new(replies, false).is_some());
 }
 
-pub(crate) fn blur_limit(code: u8) -> f64 {
-    use loom_runtime::{display::MotionLimits, model::Trust};
-    MotionLimits::of(super::trust(code.into()).unwrap_or(Trust::Untrusted)).blur
-}
-
 pub(crate) fn sensitive_reason(code: u8) -> crate::LoomBridgeAnswer {
     crate::bytes(|| Some(match code {
         0 => "signs in or out",
@@ -877,13 +905,8 @@ pub(crate) fn sensitive_reason(code: u8) -> crate::LoomBridgeAnswer {
     }.into()))
 }
 
-pub(crate) fn allows(trust: u8, access: u8) -> bool {
+fn allows(trust: u8, access: u8) -> bool {
     matches!((super::trust(trust.into()), super::trust(access.into())), (Some(t), Some(a)) if t >= a)
-}
-
-pub(crate) fn restricted(access: u8) -> bool {
-    use loom_runtime::model::Trust;
-    super::trust(access.into()).is_none_or(|a| a > Trust::User)
 }
 
 pub(crate) fn grants(kind: u8, access: u8, sensitive: bool) -> u64 {
@@ -901,7 +924,6 @@ pub(crate) fn grants(kind: u8, access: u8, sensitive: bool) -> u64 {
 fn host_grants_follow_trust_and_block_sensitive_overloads_independently() {
     for kind in 0..=3 {
         for access in 0..=2 {
-            assert_eq!(restricted(access), access > 1);
             for trust in 0..=2 {
                 let allow = if access <= trust { kind } else { u8::MAX };
                 let deny = if access <= trust { 254 } else { u8::MAX };
@@ -917,8 +939,4 @@ fn host_grants_follow_trust_and_block_sensitive_overloads_independently() {
     }
     assert!(!allows(3, 0));
     assert!(!allows(2, 3));
-    assert!(restricted(3));
-    assert_eq!(blur_limit(0), 30.0);
-    assert_eq!(blur_limit(1), 200.0);
-    assert_eq!(blur_limit(2), 200.0);
 }

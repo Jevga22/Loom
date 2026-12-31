@@ -206,13 +206,21 @@ fn is_paste(down: bool, modifiers: Modifiers, key: &str) -> bool {
     down && modifiers.control && !modifiers.shift && !modifiers.alt && !modifiers.platform && key == "v"
 }
 
-fn typed(key: &Keystroke, down: bool, held: bool, clipboard: impl FnOnce() -> Option<String>) -> bool {
+fn number_row(key: &Keystroke, shifted: impl FnOnce(&str) -> String) -> Keystroke {
+    let Modifiers { shift, control, alt, platform, .. } = key.modifiers;
+    let sign = key.key.chars().count() == 1 && !key.key.chars().all(|c| c.is_ascii_alphanumeric()) && !",-./;=[\\]`".contains(key.key.as_str());
+    let digit: Option<String> = (control && !shift && !alt && !platform && sign).then(|| shifted(&key.key)).filter(|key: &String| matches!(key.as_bytes(), [b'0'..=b'9']));
+    digit.map_or_else(|| key.clone(), |digit| Keystroke { key: digit, key_char: None, modifiers: key.modifiers })
+}
+
+fn typed(key: &Keystroke, down: bool, held: bool, shifted: impl FnOnce(&str) -> String, clipboard: impl FnOnce() -> Option<String>) -> bool {
     let Some(page) = pages::focused() else { return false };
     if !pages::hears_keys(page) {
         return true;
     }
+    let key = number_row(key, shifted);
     let Modifiers { shift, control, alt, platform, .. } = key.modifiers;
-    let code = [shift, control, alt, platform, down, held].iter().enumerate().fold(0, |flags, (bit, on)| flags | u32::from(*on) << bit);
+    let code = [shift, control, alt, platform, down, held].iter().enumerate().fold(0_u32, |flags, (bit, on)| flags | u32::from(*on) << bit);
     let pasted = if is_paste(down, key.modifiers, &key.key) { clipboard() } else { None };
     let text = pasted.or_else(|| key.key_char.clone()).unwrap_or_default();
     pages::key(page, &key.key, &text, code);
@@ -220,7 +228,12 @@ fn typed(key: &Keystroke, down: bool, held: bool, clipboard: impl FnOnce() -> Op
 }
 
 pub fn takes(key: &Keystroke, down: bool, held: bool, cx: &App) -> bool {
-    typed(key, down, held, || cx.read_from_clipboard().and_then(|item| item.text()))
+    let shifted = |base: &str| {
+        let modifiers = Modifiers { shift: true, ..Modifiers::control() };
+        let stroke = Keystroke { key: base.into(), key_char: None, modifiers };
+        cx.keyboard_mapper().map_key_equivalent(stroke, false).inner().key.clone()
+    };
+    typed(key, down, held, shifted, || cx.read_from_clipboard().and_then(|item| item.text()))
 }
 
 #[ffi_export]

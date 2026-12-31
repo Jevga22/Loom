@@ -51,6 +51,7 @@ fn compiler() -> LoomCompiler {
     LoomCompiler {
         libraries,
         sensitive,
+        ..LoomCompiler::default()
     }
 }
 

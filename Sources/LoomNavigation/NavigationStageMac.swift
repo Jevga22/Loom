@@ -88,9 +88,8 @@ extension NSView {
         let presentation = layer.presentation() ?? layer, y = presentation.position.y, bounds = presentation.bounds
         LoomLayerTransaction.begin(animated: false)
         frame = next
-        let change = loom_nav_resize(y, .init(bounds), layer.position.y, .init(layer.bounds))
-        if change & UInt8(LOOM_NAV_FRAME_SLIDE) != 0 { addStageAnimation(timing, key: "loom.header.position", keyPath: "position.y", from: y, to: layer.position.y) }
-        if change & UInt8(LOOM_NAV_FRAME_GROW) != 0 { addStageAnimation(timing, key: "loom.header.bounds", keyPath: "bounds", from: NSValue(rect: bounds), to: NSValue(rect: layer.bounds)) }
+        if y != layer.position.y { addStageAnimation(timing, key: "loom.header.position", keyPath: "position.y", from: y, to: layer.position.y) }
+        if bounds.width != layer.bounds.width || bounds.height != layer.bounds.height { addStageAnimation(timing, key: "loom.header.bounds", keyPath: "bounds", from: NSValue(rect: bounds), to: NSValue(rect: layer.bounds)) }
         LoomLayerTransaction.commit()
     }
 
@@ -143,7 +142,7 @@ extension LoomModalTransition {
     }
 
     public static func run(host: LoomHost, realView: LoomHost?, liveContent: LoomHost?, restoreLiveContent: ((LoomHost) -> Void)?, controlImage: CGImage?, backgroundColor: CGColor?, borderWidth: CGFloat, borderColor: CGColor?, cornerRadius: CGFloat, controlCornerRadius: CGFloat, controlCorners: CACornerMask, control: CGRect, modal: CGRect, opening: Bool, liveControl: (layer: CALayer, host: LoomHost)? = nil, startingFrame: CGRect? = nil, settings: Settings, completion: @escaping () -> Void) -> LoomModalTransition? {
-        let content = liveContent.flatMap { loom_nav_moves($0.frame.size.width, $0.frame.size.height) ? $0 : nil }
+        let content = liveContent.flatMap { $0.frame.size.width >= 1 && $0.frame.size.height >= 1 ? $0 : nil }
         let image = content == nil ? realView.flatMap(settings.snapshot) : nil
         let size = content?.frame.size ?? (image == nil ? .zero : modal.size), anchor = content?.hostLayer?.anchorPoint ?? .zero
         let skin = Skin(contents: image, controlImage: controlImage, backgroundColor: backgroundColor, borderWidth: borderWidth, borderColor: borderColor, cornerRadius: cornerRadius, controlCornerRadius: controlCornerRadius, controlCorners: controlCorners)

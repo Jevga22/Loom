@@ -1,4 +1,3 @@
-import CLoomBridge
 import LoomCore
 import Foundation
 import LoomCoreAnimation
@@ -11,7 +10,12 @@ public struct LoomRevealGeometry: Equatable {
     }
 
     public func centeredOffset(rowY: CGFloat, rowHeight: CGFloat) -> CGFloat? {
-        let target = loom_reveal_center(viewport, insetTop, insetBottom, contentHeight, scale, rowY, rowHeight)
+        let height = CGFloat.maximum(viewport - insetBottom, 0), document = contentHeight - insetTop - insetBottom
+        guard !(document < height) else { return nil }
+        let start = rowY - insetTop
+        let raw = rowHeight > height ? start : start + rowHeight > height / 2 ? start - ((height - rowHeight) / 2 * scale).rounded(.down) / scale : 0
+        let y = CGFloat.minimum(CGFloat.minimum(CGFloat.maximum(raw, -insetTop), document - height).rounded(), document - viewport + insetBottom)
+        let target = min(max(0, y + insetTop), CGFloat.maximum(contentHeight - viewport, 0))
         return target.isNaN ? nil : target
     }
 }

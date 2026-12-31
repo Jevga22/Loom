@@ -26,12 +26,11 @@ public enum LoomSelectionShapeModel {
     }
 
     public static func radius(lineHeight: CGFloat) -> CGFloat {
-        loom_selection_radius(lineHeight)
+        lineHeight.isFinite && lineHeight > 0 ? lineHeight * 0.25 : 0
     }
 
     public static func band(baseline: CGFloat, lineHeight: CGFloat, metrics: LoomLineMetrics) -> (y: CGFloat, height: CGFloat) {
-        let r = loom_selection_band(baseline, lineHeight, metrics.descent, metrics.leading)
-        return (r.y, r.height)
+        (baseline - lineHeight + lineHeight * 0.12, lineHeight + (metrics.descent - metrics.leading).rounded(.up))
     }
 
     public static func lineRects(_ lines: [(frame: CGRect, flush: CGFloat)], width: CGFloat, join: CGFloat,

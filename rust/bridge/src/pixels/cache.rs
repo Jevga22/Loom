@@ -116,6 +116,7 @@ pub fn evicts(orphaned: bool, used: f64, other_orphaned: bool, other_used: f64) 
     }
 }
 
+#[cfg(test)]
 pub fn regions(lengths: &mut [isize], limit: isize) -> usize {
     if lengths.is_empty() {
         return 0;

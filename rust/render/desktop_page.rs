@@ -46,6 +46,8 @@ use loom_render::{Frame, clip::RoundedRect, geometry::Edges,
 
 #[path = "desktop_scenes.rs"]
 mod desktop_scenes;
+pub use desktop_scenes::{OwnModels, set_own_models};
+pub use desktop_text::page_styles;
 #[path = "desktop_tokens.rs"]
 mod desktop_tokens;
 #[path = "desktop_steps.rs"]
@@ -1283,6 +1285,11 @@ impl DesktopPages {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn keeps_guarded(&self) -> bool {
+        self.pages.iter().any(|(_, _, page)| page.root.guarded || page.children.iter().any(|child| child.2.guarded))
+    }
+
     pub(crate) fn failed(&mut self, handle: u64, error: Error) {
         let stamp = loom_bridge::with_page_snapshot(handle, |s| (Revision::from(&s), Change::from(&s)));
         self.rejected = stamp.filter(|_| error == Error::Surface).map(|(stamp, _)| (handle, stamp));
@@ -1314,7 +1321,7 @@ impl DesktopPages {
     }
 
     pub(crate) fn can_play_image(&self, id: u32) -> bool {
-        self.last().is_some_and(|page| !page.is_guarded() && page.root.public.is_none() && !page.presenter.grouped_images.contains(&id))
+        self.last().is_some_and(|page| page.is_open() && !page.presenter.grouped_images.contains(&id))
     }
 
     pub(crate) fn frame(&mut self) {
@@ -1436,6 +1443,11 @@ impl DesktopPages {
         }
     }
 
+    pub(crate) fn open_edit_menu(&mut self, handle: u64, click: Point, offer: EditOffer) -> Result<(), Error> {
+        let root = &mut self.page(handle)?.root;
+        loom_bridge::with_page(handle, |page| root.open_edit_menu(page, click, offer)).ok_or(Error::Index)?
+    }
+
     fn page(&mut self, handle: u64) -> Result<&mut DesktopPage, Error> {
         self.last = None;
         let index = match self.pages.iter().position(|p| p.0 == handle) {
@@ -1519,11 +1531,11 @@ impl DesktopPages {
 
     pub(crate) fn step_scene(&mut self, handle: u64, index: usize, time: f64) -> Option<(u32, f64)> {
         let page = &mut self.pages.iter_mut().find(|(id, seen, _)| *id == handle && *seen)?.2;
-        if page.is_guarded() || page.root.public.is_some() { return None; }
+        if !page.is_open() { return None; }
         loom_bridge::with_page_snapshot(handle, |s| {
             if page.root.resources.text.revision()? != (&s).into() { return None; }
             let protection = protection::inspect(&s, true).ok()?;
-            if protection.guarded || protection.public.is_some() { return None; }
+            if protection.guarded && !page.root.shielded || protection.public.is_some() { return None; }
             page.last = None;
             page.root.scenes.step(&s, index, time)
         })?
@@ -1550,14 +1562,14 @@ impl DesktopPages {
             page.turn(split.part);
             let seen = seen?;
             if seen && page.pending.is_none() {
-                if !page.is_guarded() && page.root.public.is_none() && !page.root.scenes.frames.images().is_empty() {
+                if page.is_open() && !page.root.scenes.frames.images().is_empty() {
                     loom_bridge::with_page_snapshot(handle, |snapshot| {
                         page.root.scenes.parts(&snapshot, |index, id, wait| {
                             super::stage(|stage| stage.put_scene(before, handle, index, id, time, wait));
                         });
                     });
                 }
-                if !page.is_guarded() && page.root.public.is_none() && split.holds == 0 && split.part == 0 {
+                if page.is_open() && split.holds == 0 && split.part == 0 {
                     let grouped = &page.presenter.grouped_images;
                     let is_staged = |id| grouped.contains(&id) || super::stage(|stage| stage.holds_picture(before, id));
                     let mut play = |id, cycle, wait| !grouped.contains(&id) && super::stage(|stage| stage.put_loop(before, id, cycle, wait));
@@ -1817,7 +1829,7 @@ impl DesktopPages {
         let bound = |owner, name: &str| page.children.iter().find_map(|(key, id, child)| {
             (!child.media_only && child_key(key, handle) == (owner, name)).then_some(*id)
         });
-        if surface != prior || page.is_guarded() || page.root.public.is_some() || page.ready.is_none()
+        if surface != prior || !page.is_open() || page.ready.is_none()
             || !page.dust.is_empty() || !page.blinks.is_empty() || !self.asked.dust.is_empty() || !self.asked.blinks.is_empty()
             || !page.root.can_refill(handle, |name| bound(handle, name))
             || !page.children.iter().all(|(_, id, child)| child.can_refill(*id, |name| bound(*id, name))) {
@@ -2416,6 +2428,10 @@ impl DesktopPage {
                 .iter()
                 .enumerate()
                 .any(|(i, (_, _, page))| self.active_children.has(i) && page.guarded)
+    }
+
+    fn is_open(&self) -> bool {
+        self.root.public.is_none() && (!self.is_guarded() || self.root.shielded)
     }
 
     pub(crate) fn take(&mut self) -> Option<Scene> {

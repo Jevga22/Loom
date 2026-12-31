@@ -406,7 +406,7 @@ impl PageLayout {
         }
     }
 
-    fn from_leading(&self, scroll: u32, offset: f64) -> f64 {
+    pub(crate) fn from_leading(&self, scroll: u32, offset: f64) -> f64 {
         let tree = &self.layout.tree;
         if starts_right(tree, scroll) && !tree.is_pager(scroll) {
             furthest(tree, scroll) - offset

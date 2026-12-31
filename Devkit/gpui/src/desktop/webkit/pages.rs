@@ -1247,7 +1247,7 @@ pub mod tests {
     fn a_focused_page_has_the_keys_and_the_app_only_escape() {
         let mut helper = Helper::new();
         let page = helper.open();
-        let press = |text: &'static str, down| typed(&Keystroke::parse(text).unwrap(), down, false, || Some("pasted".into()));
+        let press = |text: &'static str, down| typed(&Keystroke::parse(text).unwrap(), down, false, |key: &str| key.to_owned(), || Some("pasted".into()));
         assert!(!press("escape", true));
         loom_webkit_focus(page, true, -1);
         assert_eq!(helper.commands(), [asks(page, "focus", ",\"value\":true"), typed_key(page, "tab", "", 1, true), typed_key(page, "tab", "", 1, false)]);
@@ -1264,6 +1264,26 @@ pub mod tests {
         assert_eq!(offered(&helper), []);
         loom_webkit_focus(page, false, 0);
         assert!(!press("a", true));
+    }
+
+    #[test]
+    fn control_and_a_french_number_key_reach_the_page_and_the_app_as_the_digit() {
+        let mut helper = Helper::new();
+        let page = helper.open();
+        loom_webkit_focus(page, true, -1);
+        let _: [String; 3] = helper.commands();
+        for (sign, digit, code) in [("&", "1", 49_u32), ("\"", "3", 51), ("'", "4", 52), ("(", "5", 53), ("_", "8", 56)] {
+            let key = Keystroke { key: sign.into(), key_char: Some(sign.into()), modifiers: Modifiers::control() };
+            let french = |base: &str| if base == sign { digit.to_owned() } else { base.to_owned() };
+            assert!(typed(&key, true, false, french, || None), "{sign}");
+            assert_eq!(helper.commands(), [typed_key(page, digit, "", 2, true)], "{sign}");
+            let heard = helper.hear(page, "message", &format!(",\"body\":\"key left by the page {code}\""));
+            assert_eq!(heard.iter().map(|event| (event.kind, event.detail.as_deref())).collect::<Vec<_>>(), [(Kind::Key, Some(digit))], "{sign}");
+        }
+        for (sign, modifiers) in [("-", Modifiers::control()), ("&", Modifiers::none()), ("&", Modifiers::control_shift())] {
+            let key = Keystroke { key: sign.into(), key_char: None, modifiers };
+            assert_eq!(number_row(&key, |_| String::from("1")).key, sign);
+        }
     }
 
     #[test]

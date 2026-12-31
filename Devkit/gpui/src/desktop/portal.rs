@@ -1,5 +1,6 @@
 use super::{activation, awake, bus, parent};
-use events::{Event, LoomPortalEvent, LoomPortalEventKind as Kind, listen, tell};
+pub use events::LoomPortalEvent;
+use events::{Event, LoomPortalEventKind as Kind, listen, tell};
 use safer_ffi::prelude::*;
 use std::{
     collections::{BTreeSet, HashMap},

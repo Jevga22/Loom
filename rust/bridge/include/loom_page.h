@@ -10,7 +10,6 @@ LoomBridgeAnswer loom_page_compile_plan(uint64_t name_length, const uint8_t *_No
 typedef void (*LoomPageAsk)(uint64_t host, uint32_t kind, uint64_t request, size_t length);
 typedef struct { uint8_t digits[9]; } LoomColorHex;
 LoomColorHex loom_color_hex(uint32_t value);
-uint64_t loom_color_short(uint64_t mode, uint64_t head, uint64_t tail, size_t size);
 uint32_t loom_color_parse(uint64_t mode, const char *_Nonnull text, size_t length, uint8_t *_Nonnull output, size_t capacity);
 LoomBridgeAnswer loom_color_transform(uint64_t reserved, const uint8_t *_Nonnull input, size_t length);
 typedef struct { size_t offset; bool failed; LoomBridgeAnswer output; } LoomBinaryRead;
@@ -52,61 +51,23 @@ enum {
     LOOM_PAGE_READS_IMAGE_SIZES = 1u << 0,
 };
 typedef struct { uint32_t instructions, actions; uint8_t builtin, each, high; } LoomBinaryUses;
-typedef struct { size_t take, pad; } LoomHandlerArguments;
-LoomHandlerArguments loom_handler_arguments(size_t parameters, size_t supplied);
-bool loom_document_async(bool exclusive, uint32_t actions);
 uint16_t loom_binary_version(uint16_t requested, LoomBinaryUses uses, bool asynchronous, bool shapes, bool vectors);
 #define LOOM_HOST_DENIED ((uint8_t)255)
 #define LOOM_HOST_SENSITIVE ((uint8_t)254)
-double loom_host_blur_limit(uint8_t trust);
 LoomBridgeAnswer loom_host_reason(uint8_t code);
-bool loom_host_allows(uint8_t trust, uint8_t access);
-bool loom_host_restricted(uint8_t access);
 uint64_t loom_host_grants(uint8_t kind, uint8_t access, bool sensitive);
-typedef struct { size_t linear, shared, orders, slots; } LoomShapePolicy;
-typedef struct { uint32_t next; uint8_t slot; bool shared, remember; } LoomShapePlan;
-LoomShapePolicy loom_shape_policy(void);
-LoomShapePlan loom_shape_plan(size_t count, size_t stored, uint32_t next);
-size_t loom_shape_recent(size_t count);
-size_t loom_shape_pair_slot(size_t occupied, uint32_t id);
 size_t loom_list_merge(intptr_t *_Nonnull matched, size_t count, intptr_t *_Nonnull removed, size_t old_count, intptr_t *_Nonnull places, size_t length);
 uint16_t loom_style_features(const uint8_t *_Nonnull input, size_t length);
 LoomBridgeAnswer loom_style_feature_names(uint16_t id);
-typedef struct {
-    bool style, size, weight, mono, fixed, digits;
-    uint8_t family, design;
-    uint16_t features, height;
-} LoomStyleFont;
-typedef struct {
-    bool style, size, weight, mono, digits, family, features, height, design;
-} LoomStyleInherited;
-LoomStyleInherited loom_style_inherited(LoomStyleFont font);
-uint16_t loom_style_line_height(double value, bool points, bool positive);
-double loom_style_read_height(uint16_t bits, bool points);
 typedef struct { double r, g, b, a; } LoomColorComponents;
 uint32_t loom_color_pack(LoomColorComponents color);
 typedef struct { double top, leading, bottom, trailing; } LoomStyleEdges;
 LoomStyleEdges loom_style_edges(uint16_t id, double value, LoomStyleEdges current);
-intptr_t loom_style_count(uint16_t id, intptr_t value, bool present);
-double loom_style_crossfade(double seconds, bool present, bool boolean);
-uint8_t loom_style_markdown(bool enabled, bool links, bool custom);
 double loom_style_scalar(uint16_t id, double value);
 uint8_t loom_style_choice(uint16_t id, const char *_Nonnull text, size_t length);
-uint8_t loom_style_short_choice(uint16_t id, uint64_t head, uint64_t tail, size_t length);
 typedef struct { double length, percent; } LoomStyleExtent;
-typedef struct { bool ancestors, descendants, root; } LoomInvalidation;
-LoomInvalidation loom_style_invalidate(bool subtree, bool root);
-uint8_t loom_style_place_child(uint8_t kind, bool hidden);
-bool loom_style_scrolls(uint8_t kind, bool pager, bool disabled, double width, double height, double contentWidth, double contentHeight);
-size_t loom_style_page_index(double value, size_t count);
 bool loom_style_order_rows(const int64_t *_Nonnull indices, size_t count, size_t *_Nonnull order);
-uint8_t loom_style_rtl_align(uint8_t value, bool natural);
-bool loom_style_toggle(uint16_t key, bool missing, bool enabled);
-uint8_t loom_style_layers(bool enabled, bool inScroll);
-double loom_style_radius(bool numeric, double value, bool missing, bool truth);
 LoomStyleExtent loom_style_extent(const char *_Nonnull text, size_t length);
-LoomStyleExtent loom_style_short_extent(uint64_t head, uint64_t tail, size_t length);
-double loom_style_coordinate(double value, bool length);
 uint8_t loom_style_drop_kinds(const uint8_t *_Nonnull input, size_t length);
 uint8_t loom_style_node(const char *_Nonnull name, size_t length);
 uint16_t loom_style_property(const char *_Nonnull name, size_t length);

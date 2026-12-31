@@ -21,6 +21,7 @@ enum SystemTimeZone {
         guard _putenv_s("TZ", name) == 0 else { return }
         NSTimeZone.resetSystemTimeZone()
         NSTimeZone.default = .current
+        _ = TimeZone.current
     }
 
     static func follow() {

@@ -48,14 +48,6 @@ struct WheelPath {
     }
 }
 
-struct PageSwipe {
-    private(set) weak var pager: Element?
-    let width: CGFloat
-    var state = LoomPagingState()
-    var cancel: () -> Void = {}
-    init(_ pager: Element, width: CGFloat) { (self.pager, self.width) = (pager, width) }
-}
-
 extension Screen {
     var holdsPagingAxis: Bool {
         let now = clock.now
@@ -71,7 +63,6 @@ extension Screen {
         endGlide()
         endLiveScroll()
         painter.swipes.lift(cancelled: true)
-        for id in Array(pageSwipes.keys) { settlePage(id, cancelled: true) }
         for child in nested.values { child.cancelScroll() }
     }
 
@@ -85,11 +76,14 @@ extension Screen {
     func liftScroll(velocity: CGPoint = .zero) -> Bool {
         var lifted = endRustWheel(8, velocity: velocity)
         for child in nested.values where child.lift() { lifted = true }
-        let pages = Array(pageSwipes.keys), still = glideOwner != nil && reducesMotion
-        for id in pages { settlePage(id) }
+        let pages = holdsPagerChain, still = glideOwner != nil && reducesMotion
+        if pages {
+            _ = inputRustPage(at: .zero, events: [[.int(22), .double(velocity.x), .double(velocity.y)]])
+            requestHostFrame(174)
+        }
         scrollRouter.reset()
         if still { glideOwner = nil }
-        return lifted || still || !pages.isEmpty
+        return lifted || still || pages
     }
 
     var glideTarget: (element: Element, offset: CGFloat)? {
@@ -108,7 +102,7 @@ extension Screen {
     }
 
     func passesToHost(_ p: CGPoint, _ wheel: HostWheel) -> Bool {
-        guard pageSwipes.isEmpty, hostWheel?(p, wheel) == true else { return false }
+        guard !holdsPagerChain, hostWheel?(p, wheel) == true else { return false }
         glideOwner = wheel.precise ? .host : nil
         return true
     }
@@ -157,7 +151,7 @@ extension Screen {
     }
 
     private func declines(_ wheel: HostWheel, at p: CGPoint) -> Bool {
-        pageSwipes.isEmpty && !holdsPagingAxis && declinesWheel?(p, wheel) == true
+        !holdsPagerChain && !holdsPagingAxis && declinesWheel?(p, wheel) == true
     }
 
     public func endGlide() {
@@ -199,35 +193,6 @@ extension Screen {
         return turnRustPage(p, dx: dx, dy: dy, precise: true, momentum: 4) == true
     }
 
-    func swipe(_ pager: Element, to x: CGFloat) {
-        let width = pager.pageWidth
-        guard width > 0 else { return }
-        let id = ObjectIdentifier(pager), offset = max(-width, min(width, pager.pagerOffset(showing: x)))
-        var swipe = pageSwipes.removeValue(forKey: id) ?? PageSwipe(pager, width: width)
-        swipe.cancel()
-        let neighbor = swipe.state.record(pager, offset: offset, at: clock.now)
-        swipe.cancel = clock.schedule(scrollRouter.gestureTimeout) { [weak self] in self?.settlePage(id) }
-        pageSwipes[id] = swipe
-        pager.pagerKeep = neighbor
-        pager.placePager(offset: offset, width: width)
-        runtime.reportPage(of: pager, position: pager.pagerPosition(width: width), animated: false)
-    }
-
-    private func settlePage(_ id: ObjectIdentifier, cancelled: Bool = false) {
-        guard var swipe = pageSwipes.removeValue(forKey: id) else { return }
-        swipe.cancel()
-        guard let pager = swipe.pager, pager.parent != nil || pager === runtime.root else { return }
-        let (selected, target) = swipe.state.finish(pager, width: swipe.width, at: clock.now)
-        if hostedPage?.settle() == true, target == selected { hostedPage?.isAwake = true }
-        (pager.revealAnimationFrom, pager.pagerOffset, pager.scrollOffset.x) = (pager.scrollOffset.x, 0, pager.pagerRest(page: selected, width: swipe.width))
-        if cancelled { pager.pagerKeep = -1 }
-        else if target != selected {
-            runtime.write(.int(target), to: pager, directInput: true)
-            relayout()
-        }
-        runtime.reportPage(of: pager, position: CGFloat(pager.selectedPage), animated: true)
-        requestHostFrame(174)
-    }
 }
 
 extension Screen {

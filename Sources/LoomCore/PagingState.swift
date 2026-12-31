@@ -61,15 +61,6 @@ package struct LoomPagingState {
         Int(loom_paging_target(Int64(selected), offset, width, velocity))
     }
 
-    package mutating func record(_ pager: Element, offset: CGFloat, at now: TimeInterval) -> Int {
-        let selected = Int64(pager.selectedPage)
-        return motion()?.use { Int(loom_paging_record($0, now, selected, pager.pagerOffset, offset)) } ?? -1
-    }
-
-    package mutating func finish(_ pager: Element, width: CGFloat, at now: TimeInterval) -> (selected: Int, target: Int) {
-        let frame = LoomPagingFrame(pager, width: width)
-        return (Int(frame.selected), Int(motion()?.use { loom_paging_release($0, now, frame) } ?? frame.selected))
-    }
 }
 
 private extension LoomPagingFrame {

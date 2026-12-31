@@ -130,6 +130,8 @@ mod notify_icon;
 mod now_playing;
 #[cfg(target_os = "linux")]
 mod player;
+#[cfg(feature = "desktop")]
+pub mod program;
 #[cfg(target_os = "linux")]
 mod programs;
 #[cfg(target_os = "linux")]

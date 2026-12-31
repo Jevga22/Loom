@@ -132,3 +132,150 @@ fn rows_of_a_page_are_built_when_the_page_shows() {
         assert_eq!((built(&stage), stage.value("loaded")), (7, "7".to_owned()), "{swipes}");
     }
 }
+
+#[test]
+fn probing_nested_pagers_returns_inside_out_absolute_offsets_but_keeps_both_at_rest() {
+    let mut stage = Stage::ready(r#"
+        state outerPage = 1
+        state innerPage = 0
+        state reports = 0
+        Pager(selection: $outerPage) {
+            Rect()
+            Pager(selection: $innerPage) { Rect(); Rect() }.fillWidth().fillHeight().onPage { reports += 1 }.id("inner")
+            Rect()
+        }.fillWidth().fillHeight().onPage { reports += 1 }.id("outer")
+    "#);
+    let (inner, outer) = (stage.identity("inner"), stage.identity("outer"));
+    // The inner pager can take one width; the remaining 30 points move the outer
+    // pager from its selected second page. Neither number is a relative delta.
+    let probe = |stage: &Stage| {
+        let (owner, steps) = turn(stage, [100., 100.], -230.).unwrap();
+        assert_eq!(owner, inner);
+        assert_eq!(steps, [(inner, 200.), (outer, 230.)]);
+        steps
+    };
+    // The host may still give the first packet to a child screen or refuse it.
+    let reports = stage.value("reports");
+    probe(&stage);
+    assert_eq!((stage.wake(), stage.due()), (None, None));
+    assert_eq!(stage.draw(1., &[]), None);
+    assert_eq!((stage.offset("inner"), stage.offset("outer")), (0., 200.));
+    assert_eq!(stage.value("reports"), reports);
+
+    // After accepting another, identical probe, project its returned offsets.
+    for ((_, x), name) in probe(&stage).into_iter().zip(["inner", "outer"]) {
+        stage.scroll(name, x);
+    }
+    stage.draw(1., &[]);
+    assert_eq!((stage.offset("inner"), stage.offset("outer")), (200., 230.));
+    assert_eq!(stage.value("innerPage"), "0");
+    assert_eq!(stage.value("outerPage"), "1");
+}
+
+const NESTED_TURNS: &str = r#"
+    state outerPage = 1
+    state innerPage = 0
+    state reports = 0
+    Pager(selection: $outerPage) {
+        Rect()
+        Pager(selection: $innerPage) { Rect(); Rect() }.fillWidth().fillHeight().onPage { reports += 1 }.id("inner")
+        Rect()
+    }.fillWidth().fillHeight().onPage { reports += 1 }.id("outer")
+"#;
+
+fn accept_turn(stage: &Stage, chain: &[(u64, f64)]) {
+    let steps: Vec<_> = chain.iter().map(|&(id, x)| [Input::Int(id as i64), Input::Double(x)]).collect();
+    let steps: Vec<_> = steps.iter().map(|step| Input::List(step)).collect();
+    stage.ask(&[Input::Text("turnPagers"), Input::Double(stage.time), Input::Double(0.25), Input::List(&steps)]);
+}
+
+#[test]
+fn accepted_chain_tracks_absolute_positions_and_releases_or_cancels_once() {
+    for cancel in [false, true] {
+        let mut stage = Stage::ready(NESTED_TURNS);
+        let reports: usize = stage.value("reports").parse().unwrap();
+        let (_, steps) = turn(&stage, [100.; 2], -230.).unwrap();
+        accept_turn(&stage, &steps);
+        assert_eq!((stage.offset("inner"), stage.offset("outer")), (200., 230.));
+        assert_eq!(stage.value("reports"), (reports + 2).to_string());
+        assert_eq!(stage.due(), Some(0.25));
+        stage.time = 0.04;
+        if cancel { stage.events([0.; 2], &[&[Input::Int(27)]]); }
+        else { stage.events([0.; 2], &[&[Input::Int(22), Input::Double(0.), Input::Double(0.)]]); }
+        assert_eq!(stage.value("innerPage"), if cancel { "0" } else { "1" });
+        assert_eq!(stage.value("outerPage"), if cancel { "1" } else { "2" });
+        assert_eq!(stage.value("reports"), (reports + 4).to_string());
+        stage.draw(1., &[]);
+        assert_eq!(stage.value("reports"), (reports + 4).to_string());
+        assert_eq!(stage.due(), None);
+    }
+}
+
+#[test]
+fn accepted_chain_refreshes_only_the_pagers_that_moved() {
+    let mut stage = Stage::ready(NESTED_TURNS);
+    stage.reduces_motion = true;
+    stage.draw(0., &[]);
+    let (_, steps) = turn(&stage, [100.; 2], -230.).unwrap();
+    accept_turn(&stage, &steps);
+    stage.time = 0.2;
+    let inner = stage.identity("inner");
+    accept_turn(&stage, &[(inner, 190.)]);
+    within(stage.due().unwrap(), 0.05, 1e-9);
+    stage.draw(0.26, &[]);
+    assert_eq!((stage.value("innerPage"), stage.value("outerPage")), ("0".into(), "1".into()));
+    assert_eq!((stage.offset("inner"), stage.offset("outer")), (190., 200.));
+    within(stage.due().unwrap(), 0.19, 1e-9);
+    stage.draw(0.46, &[]);
+    assert_eq!(stage.value("innerPage"), "1");
+    assert_eq!(stage.due(), None);
+}
+
+#[test]
+fn an_accepted_rtl_turn_uses_logical_travel_and_drops_detached_owners() {
+    let mut stage = Stage::open(r#"
+        state page = 1
+        state visible = true
+        state reports = 0
+        VStack { if visible { Pager(selection: $page) { Rect(); Rect(); Rect() }.fillWidth().fillHeight().onPage { reports += 1 }.id("pager") } }
+    "#);
+    stage.right_to_left = true;
+    stage.draw(0., &[]);
+    let pager = stage.identity("pager");
+    accept_turn(&stage, &[(pager, 190.)]);
+    stage.time = 0.03;
+    stage.events([0.; 2], &[&[Input::Int(22), Input::Double(0.), Input::Double(0.)]]);
+    assert_eq!(stage.value("page"), "2");
+    stage.draw(1., &[]);
+    accept_turn(&stage, &[(pager, 30.)]);
+    let reports = stage.value("reports");
+    stage.draw(1.1, &[("visible", Input::Bool(false))]);
+    stage.draw(2., &[]);
+    assert_eq!(stage.value("reports"), reports);
+    assert_eq!(stage.value("page"), "2");
+    assert_eq!(stage.due(), None);
+}
+
+#[test]
+fn lifting_short_of_a_second_turn_slides_back_from_the_current_offset() {
+    let mut stage = Stage::ready(PAGES);
+    let id = stage.identity("pager");
+    let lift = |stage: &Stage| { stage.events([0.; 2], &[&[Input::Int(22), Input::Double(0.), Input::Double(0.)]]); };
+    accept_turn(&stage, &[(id, 120.)]);
+    stage.draw(0., &[]);
+    lift(&stage);
+    stage.draw(0.1, &[]);
+    stage.draw(1.1, &[]);
+    assert_eq!(stage.value("page"), "1");
+    let (_, steps) = turn(&stage, [100.; 2], -40.).unwrap();
+    assert_eq!(steps, [(id, 240.)]);
+    accept_turn(&stage, &steps);
+    stage.time += 0.2;
+    lift(&stage);
+    assert_eq!(stage.value("page"), "1");
+    near(stage.offset("pager"), 240.);
+    stage.draw(stage.time, &[]);
+    near(stage.pictures()["1"].x, -40.);
+    stage.draw(2.3, &[]);
+    near(stage.pictures()["1"].x, 0.);
+}

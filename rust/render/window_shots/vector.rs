@@ -266,3 +266,23 @@ fn a_kept_path_follows_its_place_size_and_style() {
     Shown::open("Rect().fill(\"#ff0000\").frame(width: 20, height: 20)", 200., 160., 1.).shot();
     assert_eq!(kept.at(0.5).shot(), earlier);
 }
+
+#[test]
+fn a_compound_cutout_keeps_its_coverage() {
+    const SWATCH: &str = "<circle cx='5' cy='5' r='3' fill='url(#round)'/>";
+    let shades = "<defs><radialGradient id='round'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs>";
+    let shot = |body: &str| {
+        let svg = format!("<svg viewBox='0 0 100 100' preserveAspectRatio='none'>{shades}{body}{SWATCH}</svg>");
+        Shown::open(&format!("ZStack {{ Svg(\"\"\"{svg}\"\"\").frame(width: 100, height: 100) }}.frame(width: 200, height: 100)"), 200., 100., 1.).shot()
+    };
+    for (rule, hole) in [("evenodd", "M32 32 H68 V68 H32 Z"), ("nonzero", "M32 32 V68 H68 V32 Z")] {
+        let ring = format!("M10.25 10.25 H89.75 V89.75 H10.25 Z {hole}");
+        let clip = format!("<defs><clipPath id='ring'><path d='{ring}' clip-rule='{rule}'/></clipPath></defs>");
+        let cut = |x: &str, width: &str| shot(&format!("{clip}<rect x='{x}' y='10.25' width='{width}' height='79.5' fill='red' clip-path='url(#ring)'/>"));
+        let expected = shot(&format!("<path d='{ring}' fill-rule='{rule}' fill='red'/>"));
+        assert_eq!(cut("10.25", "79.5").differs(&expected), 0, "{rule}");
+        let partial = cut("50", "39.75");
+        assert_ne!(partial, expected, "{rule}");
+        assert_ne!(partial, shot(""), "{rule}");
+    }
+}

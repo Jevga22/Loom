@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 public struct LoomFlightStandInQueue<Poster: AnyObject, Picture: AnyObject> {
@@ -35,7 +34,7 @@ public struct LoomFlightStandInQueue<Poster: AnyObject, Picture: AnyObject> {
             pass.fading.append(poster)
             return true
         }
-        if loom_flight_poll(entries.isEmpty, isPolling) {
+        if !entries.isEmpty && !isPolling {
             (isPolling, pass.schedulesNext) = (true, true)
         }
         return pass

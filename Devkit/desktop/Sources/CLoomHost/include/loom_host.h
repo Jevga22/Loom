@@ -587,7 +587,6 @@ static inline bool loom_inherited_take(size_t index, uint8_t *_Nonnull data, siz
     return loom_inherited_read(index, (LoomInheritedBuffer){data, length});
 }
 uint64_t loom_host_speller(void);
-int32_t loom_host_spell(const char *_Nonnull text, bool verbose);
 typedef struct {
     uint32_t depth, command;
     size_t start, end;

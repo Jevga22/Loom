@@ -897,29 +897,6 @@ pub fn align_bounce(distance: f64, scale: f64) -> f64 {
         distance
     }
 }
-pub fn slide_delta(
-    current: f64,
-    offset_x: f64,
-    offset_y: f64,
-    horizontal: bool,
-    anchor: f64,
-    top: f64,
-    leading: f64,
-) -> f64 {
-    if anchor.is_finite() {
-        anchor - (top + leading - current)
-    } else {
-        current - if horizontal { offset_x } else { offset_y }
-    }
-}
-pub fn slide_request(distance: f64, bounce: f64) -> f64 {
-    let by = distance - bounce;
-    if by.abs() > 0.01 { by } else { 0. }
-}
-pub fn slide_adopt(offset: f64, overscroll: f64, vertical: bool) -> f64 {
-    let includes_pull = cfg!(any(target_os = "linux", target_os = "windows"));
-    if vertical && !includes_pull { offset + overscroll } else { offset }
-}
 #[cfg(test)]
 mod slide_tests {
     use super::*;
@@ -931,27 +908,6 @@ mod slide_tests {
         assert_eq!(Slide::step(1., false, false, false, 0., 2.).action, 2);
         let step = Slide::step(-1.25, false, false, true, -0.1, 2.);
         assert_eq!((step.action, step.distance), (1, -1.5));
-        assert_eq!(slide_delta(80., 3., 4., false, 27., 75., 2.), 30.);
-        assert_eq!(slide_delta(80., 3., 4., true, f64::NAN, 0., 0.), 77.);
-        assert_eq!(slide_request(3., 3.005), 0.);
-    }
-
-    #[test]
-    fn a_pull_is_adopted_once_where_the_page_holds_it() {
-        let pulled = [0., -40., -60., -20., 0., 30.];
-        let adopted: Vec<f64> = pulled
-            .iter()
-            .scan(0_f64, |place, &offset| {
-                *place = slide_adopt(offset, place.min(0.), true);
-                Some(*place)
-            })
-            .collect();
-        if cfg!(any(target_os = "linux", target_os = "windows")) {
-            assert_eq!(adopted, pulled);
-        } else {
-            assert_eq!(slide_adopt(10., -4., true), 6.);
-        }
-        assert_eq!(slide_adopt(10., -4., false), 10.);
     }
 }
 
@@ -1151,48 +1107,6 @@ fn path_tracks_keep_plateau_edges_and_rebase_the_scale() {
     );
     assert!(path_at(&stops[..9], 5.).is_none());
     assert!(path_at(&[0.; 10], 5.).is_none());
-}
-
-pub fn live_event(
-    phase: u8,
-    vertical: bool,
-    follows: bool,
-    current: bool,
-    offset: f64,
-    previous: f64,
-) -> u8 {
-    if !vertical {
-        return 0;
-    }
-    match phase {
-        1 if follows => 1,
-        2 if follows && current && previous != offset => 2,
-        3 if current => 3,
-        _ => 0,
-    }
-}
-
-#[test]
-fn live_events_follow_only_the_claimed_vertical_list() {
-    let event = |phase, current, offset| live_event(phase, true, true, current, offset, 20.);
-    assert_eq!(event(1, false, 20.), 1);
-    assert_eq!(event(2, true, 20.), 0);
-    assert_eq!(event(2, true, 21.), 2);
-    assert_eq!(event(2, false, 21.), 0);
-    assert_eq!(event(3, false, 21.), 0);
-    assert_eq!(event(3, true, 21.), 3);
-    assert_eq!(live_event(1, false, true, true, 0., 0.), 0);
-    assert_eq!(live_event(1, true, false, true, 0., 0.), 0);
-}
-
-#[test]
-fn the_current_scroll_ends_even_after_the_last_observer_leaves() {
-    let removed = |phase, current| live_event(phase, true, false, current, 21., 20.);
-    assert_eq!(removed(1, false), 0);
-    assert_eq!(removed(2, true), 0);
-    assert_eq!(removed(3, false), 0);
-    assert_eq!(removed(3, true), 3);
-    assert_eq!(live_event(3, false, false, true, 21., 20.), 0);
 }
 
 use loom_runtime::{controls::segments_wheel::WheelEvent, identity::InstanceId};
@@ -1458,23 +1372,6 @@ pub fn paging_handle(
     .unwrap_or_default()
 }
 
-pub fn paging_record(id: u64, now: f64, selected: i64, previous: f64, offset: f64) -> i64 {
-    motion_apply(id, |state: &mut Paging| {
-        state.selected_at_start.get_or_insert(selected);
-        state.record(now, offset - previous);
-        paging::neighbor(selected, offset).unwrap_or(-1)
-    })
-    .unwrap_or(-1)
-}
-
-pub fn paging_release(id: u64, now: f64, frame: PagingFrame) -> i64 {
-    motion_apply(id, |state: &mut Paging| {
-        let speed = state.velocity(now);
-        frame.release(state, speed)
-    })
-    .unwrap_or(frame.selected)
-}
-
 pub fn paging_offset(
     current: f64,
     delta: f64,
@@ -1589,9 +1486,9 @@ fn copied_paging_gestures_can_accept_the_same_move_independently() {
 #[test]
 fn paging_release_checks_the_selection_and_the_remaining_pages() {
     let release = |start, count, disabled| {
-        let id = paging_open(0).id;
+        let mut motion = Paging::default();
         if start >= 0 {
-            assert_eq!(paging_record(id, 1., start, 0., -80.), start + 1);
+            assert_eq!(motion.record_offset(1., start, 0., -80.), start + 1);
         }
         let frame = PagingFrame {
             selected: 1,
@@ -1601,9 +1498,9 @@ fn paging_release_checks_the_selection_and_the_remaining_pages() {
             width: 200.,
             rtl: false,
         };
-        let target = paging_release(id, 2., frame);
-        assert_eq!(paging_release(id, 2., frame), 1);
-        assert!(crate::free(id));
+        let speed = motion.velocity(2.);
+        let target = frame.release(&mut motion, speed);
+        assert_eq!(frame.release(&mut motion, speed), 1);
         target
     };
     assert_eq!(release(1, 3, false), 2);
@@ -1652,9 +1549,9 @@ fn paging_release_uses_the_original_selection_and_the_direction_of_the_page() {
 #[test]
 fn paging_record_samples_logical_offsets_and_keeps_the_first_selection() {
     for (selected, expected) in [(1, 2), (0, 0)] {
-        let id = paging_open(0).id;
-        assert_eq!(paging_record(id, 1., 1, 0., -8.), 2);
-        assert_eq!(paging_record(id, 1.01, selected, -8., -12.), selected + 1);
+        let mut motion = Paging::default();
+        assert_eq!(motion.record_offset(1., 1, 0., -8.), 2);
+        assert_eq!(motion.record_offset(1.01, selected, -8., -12.), selected + 1);
         let frame = PagingFrame {
             selected,
             count: 3,
@@ -1663,8 +1560,8 @@ fn paging_record_samples_logical_offsets_and_keeps_the_first_selection() {
             disabled: false,
             rtl: true,
         };
-        assert_eq!(paging_release(id, 1.04, frame), expected);
-        assert!(crate::free(id));
+        let speed = motion.velocity(1.04);
+        assert_eq!(frame.release(&mut motion, speed), expected);
     }
 }
 

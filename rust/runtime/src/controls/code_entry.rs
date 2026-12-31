@@ -14,7 +14,7 @@ pub struct CodeCells {
 
 impl CodeCells {
     const SIDE: f64 = 40.;
-    const GAP: f64 = 8.;
+    pub const GAP: f64 = 8.;
     const INSET: f64 = 10.;
 
     pub fn new(frame: Frame, count: u8) -> Self {

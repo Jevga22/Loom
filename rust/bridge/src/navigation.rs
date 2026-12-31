@@ -1,24 +1,5 @@
 use crate::scroll::ControlRect;
-use loom_motion::pages::{PageMetrics, StageGeometry, SwipePhase, SwipeTracker};
-#[repr(C)]
-pub struct Stage {
-    width: f64,
-    exit_x: f64,
-    leading: f64,
-    trailing: f64,
-    depth: f64,
-}
-impl From<Stage> for StageGeometry {
-    fn from(s: Stage) -> Self {
-        Self {
-            width: s.width,
-            exit_x: s.exit_x,
-            leading: s.leading,
-            trailing: s.trailing,
-            depth: s.depth,
-        }
-    }
-}
+use loom_motion::pages::{PageMetrics, SwipePhase, SwipeTracker};
 #[repr(C)]
 pub struct Route {
     keep: f64,
@@ -39,10 +20,10 @@ impl From<Route> for PageMetrics {
 fn optional(n: f64) -> Option<f64> {
     (!n.is_nan()).then_some(n)
 }
-pub use loom_runtime::layout::request::center;
 
 use loom_motion::pages::{Direction, Scroll};
 
+#[cfg(test)]
 #[repr(C)]
 #[derive(Default)]
 pub struct Stack {
@@ -52,6 +33,7 @@ pub struct Stack {
     remove: bool,
 }
 
+#[cfg(test)]
 pub fn change(
     attached: bool,
     motion: bool,
@@ -69,6 +51,7 @@ pub fn change(
     }
 }
 
+#[cfg(test)]
 pub fn target(
     close: bool,
     empty: bool,
@@ -95,6 +78,7 @@ pub fn target(
     }
 }
 
+#[cfg(test)]
 #[repr(C)]
 #[derive(Default)]
 pub struct KeyRoute {
@@ -103,6 +87,7 @@ pub struct KeyRoute {
     pops: bool,
 }
 
+#[cfg(test)]
 pub fn key_route(locked: bool, covered: bool, depth: isize) -> KeyRoute {
     KeyRoute {
         consumes: locked,
@@ -239,15 +224,6 @@ pub fn columns(
     }
 }
 
-pub fn initial(bounds: ControlRect, left: f64, top: f64) -> ControlRect {
-    ControlRect {
-        x: bounds.x + left,
-        y: bounds.y + top,
-        width: (bounds.width - 2. * left).max(0.),
-        height: (bounds.height - 2. * top).max(0.),
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SwipeUpdate {
@@ -327,17 +303,13 @@ mod motion_tests;
 pub(super) mod replay;
 
 use loom_motion::pages;
+#[cfg(test)]
 pub fn frame_step(current: ControlRect, target: ControlRect, animated: bool, layer: bool) -> u8 {
     match pages::frame_step(current.menu_rect(), target.menu_rect(), animated, layer) {
         pages::Step::Keep => 0,
         pages::Step::Place => 1,
         pages::Step::Animate => 2,
     }
-}
-
-pub fn frame_change(y: f64, shown: ControlRect, placed_y: f64, placed: ControlRect) -> u8 {
-    let (slide, grow) = pages::frame_change(y, shown.menu_rect(), placed_y, placed.menu_rect());
-    u8::from(slide.is_some()) | (u8::from(grow.is_some()) << 1)
 }
 
 #[repr(C)]
@@ -503,31 +475,6 @@ fn swipe_queries_observe_the_stage_after_callbacks() {
     assert_eq!(steps(3, &[2, 10]), [4, 8, 2, 10, 11]);
     assert_eq!(steps(3, &[]), [4, 8, 2, 9, 10]);
     assert_eq!(steps(4, &[]), [4, 12]);
-}
-
-pub fn pending(minimal: bool, same: bool, matching: bool, waiting: bool, answer: u8) -> u8 {
-    if !matching || minimal && !same {
-        return 0;
-    }
-    if !minimal {
-        return 1;
-    }
-    match answer {
-        0 => 2,
-        1 if !waiting => 3,
-        4 => 4,
-        _ => 5,
-    }
-}
-
-#[test]
-fn pending_reveals_do_not_retry_missing_rows_or_confuse_replacements() {
-    assert_eq!(pending(false, false, true, false, 0), 1);
-    assert_eq!(pending(true, false, true, false, 0), 0);
-    assert_eq!(pending(true, true, true, false, 0), 2);
-    assert_eq!(pending(true, true, true, false, 1), 3);
-    assert_eq!(pending(true, true, true, true, 1), 5);
-    assert_eq!(pending(true, true, true, true, 4), 4);
 }
 
 #[test]

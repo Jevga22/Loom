@@ -1,6 +1,5 @@
 @_exported import enum LoomNavigation.HandlerPriority
 @_exported import enum LoomNavigation.KeyHandlerResult
-import CLoomBridge
 import LoomCore
 
 enum NavigationKey: UInt16 {
@@ -15,21 +14,17 @@ enum NavigationKey: UInt16 {
     }
 }
 
-typealias NavigationKeyRoute = LoomKeyRoute
+struct NavigationKeyRoute {
+    let locked: Bool, covered: Bool, depth: Int
 
-extension LoomKeyRoute {
-    init(locked: Bool, covered: Bool, depth: Int) {
-        self = loom_nav_key(locked, covered, depth)
-    }
-
-    private var early: KeyHandlerResult? { consumes ? .invoked : forwards ? .invokeNext : nil }
+    private var early: KeyHandlerResult? { locked ? .invoked : covered ? .invokeNext : nil }
 
     func back(_ action: () -> KeyHandlerResult, goBack: () -> Void) -> KeyHandlerResult {
         if let early { return early }
         let result = action()
         guard result == .rejected else { return result }
         goBack()
-        return pops ? .invoked : .rejected
+        return depth > 1 ? .invoked : .rejected
     }
 
     func next(_ action: () -> KeyHandlerResult) -> KeyHandlerResult { early ?? action() }

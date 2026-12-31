@@ -438,7 +438,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         live.page.follow_session(live.surface, &mut live.metrics).ok()?;
     }
     let page = &mut live.page;
-    if !matches!(request.first(), Some(Input::Text("popoverAnchor" | "pageMenu" | "menuRows" | "motionRow" | "renderedRows" | "keyboardRow" | "rect" | "frame" | "revision" | "rowHandles" | "namedLayer" | "pinRows" | "heldRow" | "scrollView" | "measure" | "measureHost" | "offscreen")))
+    if !matches!(request.first(), Some(Input::Text("popoverAnchor" | "pageMenu" | "menuRows" | "motionRow" | "renderedRows" | "keyboardRow" | "rect" | "frame" | "revision" | "rowHandles" | "namedLayer" | "pinRows" | "heldRow" | "scrollView" | "scrollInstance" | "scrollFrame" | "revealLocation" | "revealReady" | "wheelHandler" | "pinchHandler" | "wheelBlocked" | "wheelHit" | "measure" | "measureHost" | "offscreen")))
         && let Some(end) = page.motion_end()
         && let Ok(time) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         && (live.surface.now..=end).contains(&time.as_secs_f64())
@@ -727,6 +727,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let now = request.get(1).copied().and_then(number);
             let elapsed = now.zip(scene.frame_time()).map_or(0., |(now, at)| (now - at).max(0.));
             let mut wait = wake.map_or(f64::INFINITY, |wake| wake - elapsed);
+            if let Some(due) = page.hosted_pager_deadline() { wait = wait.min(due - now.unwrap_or(live.surface.now)); }
             if let Some(pins) = &live.pins {
                 let (moving, deadline) = pins.schedule();
                 if moving {
@@ -976,7 +977,8 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let layout = snapshot.layout;
             let root = layout.element(at as usize)?;
             let slots = snapshot.session.instances().iter().enumerate().filter(|(i, item)| {
-                item.kind == Kind::Media as u8 && layout.element(*i).is_some_and(|e| e == root || layout.is_inside(e, root))
+                (item.kind == Kind::Media as u8 || super::media_slots::is_hosted_field(&snapshot, *i))
+                    && layout.element(*i).is_some_and(|e| e == root || layout.is_inside(e, root))
             });
             for (_, item) in slots { w.u64(item.identity.0)?; }
         }
@@ -1590,6 +1592,22 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 w.floats(&[flight.to, flight.place(start), flight.residual(start), flight.residual(end), curve.duration, spring])?;
             }
         }
+        [Input::Text("revealReady"), Input::Text(name)] => w.byte(page.reveal_ready(name).into())?,
+        [Input::Text("revealLocation"), Input::Text(name), scroll] if !name.is_empty() => {
+            let scroll = match scroll {
+                Input::Null => u32::MAX,
+                _ => integer::<u32>(scroll)?,
+            };
+            let instance = page.named_instance(name)?;
+            let snapshot = page.snapshot().ok()?;
+            let (frame, offset) = snapshot.layout.reveal_location(instance, scroll)?;
+            let instances = snapshot.session.instances();
+            let node = instances.get(instance as usize)?.node.0;
+            let ordinal = crate::mac_display::name(instances, instance as usize);
+            w.floats(&[frame.x, frame.y, frame.width, frame.height, offset])?;
+            w.u32(node)?;
+            w.u32(ordinal)?;
+        }
         [Input::Text("revealFlash"), Input::Text(name)] => {
             let at = page.named_instance(name)?;
             let snapshot = page.snapshot().ok()?;
@@ -2157,6 +2175,29 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let point = Point { x: number(x)?, y: number(y)? };
             w.put(&page.field_at(u8::try_from(kind).ok()?, point).ok()??.to_le_bytes())?;
         }
+        [Input::Text("wheelHandler"), x, y, slid, distance] => {
+            let index = page.wheel_handler(Point { x: number(x)?, y: number(y)? }, slide(slid, distance)?).ok()??;
+            w.u64(super::element_name(page, index)?)?;
+        }
+        [Input::Text("pinchHandler"), x, y, Input::Bool(rotate), slid, distance] => {
+            let kind = if rotate { loom_runtime::controls::batch::Pinch::Rotate } else { loom_runtime::controls::batch::Pinch::Magnify };
+            let index = page.pinch_handler(kind, Point { x: number(x)?, y: number(y)? }, slide(slid, distance)?).ok()??;
+            w.u64(super::element_name(page, index)?)?;
+        }
+        [Input::Text("wheelBlocked"), x, y, Input::Bool(paging), slid, distance] => {
+            w.byte(page.wheel_blocked(Point { x: number(x)?, y: number(y)? }, paging, slide(slid, distance)?).ok()?.into())?;
+        }
+        [Input::Text("wheelHit"), x, y, Input::Bool(horizontal), Input::Bool(bounce), slid, distance] => {
+            let point = match (x, y) {
+                (Input::Null, Input::Null) => None,
+                _ => {
+                    let (x, y) = (number(x)?, number(y)?);
+                    (x.is_finite() && y.is_finite()).then_some(Point { x, y })
+                }
+            };
+            let found = page.wheel_hit(point, horizontal, bounce, slide(slid, distance)?).ok()??;
+            w.u32(found)?;
+        }
         [Input::Text("wheelTargets"), x, y, dx, dy, ref flags @ ..] => {
             let point = Point { x: number(x)?, y: number(y)? };
             let paging = match flags {
@@ -2658,6 +2699,19 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let layout = page.snapshot().ok()?.layout;
             w.byte(layout.holds_row(layout.element(at as usize)?).into())?;
         }
+        [Input::Text("scrollInstance"), name] => {
+            let at = page.scroll_instance(match name {
+                Input::Null => None,
+                Input::Text(name) => Some(name),
+                _ => return None,
+            })?;
+            w.u32(at)?;
+        }
+        [Input::Text("scrollFrame"), scroll, slid, distance] => {
+            let f = page.scroll_frame(integer(scroll)?, slide(slid, distance)?).ok()??;
+            if !f.x.is_finite() { return None }
+            w.floats(&[f.x, f.y, f.width, f.height])?;
+        }
         [Input::Text("scrollView"), name] => {
             let at = page.scroll_instance(match name {
                 Input::Null => None,
@@ -2672,9 +2726,14 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             w.u64(snapshot.session.instances().get(at as usize)?.identity.0)?;
             w.floats(&[offset.x, offset.y, content.width, content.height, size.width, size.height, top, bottom])?;
         }
-        [Input::Text("heldRow"), Input::Int(instance), slide] => {
+        [Input::Text("heldRow"), target, slide] => {
+            let at = match target {
+                Input::Int(-1) => page.scroll_instance(None)? as usize,
+                Input::Int(instance) => usize::try_from(instance).ok()?,
+                Input::Text(name) => page.scroll_instance(Some(name))? as usize,
+                _ => return None,
+            };
             let snapshot = page.snapshot().ok()?;
-            let at = if instance == -1 { page.scroll_instance(None)? as usize } else { usize::try_from(instance).ok()? };
             if loom_runtime::controls::field_capture::protected_ancestor(snapshot.session, at) { return None; }
             let scroll = snapshot.layout.element(at)?;
             let (id, index, y) = snapshot.layout.held_row_in_view(scroll, number(slide)?)?;
@@ -6783,5 +6842,30 @@ fn mark_text_stores_validates_and_clears_host_selection_rects() {
     let (m3, r3) = with_page_snapshot(id, |s| (s.layout.marked_text(1), s.layout.marked_rects(1).to_vec())).unwrap();
     assert_eq!(m3, None);
     assert!(r3.is_empty());
+    assert!(crate::free(id));
+}
+
+#[test]
+fn reveal_and_scroll_queries_round_trip_through_observe() {
+    let id = super::motion_tests::test_page(r#"ScrollView {
+        VStack(spacing: 0) {
+            Rect().frame(height: 120)
+            Rect().frame(height: 40).id("target")
+            Rect().frame(height: 600)
+        }.fillWidth()
+    }.id("feed").fillWidth().fillHeight()"#);
+    assert_eq!(query(id, &[Input::Text("revealReady"), Input::Text("target")]), Some(vec![1]));
+    assert_eq!(query(id, &[Input::Text("revealReady"), Input::Text("missing")]), Some(vec![0]));
+    let scroll = query(id, &[Input::Text("scrollInstance"), Input::Text("feed")]).unwrap();
+    let scroll_at = u32::from_le_bytes(scroll.try_into().unwrap());
+    assert_eq!(query(id, &[Input::Text("scrollInstance"), Input::Null]), Some(scroll_at.to_le_bytes().to_vec()));
+    assert_eq!(query(id, &[Input::Text("scrollInstance"), Input::Text("missing")]), None);
+    let any_scroll = query(id, &[Input::Text("revealLocation"), Input::Text("target"), Input::Null]).unwrap();
+    assert_eq!(any_scroll.len(), 48);
+    let in_feed = query(id, &[Input::Text("revealLocation"), Input::Text("target"), Input::Int(i64::from(scroll_at))]).unwrap();
+    assert_eq!(in_feed.len(), 48);
+    assert_eq!(f64::from_le_bytes(in_feed[32..40].try_into().unwrap()), 120.);
+    assert_eq!(query(id, &[Input::Text("revealLocation"), Input::Text(""), Input::Null]), None);
+    assert_eq!(query(id, &[Input::Text("revealLocation"), Input::Text("missing"), Input::Null]), None);
     assert!(crate::free(id));
 }

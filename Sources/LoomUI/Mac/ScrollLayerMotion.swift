@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimation
@@ -122,8 +121,8 @@ extension ScrollLayer {
             a = CABasicAnimation(keyPath: "position")
             a.timingFunction = LoomCurve.timingFunction(timing)
         } else {
-            let parameters = loom_scroll_spring(duration)
-            let spring = CASpringAnimation("position", mass: 1, stiffness: parameters.x, damping: parameters.y, seconds: duration)
+            let omega = 9.23 / max(0.05, duration)
+            let spring = CASpringAnimation("position", mass: 1, stiffness: omega * omega, damping: 2 * omega, seconds: duration)
             spring.initialVelocity = 0
             a = spring
         }

@@ -435,6 +435,52 @@ fn test_command_arguments_are_checked_before_playback() {
 }
 
 #[test]
+fn mock_calls_are_checked_in_the_edited_buffer() {
+    let good = r#"scenario "day" {
+    state(count: 4, title: "Hi")
+    update(["count": 5])
+    strings(title: "Hello")
+    library("demo.load", null)
+    state(true ? ["count": 3] : [:])
+    library("demo." + "save", true)
+    width(300 + 20)
+    theme("dark")
+}"#;
+    let root = Folder::new(&[("card.mock.loom", good)]);
+    let uri = root.uri("card.mock.loom");
+    let mut c = Client::new();
+    c.open(&uri, good);
+    assert!(c.issues()[&uri].is_empty());
+
+    let record = "expected named arguments or a record";
+    let library = "expected a library name and response";
+    let cases = [
+        ("state(1)", record),
+        ("update()", record),
+        ("strings(\"hello\", title: \"Hi\")", record),
+        ("state([])", record),
+        ("strings(.red)", record),
+        ("library(42, true)", library),
+        ("library(\"demo.load\")", library),
+        ("library([:], false)", library),
+        ("theme(\"dark\", \"light\")", "expected one argument"),
+        ("typo(1)", "unknown scenario field typo"),
+    ];
+    let calls = cases.map(|(call, _)| call).join("\n");
+    let bad = format!("scenario \"day\" {{\n{calls}\n}}");
+    c.change(&uri, &format!(r#"{{"text":{}}}"#, quote(&bad)));
+    let editor = c.issues();
+    let errors = &editor[&uri];
+    assert_eq!(errors.len(), cases.len());
+    for (i, (issue, (_, message))) in errors.iter().zip(cases).enumerate() {
+        assert_eq!(span(issue.field("range"))[0], i as i64 + 1);
+        assert_eq!(issue.string("message"), Some(message));
+    }
+    c.change(&uri, &format!(r#"{{"text":{}}}"#, quote(good)));
+    assert!(c.issues()[&uri].is_empty());
+}
+
+#[test]
 fn the_editor_shows_the_warnings_of_loomc_check() {
     let chip = "Text(l10n(\"Count\")).frame(width: 24, height: 24)";
     let allowed = "// loom check: allow";
@@ -666,6 +712,34 @@ fn excluding_the_declaration_leaves_room_for_the_last_reference() {
     assert_eq!(uses.len(), 5000);
     assert_eq!(uses[0], [1, 5, 1, 10]);
     assert_eq!(uses[4999], [5000, 5, 5000, 10]);
+}
+
+#[test]
+fn names_that_resolve_elsewhere_do_not_fill_the_reference_limit() {
+    let mut c = Client::new();
+    let page = "untitled:shadowed";
+    let rows = "    Text(title)\n".repeat(5000);
+    c.open(
+        page,
+        &format!("state title = \"page\"\ncomponent Card(title) {{\n{rows}}}\nText(title)"),
+    );
+    assert_eq!(
+        local_references(&mut c, page, 0, 7, false),
+        [[5003, 5, 5003, 10]]
+    );
+
+    let page = "untitled:labels";
+    let calls = "Left(title: \"L\")\n".repeat(5000);
+    c.open(
+        page,
+        &format!(
+            "component Left(title) {{ Text(title) }}\ncomponent Right(title) {{ Text(title) }}\n{calls}Right(title: \"R\")"
+        ),
+    );
+    assert_eq!(
+        local_references(&mut c, page, 1, 17, true),
+        [[1, 16, 1, 21], [1, 30, 1, 35], [5002, 6, 5002, 11]]
+    );
 }
 
 #[test]
@@ -2611,6 +2685,37 @@ fn an_open_bracket_keeps_the_declarations_below_it() {
             assert_eq!(place[..2], target, "{open}");
         }
     }
+}
+
+#[test]
+fn nested_calls_and_loop_variables_keep_their_own_title() {
+    let mut c = Client::new();
+    let page = "untitled:titles";
+    c.open(
+        page,
+        r#"func echo(title) = title
+component Card(title) {
+    for title in ["a"] { Text(title) }
+    Text(title)
+}
+component Other(title) { Text(title) }
+Card(title: echo(title: "x"))
+Other(title: "y")"#,
+    );
+    for (row, col) in [(1, 16), (3, 10), (6, 6)] {
+        assert_eq!(
+            local_references(&mut c, page, row, col, true),
+            [[1, 15, 1, 20], [3, 9, 3, 14], [6, 5, 6, 10]]
+        );
+    }
+    assert_eq!(
+        local_references(&mut c, page, 6, 18, false),
+        [[0, 19, 0, 24], [6, 17, 6, 22]]
+    );
+    assert_eq!(
+        local_references(&mut c, page, 7, 7, false),
+        [[5, 30, 5, 35], [7, 6, 7, 11]]
+    );
 }
 
 #[test]

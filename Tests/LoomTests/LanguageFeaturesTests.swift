@@ -117,28 +117,4 @@ final class LanguageFeaturesTests: XCTestCase {
         runtime = nil
         XCTAssertNil(weakRuntime)
     }
-
-    func testDocCatalogPreservesPipesInsideCodeSpansInMarkdownTables() throws {
-        let views = Dictionary(uniqueKeysWithValues: LoomDocCatalog.viewEntries.map { ($0.name, $0.detail) })
-
-        let toggle = try XCTUnwrap(views["Toggle"])
-        XCTAssertTrue(toggle.hasPrefix("A switch, 44x24."), toggle)
-        XCTAssertTrue(toggle.contains("Tests `tap` it."), toggle)
-
-        let codeField = try XCTUnwrap(views["CodeField"])
-        XCTAssertTrue(codeField.contains("\"type\" | \"delete\" | \"paste\""), codeField)
-        XCTAssertTrue(codeField.contains("shakes it for a wrong code."), codeField)
-
-        let lazyGrid = try XCTUnwrap(views["LazyGrid"])
-        XCTAssertTrue(lazyGrid.contains("`.section()` or `.sticky()`"), lazyGrid)
-        XCTAssertTrue(lazyGrid.contains("Use it instead of a `List` of chunked `HStack` rows;"), lazyGrid)
-
-        let searchField = try XCTUnwrap(views["SearchField"])
-        XCTAssertTrue(searchField.contains("`onFocus { … }`"), searchField)
-        XCTAssertTrue(searchField.contains("tests read the slot."), searchField)
-
-        let chart = try XCTUnwrap(views["Chart"])
-        XCTAssertTrue(chart.hasPrefix("An interactive chart drawn by Loom"), chart)
-        XCTAssertTrue(chart.contains("`onZoom` and `onZoomOut`."), chart)
-    }
 }

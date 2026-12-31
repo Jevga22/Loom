@@ -1,4 +1,3 @@
-use crate::scroll::ControlRect;
 use loom_runtime::page::flights;
 
 #[repr(C)]
@@ -24,10 +23,6 @@ pub fn drop_look(scale: f64, duration: f64, fade: f64, spring: bool, elapsed: f6
     }
 }
 
-pub fn visible(r: ControlRect) -> bool {
-    flights::visible(r.into())
-}
-
 #[cfg(test)]
 mod landing_tests {
     use super::*;
@@ -42,7 +37,7 @@ mod landing_tests {
             (clipped.x, clipped.y, clipped.width, clipped.height),
             (0., 0.5, 0.5, 0.5)
         );
-        assert!(!visible(flights::target_inset(&[0., 0., 1., f64::INFINITY]).into()));
+        assert!(!flights::visible(flights::target_inset(&[0., 0., 1., f64::INFINITY])));
         assert_eq!(flights::content(flights::target_inset(&[5., 6., 3., 4.]), bounds).x, 15.);
     }
 

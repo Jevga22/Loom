@@ -1,14 +1,6 @@
 use super::guard;
 use crate::navigation::{Header, header};
-use loom_motion::pages::{self, SectionSelection};
-
-control_calls! {
-    fn loom_nav_section(count:usize,selected:usize,index:usize) -> SectionSelection = Default::default(),
-        SectionSelection::at(count, selected, index);
-}
-
-
-use pages::{Departure, Fade, HeaderDepartures};
+use loom_motion::pages::{self, Departure, Fade, HeaderDepartures};
 use std::sync::{LazyLock, Mutex};
 
 #[repr(C)]

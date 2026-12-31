@@ -3,10 +3,8 @@
 import XCTest
 
 final class OptionsParserTests: XCTestCase {
-    private func parse(_ args: String...) throws -> Options {
-        let screen = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString).appendingPathComponent("screen.loom")
-        return try Options([screen.path] + args)
+    private func parse(_ args: String...) throws -> LoomDesktop.Options {
+        try LoomDesktop.Options(args)
     }
 
     private func assertRejects(_ option: String, _ value: String, _ count: Int) {
@@ -88,6 +86,26 @@ final class OptionsParserTests: XCTestCase {
                     XCTAssertEqual((error as? Failure)?.description, "\(option) needs x,y,path")
                 }
             }
+        }
+    }
+
+    func testPreeditKeepsAtSignsInMarkedText() throws {
+        let cases: [(argument: String, text: String, start: UInt32, end: UInt32)] = [
+            ("@", "@", .max, .max),
+            ("name@example.com", "name@example.com", .max, .max),
+            ("name@1,missing,2", "name@1,missing,2", .max, .max),
+            ("name@example.com@5,8", "name@example.com", 5, 8),
+            ("@0,0", "", 0, 0),
+        ]
+        for sample in cases {
+            let options = try parse("--preedit", sample.argument)
+            guard case let .preedit(text, start, end)? = options.steps.first else {
+                XCTFail("Missing preedit step for \(sample.argument)")
+                continue
+            }
+            XCTAssertEqual(text, sample.text, sample.argument)
+            XCTAssertEqual(start, sample.start, sample.argument)
+            XCTAssertEqual(end, sample.end, sample.argument)
         }
     }
 }

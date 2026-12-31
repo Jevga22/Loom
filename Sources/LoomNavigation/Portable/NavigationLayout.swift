@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimation
@@ -14,7 +13,7 @@ package enum NavigationLayout {
     static var depth: CGFloat { metrics.dimension("depth") }
 
     static func pageX(_ x: CGFloat, width: CGFloat, in containerWidth: CGFloat, rightToLeft: Bool) -> CGFloat {
-        loom_route_x(x, width, containerWidth, rightToLeft)
+        rightToLeft ? containerWidth - x - width : x
     }
 
     static func spring(duration: TimeInterval) -> (mass: CGFloat, stiffness: CGFloat, damping: CGFloat, duration: TimeInterval, speed: Float, curve: String) {

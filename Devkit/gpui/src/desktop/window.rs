@@ -25,16 +25,16 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-struct Hooks {
-    frame: extern "C" fn(f32, f32, f32, f64),
-    input: Option<Input>,
+pub(super) struct Hooks {
+    pub(super) frame: extern "C" fn(f32, f32, f32, f64),
+    pub(super) input: Option<Input>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Input {
     pub(super) mouse: extern "C" fn(u32, f32, f32, u32, u32, u32),
-    scroll: extern "C" fn(f32, f32, f32, f32, bool, u32),
-    key: extern "C" fn(u32, u32, u32),
+    pub(super) scroll: extern "C" fn(f32, f32, f32, f32, bool, u32),
+    pub(super) key: extern "C" fn(u32, u32, u32),
 }
 
 #[derive(Default, PartialEq)]
@@ -251,6 +251,17 @@ fn protected_surface() -> bool {
 
 fn private_scene() -> bool {
     PENDING.with_borrow(|p| p.rust_guarded) && protected_surface()
+}
+
+fn forget_private() {
+    NEXT.with_borrow_mut(|next| next.take_if(|next| next.private_scene));
+    SHOWN.with_borrow_mut(|shown| {
+        if let Some(shown) = shown.as_mut().filter(|shown| shown.private_scene) {
+            (shown.scene, shown.source, shown.steps, shown.paint) = (stage::Scene::default(), None, None, PaintState::Required);
+        }
+    });
+    #[cfg(feature = "desktop")]
+    RUST_PAGE.with_borrow_mut(|pages| pages.confirm_shield(false));
 }
 
 fn raise_shield(window: &mut Window, cx: &mut App) {
@@ -766,6 +777,10 @@ fn show_rust_page(
     placement
 }
 
+pub(super) fn open_edit_menu(handle: u64, click: loom_bridge::Point, offer: loom_bridge::edit_menu::EditOffer) -> bool {
+    RUST_PAGE.with_borrow_mut(|pages| pages.open_edit_menu(handle, click, offer).is_ok())
+}
+
 #[cfg(feature = "desktop")]
 #[ffi_export]
 pub fn loom_host_page_draw(handle:u64, width:f32, height:f32, scale:f32) -> bool {
@@ -1030,7 +1045,7 @@ fn await_frame(window: &mut Window, cx: &App) {
 
 fn defer_page_updates(window: &mut Window, cx: &mut App) -> bool {
     if access::is_active() || field::moved() { return false; }
-    let eligible = |s: &Shown| s.paint == PaintState::Current && !s.private_scene && s.private_page.is_none()
+    let eligible = |s: &Shown| s.paint == PaintState::Current && s.is_open()
         && s.window == window.window_handle() && s.scale == window.scale_factor() && s.viewport == page_size(window);
     if NEXT.with_borrow(|next| next.as_ref().is_some_and(|s| eligible(s) && s.scene.finger_sample().is_some())) {
         request_frame(window, cx);
@@ -1179,12 +1194,12 @@ fn restage_at(window: &mut Window, cx: &mut App, prepared: Option<f64>) {
         NEXT.set(Some(Shown { scene, source, private_scene, steps: None, paint: PaintState::Current, ..shown }));
         return window.refresh();
     }
-    if prepared.is_some() && contact::flight::FLIGHT.get().is_some() && !private_scene {
+    if prepared.is_some() && contact::flight::FLIGHT.get().is_some() && shown.is_open() {
         let steps = Some(Rc::new(stage::Steps::refill(&scene, shown.steps.as_deref(), shown.scale, cx)));
         NEXT.set(Some(Shown { scene, source, steps, ..shown }));
         return;
     }
-    let covered = shown.paint == PaintState::Current && !private_scene && shown.private_page.is_none()
+    let covered = shown.paint == PaintState::Current && shown.is_open()
         && !shown.is_marked && scene.same_cover(&shown.scene, shown.scale);
     let unchanged = match shown.paint {
         PaintState::Current => covered || scene.looks_like(&shown.scene)
@@ -1193,7 +1208,7 @@ fn restage_at(window: &mut Window, cx: &mut App, prepared: Option<f64>) {
         PaintState::Required | PaintState::Text => false,
     };
     let same_strip = !unchanged && shown.paint == PaintState::Current && !shown.is_marked
-        && !private_scene && shown.private_page.is_none() && scene.same_strip(&shown.scene, window);
+        && shown.is_open() && scene.same_strip(&shown.scene, window);
     if (unchanged || same_strip) && !field::moved() && !access::changed() {
         if PENDING.with_borrow_mut(|p| std::mem::take(&mut p.feedback)) {
             frame_log::count(frame_log::Work::Suppressed);
@@ -1256,7 +1271,7 @@ pub(super) fn replace_picture(id: u32, old: gpui::ImageId, image: &std::sync::Ar
     if !can_play_image(id) { return false; }
     let Some(queued) = NEXT.with(|slot| slot.try_borrow().ok().map(|s| s.clone())) else { return false };
     let Some(mut shown) = queued.or_else(|| SHOWN.with(|slot| slot.try_borrow().ok()?.clone())) else { return false };
-    if shown.private_scene || shown.private_page.is_some() || shown.paint != PaintState::Current { return false; }
+    if !shown.is_open() || shown.paint != PaintState::Current { return false; }
     let Some((inside, visible)) = shown.scene.replace_picture(old, image, change.unwrap_or_default()) else { return false };
     if visible && !inside && !shown.steps.as_ref().is_some_and(|steps| steps.plays(&shown.scene)) { shown.steps = None; }
     shown.source = None;
@@ -1277,7 +1292,7 @@ pub(super) fn received_frames(watching: &[(u64, u64)], delivered: bool, outline:
     let queued = NEXT.with_borrow(Option::is_some);
     let target = if queued { &NEXT } else { &SHOWN };
     let Some(visible) = target.with_borrow_mut(|shown| {
-        let s = shown.as_mut().filter(|s| s.paint == PaintState::Current && !s.private_scene && s.private_page.is_none() && !s.scene.handing_over())?;
+        let s = shown.as_mut().filter(|s| s.paint == PaintState::Current && s.is_open() && !s.scene.handing_over())?;
         s.scene.received_frames(watching, delivered, outline)
     }) else { return false };
     if visible && !queued && !FOLLOWING.get() && !PENDING.with_borrow_mut(|p| std::mem::replace(&mut p.inline, true)) {
@@ -1291,7 +1306,7 @@ pub(super) fn update_inline(key: u64, data: std::sync::Arc<gpui::RenderImage>) -
     let queued = NEXT.with_borrow(Option::is_some);
     let target = if queued { &NEXT } else { &SHOWN };
     let Some(changed) = target.with_borrow_mut(|shown| {
-        let s = shown.as_mut().filter(|s| s.paint == PaintState::Current && !s.private_scene && s.private_page.is_none() && !s.scene.handing_over())?;
+        let s = shown.as_mut().filter(|s| s.paint == PaintState::Current && s.is_open() && !s.scene.handing_over())?;
         s.scene.update_inline(key, data, s.scale, queued)
     }) else { return false };
     if !changed { return true; }
@@ -1307,7 +1322,7 @@ pub fn release_scroll(band: stage::ScrollBand) -> bool {
         return false;
     }
     SHOWN.with_borrow_mut(|shown| {
-        let shown = shown.as_mut().filter(|s| s.paint == PaintState::Current && !s.private_scene && s.private_page.is_none())?;
+        let shown = shown.as_mut().filter(|s| s.paint == PaintState::Current && s.is_open())?;
         shown.scene.release(band)?;
         shown.steps = None;
         Some(())
@@ -1330,6 +1345,10 @@ fn next_look() -> Option<f64> {
 }
 
 impl Shown {
+    fn is_open(&self) -> bool {
+        self.private_page.is_none() && (!self.private_scene || protected_surface())
+    }
+
     fn finish_navigation(&mut self) {
         if !self.scene.advancing() && self.scene.finger_sample().is_none() && !self.scene.held_by_finger() {
             self.paint = self.scene.finish_navigation().map_or(PaintState::Required, PaintState::Faded);
@@ -1618,6 +1637,7 @@ pub fn settle(window: &mut Window, cx: &mut App) {
     if pending.rust_guarded {
         raise_shield(window, cx);
     } else if let Some(wanted) = pending.shield {
+        if !wanted && panes::is_shielded() { forget_private(); }
         shield::settle(window, cx, panes::shield(wanted));
     }
     if let Some(title) = pending.title {
@@ -1748,6 +1768,10 @@ const NAMED: [&str; 63] = [
     "'", ",", "-", ".", "/", ";", "=", "[", "\\", "]", "`", "f11", "v",
 ];
 
+pub(super) fn key_name(code: u32) -> Option<&'static str> {
+    NAMED.get(code as usize).copied()
+}
+
 fn letter_shortcut(modifiers: Modifiers) -> bool {
     secondary(modifiers) && (cfg!(target_os = "macos") || !modifiers.alt)
 }
@@ -1860,12 +1884,12 @@ impl Page {
         let next = NEXT.with_borrow_mut(|next| next.take_if(|s| {
             s.window == window.window_handle() && s.view == window.current_view()
                 && s.viewport == page_size(window) && s.scale == window.scale_factor()
-                && s.paint == PaintState::Current && !s.private_scene && s.private_page.is_none()
+                && s.paint == PaintState::Current && s.is_open()
                 && !s.is_marked && !stage::SHOWS_DAMAGE.get()
                 && !PENDING.with_borrow(|p| p.rust_guarded || p.shield.is_some())
                 && !field::moved() && !access::is_behind(window)
                 && SHOWN.with_borrow(|shown| shown.as_ref().is_some_and(|old| {
-                    old.bounds == s.bounds && old.paint == PaintState::Current && !old.private_scene && old.private_page.is_none()
+                    old.bounds == s.bounds && old.paint == PaintState::Current && old.is_open()
                         && s.scene.shares_strip(&old.scene) && !s.scene.cursor_differs(&old.scene)
                         && s.steps.as_ref().zip(old.steps.as_ref()).is_some_and(|(a, b)| Rc::ptr_eq(a, b))
                 }))
@@ -2344,7 +2368,7 @@ fn drag_page(dx: f32, window: &Window, cx: &mut App) -> bool {
     let pending = NEXT.with_borrow(Option::is_some);
     let source = if pending { &NEXT } else { &SHOWN };
     let Some(mut next) = source.with_borrow(|shown| shown.as_ref()
-        .filter(|s| s.scene.finger_sample().is_some() && s.paint == PaintState::Current && !s.private_scene && s.private_page.is_none()
+        .filter(|s| s.scene.finger_sample().is_some() && s.paint == PaintState::Current && s.is_open()
             && s.window == window.window_handle() && s.viewport == page_size(window) && s.scale == window.scale_factor()).cloned())
     else { return false };
     if next.scene.drag_page(f64::from(dx), frame_time(cx), pending).is_none() { return false; }
@@ -2586,6 +2610,8 @@ pub(super) fn pane_view(pane: u32, window: &mut Window, cx: &mut Context<Screen>
         report_presence(window);
         if visibility.is_visible() {
             window.refresh();
+        } else {
+            forget_private();
         }
     });
     let activation = cx.observe_window_activation(window, move |_, window, cx| {
@@ -2872,13 +2898,16 @@ pub fn loom_host_run(
     scroll: extern "C" fn(f32, f32, f32, f32, bool, u32),
     key: extern "C" fn(u32, u32, u32),
 ) -> bool {
-    HOOKS.set(Some(Hooks { frame, input: Some(Input { mouse, scroll, key }) }));
+    run(title.to_str().to_owned(), [width, height], Hooks { frame, input: Some(Input { mouse, scroll, key }) })
+}
+
+pub(super) fn run(title: String, [width, height]: [f32; 2], hooks: Hooks) -> bool {
+    HOOKS.set(Some(hooks));
     loom_bridge::set_pointer_capture(super::pointer_lock::host_capture());
     #[cfg(target_os = "windows")]
     super::trace::install();
     #[cfg(target_os = "windows")]
     loom_win32_shell::fault::tell_the_program();
-    let title = title.to_str().to_owned();
     let extent = place::extent(width, height);
     REFUSED.set(false);
     let Ok(platform) = std::panic::catch_unwind(platform) else {
@@ -3053,16 +3082,29 @@ pub fn loom_host_capture(
     key: extern "C" fn(u32, u32, u32),
     step: extern "C" fn(u32) -> bool,
 ) -> bool {
+    let hooks = Hooks { frame, input: Some(Input { mouse, scroll, key }) };
+    let result = capture([width, height], scale, hooks, |index| step(index)).and_then(|image| {
+        if let Some(image) = image { image.save(path.to_str())?; }
+        Ok(())
+    });
+    if let Err(e) = &result {
+        eprintln!("Loom capture: {e:#}");
+    }
+    result.is_ok()
+}
+
+#[cfg(feature = "capture")]
+pub(super) fn capture([width, height]: [f32; 2], scale: f32, hooks: Hooks, mut step: impl FnMut(u32) -> bool) -> gpui::Result<Option<image::RgbaImage>> {
     let _capturing = Capturing::begin();
     HOOKS.set(None);
     CUT.set(None);
     drag_out::released();
-    let result = (|| -> gpui::Result<()> {
+    let result = (|| -> gpui::Result<Option<image::RgbaImage>> {
         let mut cx = capture_context();
         let extent = size(px(width.clamp(16., 8192.)), px(height.clamp(16., 8192.)));
         let window: gpui::AnyWindowHandle = cx.open_headless_window(extent, screen)?.into();
         cx.platform().window(window).unwrap().simulate_scale_factor_change(scale.clamp(1., 4.));
-        HOOKS.set(Some(Hooks { frame, input: Some(Input { mouse, scroll, key }) }));
+        HOOKS.set(Some(hooks));
         let draw = |cx: &mut gpui::TestAppContext| -> gpui::Result<()> {
             for _ in 0..16 {
                 cx.update_window(window, |_, window, cx| {
@@ -3106,21 +3148,20 @@ pub fn loom_host_capture(
             p.swap(0, 2);
         }
         let (width, height) = (extent.width.0 as u32, extent.height.0 as u32);
-        let Some([x, y, w, h]) = CUT.take() else {
-            image::save_buffer(path.to_str(), &pixels, width, height, image::ColorType::Rgba8)?;
-            return Ok(());
-        };
-        if w > 0 && h > 0 {
-            let whole = image::RgbaImage::from_raw(width, height, pixels).ok_or_else(|| std::io::Error::other("a frame without all of its pixels"))?;
-            image::imageops::crop_imm(&whole, x, y, w, h).to_image().save(path.to_str())?;
-        }
-        Ok(())
+        let whole = image::RgbaImage::from_raw(width, height, pixels).ok_or_else(|| std::io::Error::other("a frame without all of its pixels"))?;
+        Ok(match CUT.take() {
+            None => Some(whole),
+            Some([_, _, 0, _] | [_, _, _, 0]) => None,
+            Some([x, y, w, h]) => Some(image::imageops::crop_imm(&whole, x, y, w, h).to_image()),
+        })
     })();
     surface::recycle();
-    if let Err(e) = &result {
-        eprintln!("Loom capture: {e:#}");
-    }
-    result.is_ok()
+    result
+}
+
+#[cfg(feature = "capture")]
+pub(super) fn queue_input(input: gpui::PlatformInput) {
+    QUEUE.with_borrow_mut(|queue| queue.push(Step::Input(input)));
 }
 
 #[cfg(feature = "capture")]
@@ -3476,6 +3517,12 @@ fn swipe_sample() -> LoomScrollState {
 #[ffi_export]
 pub fn loom_host_on_scroll_reset(reset: extern "C" fn(bool, bool, LoomScrollState)) {
     SCROLL_RESET.set(Some(reset));
+}
+
+pub(super) fn forget_scrolls() {
+    STEP.take();
+    LIFT.take();
+    SCROLL_RESET.take();
 }
 
 #[ffi_export]

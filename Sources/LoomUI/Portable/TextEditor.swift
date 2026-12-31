@@ -449,7 +449,8 @@ public class LoomTextEditor: NSObject {
     }
 
     func clamp(_ range: NSRange) -> NSRange {
-        NSRange(loom_checking_clamp(range.checking, length))
+        let bound = max(0, length), location = range.location == NSNotFound ? bound : min(max(0, range.location), bound)
+        return NSRange(location: location, length: min(max(0, range.length), bound - location))
     }
 
     func mutateText(_ body: () -> Void) {

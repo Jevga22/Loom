@@ -30,6 +30,9 @@ From the engine root run `cargo build --manifest-path rust/Cargo.toml -p loom-cl
 | `LoomDesktop page.loom --journal out.json` | `loomc run page.loom --journal out.json` |
 | `LoomDesktop page.loom --profile` | `loomc profile page.loom` |
 | `LoomDesktop --contract-test contracts.json --component Probe` | `loomc contract-test Probe --contracts contracts.json` |
+| `LoomDesktop page.loom --drive` | `loom-tools page.loom --drive` |
+| `LoomDesktop page.loom --query "kind=text"` | `loomc query page.loom "kind=text"` |
+| `LoomDesktop page.loom --previews '[{"theme":"both"}]' --out sheet.png` | `loomc previews page.loom '[{"theme":"both"}]' sheet.png` |
 
 The Rust test command accepts `--strings file.strings`. It opens the catalog after filtering and reports failures under the selected test names. With app trust, the runner looks in the screen directory and its first three parents, checking each directory before its `assets` subdirectory. It looks for `prelude/prelude.loom` first, then `prelude.loom`. A supplied prelude wins. It looks for `Localizable.strings` when neither an explicit catalog nor a populated host catalog supplies the strings. A screen can also declare its library in `page.libraries.json`.
 
@@ -107,7 +110,7 @@ The Rust screenshot command can use desktop fonts without opening a window. From
 cargo run --manifest-path Devkit/gpui/Cargo.toml --features desktop-tools --bin loom-tools -- shot screen.loom out.png
 ```
 
-This build uses the same scenario and output arguments as the standalone Rust command. It draws boxes, text and static images up to 512×512 pixels supplied by the proof picture catalog (`LOOM_PROOF_PICTURE_CATALOG`). The command reports an error for unsupported drawing operations. See the [proof picture catalog format](../../rust/runtime-proof/PIXELS.md).
+This build uses the same scenario and output arguments as the standalone Rust command. It draws boxes, text and static images up to 512×512 pixels supplied by the proof picture catalog (`LOOM_PROOF_PICTURE_CATALOG`). The command reports an error for unsupported drawing operations. The catalog is a directory with the folders `day` and `night`. A picture is a file whose name is the UTF-8 name of the picture in lowercase hex. The file holds `LPIB`, the width and the height in pixels (little-endian u32), the pixels per point (little-endian f64) and the rows from top to bottom, four bytes per pixel, premultiplied BGRA.
 
 In this build `drive <file>`, `<file> --drive`, `tree`, `query`, `validate`, `inspect`, `run`, `budget` and `test` measure text with the same fonts, and so do `text.measure`, `text.size`, `text.drawingSize`, `text.lines`, `text.clusters`, `text.frames`, `text.containerSize`, `text.font` and `text.ink` in a page. In these commands a page's `symbolAvailable` is true for the symbols this build can draw.
 

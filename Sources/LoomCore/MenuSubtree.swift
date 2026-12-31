@@ -6,8 +6,7 @@ package struct LoomMenuSizing {
     package let scrolls: Bool, size: CGSize
 
     package static func widthLimit(screenWidth: CGFloat, minWidth: CGFloat) -> CGFloat? {
-        let width = loom_menu_width(screenWidth, minWidth)
-        return width.isNaN ? nil : CGFloat(width)
+        screenWidth.isFinite && screenWidth > 0 && !minWidth.isNaN ? max(minWidth, screenWidth - screenMargin) : nil
     }
 
     package init(natural: CGSize, minWidth: CGFloat, maxHeight: CGFloat, screenHeight: CGFloat, screenWidth: CGFloat, entries: [LoomMenuEntry]) {

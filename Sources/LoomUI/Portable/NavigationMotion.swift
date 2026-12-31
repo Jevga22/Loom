@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 public enum ViewControllerStyle: UInt8 {
@@ -13,8 +12,7 @@ struct NavigationTransition: Equatable {
     var animated: Bool { style != .none }
 
     init(_ requested: ViewControllerStyle, attached: Bool, swiping: Bool, leavesStack: Bool, keepLeft: CGFloat) {
-        let change = loom_nav_change(attached, requested != .none, requested == .push, swiping, leavesStack, keepLeft)
-        (style, abortsSwipe, removesPrevious) = (change.animate ? requested : .none, change.abort, change.remove)
+        (style, abortsSwipe, removesPrevious) = (attached ? requested : .none, attached && (requested == .none || (requested == .push && swiping)), leavesStack || keepLeft > 0)
     }
 }
 
@@ -25,7 +23,7 @@ enum NavigationTarget: Equatable {
     case screen(Int)
 
     init(_ action: Action, index: Int? = nil, depth: Int, locked: Bool, showsRoot: Bool) {
-        let target = loom_nav_target(action == .close, action == .empty, index ?? 0, index != nil, depth, locked, showsRoot)
-        self = target == -2 ? .root : target < 0 ? .stay : .screen(target)
+        let root = action == .close ? depth > 1 && !locked : action == .empty ? !showsRoot : depth > 1 && (index ?? 0) < 0 && !showsRoot
+        self = root ? .root : index.flatMap { depth > 1 && $0 >= 0 && $0 < depth ? .screen($0) : nil } ?? .stay
     }
 }

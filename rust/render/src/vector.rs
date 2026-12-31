@@ -80,6 +80,7 @@ mod area;
 pub use area::{effect_margin, effect_transform, node_verbs_points, painted_area, union_frame};
 mod brush;
 pub(crate) use brush::{Shade, Shades};
+pub use clip::{Clips, Plan};
 mod clip;
 mod overlap;
 
@@ -214,7 +215,7 @@ impl<'a> VectorDrawing<'a> {
                         i = node.end as usize;
                         continue;
                     }
-                    clip::Plan::Rect(bounds) => {
+                    clip::Plan::Rect { bounds, .. } => {
                         groups.clip = Some(result.commands.len());
                         result.commands.push(Command::Group {
                             layer: result.layers.len() as u32,

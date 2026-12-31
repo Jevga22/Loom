@@ -280,7 +280,7 @@ public struct ElementStyle {
     public var textAlign: Align {
         let a = element.storedStyle.textAlign
         guard element.rightToLeft else { return a }
-        return Align(rawValue: loom_style_rtl_align(a.rawValue, element.storedStyle.naturalTextAlignment)) ?? a
+        return a.rtl(element.storedStyle.naturalTextAlignment)
     }
     public var naturalTextAlignment: Bool { element.storedStyle.naturalTextAlignment }
     public var image: String { element.storedStyle.image }

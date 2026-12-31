@@ -2,6 +2,9 @@ use super::{super::derived_from_file, HostPicture, still};
 use loom_bridge::{PictureRect, VectorPlacement};
 use loom_render::{
     Frame,
+    geometry::Affine,
+    placement::Placement,
+    runtime::Size,
     text::{NamedPicture, PictureLook, PictureSource, PlateCorner},
     vector::{VectorLimits, VectorPicture, fit},
 };
@@ -12,8 +15,10 @@ const LARGEST_AREA: f64 = 8_388_608.;
 const ABSENT: u8 = 1;
 const FAILED: u8 = 2;
 
+type Asked = (Placement, [f64; 2], f64, u32);
+
 struct Painted {
-    asked: ([f64; 2], f64, u32),
+    asked: Asked,
     image: still::DerivedImage,
     natural: [f64; 2],
 }
@@ -39,7 +44,6 @@ thread_local! {
     static OWN: RefCell<Option<Own>> = const { RefCell::new(None) };
 }
 
-#[cfg_attr(not(feature = "desktop-tools"), allow(dead_code))]
 pub fn set_own(source: Option<PictureSource>) {
     let own = source.map(|source| Own { source, files: RefCell::default(), vectors: RefCell::default() });
     drop(OWN.replace(own));
@@ -49,15 +53,16 @@ pub(super) fn is_set() -> bool {
     OWN.with_borrow(Option::is_some)
 }
 
-pub(super) fn answer(name: &str, size: [f64; 2], scale: f64, current: u32) -> Option<HostPicture> {
+pub(super) fn answer(name: &str, mode: &str, size: [f64; 2], scale: f64, current: u32) -> Option<HostPicture> {
     OWN.with_borrow(|own| {
         let own = own.as_ref()?;
         let missing = |miss| HostPicture { miss, ..HostPicture::default() };
+        let sliced = Placement::parse(mode).filter(|mode| matches!(mode, Placement::Slice(_)) && size.iter().all(|side| *side > 0.));
         Some(match (own.source)(name) {
             None => missing(ABSENT),
             Some(NamedPicture::Waiting) => HostPicture::default(),
             Some(NamedPicture::File { path, scale }) => own.file(path, scale).unwrap_or(missing(FAILED)),
-            Some(NamedPicture::Vector(source, look)) => own.vector(name, &source, look, (size, scale, current)).unwrap_or(missing(FAILED)),
+            Some(NamedPicture::Vector(source, look)) => own.vector(name, &source, look, (sliced.unwrap_or_default(), size, scale, current)).unwrap_or(missing(FAILED)),
         })
     })
 }
@@ -70,7 +75,7 @@ impl Own {
         Some(HostPicture { id: image.id, width: width / scale, height: height / scale, ..HostPicture::default() })
     }
 
-    fn vector(&self, name: &str, source: &[u8], look: PictureLook, asked: ([f64; 2], f64, u32)) -> Option<HostPicture> {
+    fn vector(&self, name: &str, source: &[u8], look: PictureLook, asked: Asked) -> Option<HostPicture> {
         let mut vectors = self.vectors.borrow_mut();
         if vectors.get(name).is_none_or(|painted| painted.asked != asked) {
             let next = paint(source, look, asked)?;
@@ -87,11 +92,18 @@ impl Own {
     }
 }
 
-fn paint(source: &[u8], look: PictureLook, asked: ([f64; 2], f64, u32)) -> Option<Painted> {
-    let (size, scale, current) = asked;
+fn paint(source: &[u8], look: PictureLook, asked: Asked) -> Option<Painted> {
+    let (mode, size, scale, current) = asked;
     let picture = VectorPicture::decode(source, &VectorLimits::APP).ok()?;
     let own = [picture.width, picture.height].map(f64::from);
     let natural = look.plate.map_or(own.map(|side| side * look.zoom.unwrap_or(1.)), |plate| [plate.side; 2]);
+    let tint = look.plate.and(look.tint).map_or(u64::MAX, u64::from);
+    if let Placement::Slice(_) = mode {
+        let whole = Frame { width: natural[0] * scale, height: natural[1] * scale, ..Frame::default() };
+        let (pixels, width) = slices(placement(&picture, look, whole), source, natural, tint, asked)?;
+        let image = still::loom_image_derive(pixels.as_slice().into(), width);
+        return (image.id != 0).then_some(Painted { asked, image, natural: size });
+    }
     let [w, h] = natural;
     let grows = if size == [0.; 2] { 1. } else { (size[0] / w).max(size[1] / h) };
     let factor = (grows * scale).min(LARGEST_SIDE / w.max(h)).min((LARGEST_AREA / (w * h)).sqrt());
@@ -101,9 +113,48 @@ fn paint(source: &[u8], look: PictureLook, asked: ([f64; 2], f64, u32)) -> Optio
     let [width, height] = natural.map(|side| (side * factor).round().max(1.));
     let whole = Frame { width, height, ..Frame::default() };
     let pixels = placement(&picture, look, whole)
-        .vector(width as usize, height as usize, current, look.plate.and(look.tint).map_or(u64::MAX, u64::from), source)?;
+        .vector(width as usize, height as usize, current, tint, source)?;
     let image = still::loom_image_derive(pixels.as_slice().into(), width as u32);
     (image.id != 0).then_some(Painted { asked, image, natural })
+}
+
+fn slices(whole: VectorPlacement, source: &[u8], [w, h]: [f64; 2], tint: u64, (mode, size, scale, current): Asked) -> Option<(Vec<u8>, u32)> {
+    let sides = size.map(|side| (side * scale).round().max(1.));
+    if sides.iter().any(|side| !(side <= &LARGEST_SIDE)) || sides[0] * sides[1] > LARGEST_AREA {
+        return None;
+    }
+    let [width, height] = sides.map(|side| side as usize);
+    let mut pixels = vec![0; width * height * 4];
+    let mut is_drawn = true;
+    let frame = Frame { width: size[0], height: size[1], ..Frame::default() };
+    let parts = mode.parts(Size { width: w, height: h }, frame, Affine::IDENTITY, scale, None, |target, image| {
+        let across = [target.x, target.x + target.width].map(|x| ((x * scale).round() as usize).min(width));
+        let down = [target.y, target.y + target.height].map(|y| ((y * scale).round() as usize).min(height));
+        let [columns, rows] = [across, down].map(|[from, to]| to - from);
+        if columns == 0 || rows == 0 {
+            return;
+        }
+        let (kx, ky) = (image.width / w, image.height / h);
+        let (x, y) = (image.x * scale - across[0] as f64, image.y * scale - down[0] as f64);
+        let PictureRect { x: left, y: top, width: wide, height: high } = whole.plate;
+        let part = VectorPlacement {
+            sx: whole.sx * kx,
+            sy: whole.sy * ky,
+            tx: whole.tx * kx + x,
+            ty: whole.ty * ky + y,
+            plate: PictureRect { x: left * kx + x, y: top * ky + y, width: wide * kx, height: high * ky },
+            ..whole
+        };
+        let Some(drawn) = part.vector(columns, rows, current, tint, source) else {
+            is_drawn = false;
+            return;
+        };
+        for (row, line) in drawn.chunks_exact(columns * 4).enumerate() {
+            let start = ((down[0] + row) * width + across[0]) * 4;
+            pixels[start..start + line.len()].copy_from_slice(line);
+        }
+    });
+    (parts.is_ok() && is_drawn).then_some((pixels, width as u32))
 }
 
 fn placement(picture: &VectorPicture<'_>, look: PictureLook, whole: Frame) -> VectorPlacement {

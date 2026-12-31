@@ -501,3 +501,14 @@ fn a_page_that_turns_back_halfway_starts_a_new_swap() {
         assert_eq!(back.at(2.).shot(), first, "{look}");
     }
 }
+
+#[test]
+fn a_counter_draws_outside_its_frame() {
+    let drawn = |body: &str| {
+        let source = format!("ZStack(alignment: .topLeading) {{ {body} }}.font(size: 14).color(\"#000000\").padding(40).fillWidth().fillHeight().background(\"#ffffff\")");
+        Shown::open(&source, 640., 240., 2.).shot()
+    };
+    let empty = drawn("");
+    assert_ne!(drawn("Text(\"128\").counter().frame(width: 0)"), empty);
+    assert_eq!(drawn("Text(\"1234567\").counter().frame(width: 20)"), drawn("Text(\"1234567\").counter()"));
+}

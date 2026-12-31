@@ -99,13 +99,13 @@ final class WindowPlaceTests: DocumentsCase {
             return true
         }
         try show(trust: .app)
-        XCTAssertTrue(try Desktop.run(XCTUnwrap(Desktop.screen), Options(["--place", file.path], opensScreen: false)))
+        XCTAssertTrue(try Desktop.run(XCTUnwrap(Desktop.screen), LoomDesktop.Options(["--place", file.path])))
         XCTAssertEqual(WindowPlace(contentsOf: file), full)
         Desktop.running = { [self] _ in
             Desktop.main.moved(to: small)
             return true
         }
-        XCTAssertTrue(try Desktop.run(XCTUnwrap(Desktop.screen), Options(["--place", file.path, "--size", "640x480"], opensScreen: false)))
+        XCTAssertTrue(try Desktop.run(XCTUnwrap(Desktop.screen), LoomDesktop.Options(["--place", file.path, "--size", "640x480"])))
         XCTAssertEqual(WindowPlace(contentsOf: file), full)
         try small.write(to: file)
         Thread.sleep(forTimeInterval: 0.5)

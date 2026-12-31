@@ -354,6 +354,10 @@ impl<'a> Environment<'a> {
         self
     }
 
+    pub fn over_library_host(self, wrap: impl FnOnce(std::sync::Arc<dyn crate::host::LibraryHost>) -> std::sync::Arc<dyn crate::host::LibraryHost>) -> Self {
+        Self { library_host: self.library_host.map(wrap), ..self }
+    }
+
     pub fn with_pure_host(mut self, host: &'a dyn crate::host::PureHost) -> Self {
         self.pure = Some(host);
         self

@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 public final class LoomShape: Sendable {
@@ -38,9 +37,9 @@ public final class LoomShape: Sendable {
         return true
     }
 
-    private static let policy = loom_shape_policy()
-    static let linearLimit = policy.linear
-    static let sharedLimit = policy.shared
+    static let linearLimit = 12
+    static let sharedLimit = 64
+    private static let recentWays = 16
 
     public var count: Int { keys.count }
 
@@ -94,9 +93,13 @@ public final class LoomShape: Sendable {
     static let lock = NSLock()
     private static var table: [InternKey: LoomShape] = [InternKey(keys: []): empty]
     private static var nextId: UInt32 = 2
-    private static var recentShapes = [LoomShape?](repeating: nil, count: policy.slots)
-    static let pairFormLimit = policy.orders
+    private static var recentShapes = [LoomShape?](repeating: nil, count: recentWays * 2)
+    static let pairFormLimit = 16
     private static var pairForms = [[LoomPairForm]](repeating: [], count: sharedLimit + 1)
+
+    private static func recentSlot(_ count: Int) -> Int {
+        (count % recentWays) + (count > sharedLimit ? recentWays : 0)
+    }
 
     static func pairForms(count: Int) -> [LoomPairForm] {
         lock.lock()
@@ -108,12 +111,8 @@ public final class LoomShape: Sendable {
         lock.lock()
         defer { lock.unlock() }
         let count = form.order.count
-        let slot = loom_shape_pair_slot(pairForms[count].count, form.shape.id)
-        if slot == pairForms[count].count {
-            pairForms[count].append(form)
-        } else {
-            pairForms[count][slot] = form
-        }
+        if pairForms[count].count < pairFormLimit { pairForms[count].append(form) }
+        else { pairForms[count][Int(form.shape.id % UInt32(pairFormLimit))] = form }
     }
 
     public static func of(sorted keys: [String]) -> LoomShape { of(sorted: keys, editing: nil) }
@@ -122,17 +121,15 @@ public final class LoomShape: Sendable {
         if keys.isEmpty { return empty }
         lock.lock()
         defer { lock.unlock() }
-        let plan = loom_shape_plan(keys.count, table.count, nextId)
-        let slot = Int(plan.slot)
-        let key = InternKey(keys: keys)
+        let slot = recentSlot(keys.count), shared = keys.count <= sharedLimit, key = InternKey(keys: keys)
         if let s = recentShapes[slot], s.keys.count == keys.count, InternKey(keys: s.keys) == key { return s }
-        if plan.shared, let s = table[key] {
+        if shared, let s = table[key] {
             recentShapes[slot] = s
             return s
         }
         let s = LoomShape(id: nextId, keys: keys, editing: old)
-        nextId = plan.next
-        if plan.remember { table[key] = s }
+        nextId = max(2, nextId &+ 1)
+        if shared && table.count < 1 << 14 { table[key] = s }
         recentShapes[slot] = s
         return s
     }
@@ -140,7 +137,7 @@ public final class LoomShape: Sendable {
     static func recent(count: Int) -> LoomShape? {
         lock.lock()
         defer { lock.unlock() }
-        return recentShapes[loom_shape_recent(count)]
+        return recentShapes[recentSlot(count)]
     }
 
     public static func of(_ keys: [String]) -> LoomShape {

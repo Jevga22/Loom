@@ -58,5 +58,5 @@ public struct LoomScrollStretch {
 }
 
 public extension Element {
-    var overscrollY: CGFloat { loom_scroll_elastic(scrollOffset.y, maxScrollOffset) }
+    var overscrollY: CGFloat { scrollOffset.y - min(max(0, scrollOffset.y), maxScrollOffset) }
 }

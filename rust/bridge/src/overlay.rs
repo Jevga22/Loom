@@ -1,6 +1,5 @@
 use crate::scroll::ControlRect;
-use loom_runtime::model::Trust;
-use loom_runtime::page::effects::{self, Flight, Options, Plan};
+use loom_runtime::page::effects::{Flight, Options, Plan};
 use loom_runtime::session::packet;
 
 #[derive(Clone, Copy, Default)]
@@ -73,8 +72,4 @@ pub fn prepare(bytes: &[u8], start: ControlRect, target: ControlRect, flies: boo
         duration: plan.duration,
         flight: plan.flight.map(Into::into).unwrap_or_default(),
     })
-}
-
-pub fn limit(app: bool) -> usize {
-    effects::limit(if app { Trust::App } else { Trust::User })
 }

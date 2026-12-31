@@ -400,3 +400,16 @@ fn a_picture_is_sampled_at_its_last_size_and_side() {
     let small = drawn(&pictures, "Image(\"stripes\").sampling(\"trilinear\").frame(width: 64, height: 64).scale(0.25)", [112.; 2], 1.).rgb(56., 56.);
     assert!(small.iter().all(|part| part.abs_diff(0x40) <= 24), "{small:?}");
 }
+
+#[test]
+fn an_icon_is_sliced() {
+    let icon = |[width, height]: [u32; 2]| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\"><rect width=\"{width}\" height=\"{height}\" fill=\"#ff0000\"/><rect x=\"2\" y=\"3\" width=\"{}\" height=\"{}\" fill=\"#0000ff\"/></svg>", width - 6, height - 7);
+    let look = PictureLook::default();
+    let pictures = Pictures::new().icon("tile", &icon([10, 10]), look).icon("wide", &icon([40, 20]), look);
+    pictures.show();
+    let shot = |image: &str| Shown::open(&format!("ZStack {{ {image}.frame(width: 40, height: 20) }}"), 60., 60., 1.).shot();
+    let wide = shot("Image(\"wide\")");
+    for mode in ["slice 3 2 4 4", "nine 3,2,4,4"] {
+        assert_eq!(shot(&format!("Image(\"tile\").contentMode(\"{mode}\")")).differs(&wide), 0, "{mode}");
+    }
+}

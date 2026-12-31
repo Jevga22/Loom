@@ -1155,12 +1155,11 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         while let word = r?.integer(8) { stamps.append(word) }
         return stamps
     }
-    func revealReady(_ id: String) -> Bool? { isLive ? page.map { loom_reveal_ready($0.id, Array(id.utf8), id.utf8.count) } : nil }
-    func revealLocation(_ id: String, in scroll: Element? = nil) -> LoomRevealLocation? {
-        guard isLive, let page else { return nil }
-        let instance = scroll.flatMap { e in places.first { $0.element === e }?.instance }.map(UInt32.init) ?? .max
-        let row = loom_reveal_location(page.id, Array(id.utf8), id.utf8.count, instance)
-        return row.found ? row : nil
+    func revealReady(_ id: String) -> Bool? { isLive ? page.map { $0.observe([.string("revealReady"), .string(id)])?.firstFlag == true } : nil }
+    func revealLocation(_ id: String, in scroll: Element? = nil) -> (offset: Double, node: UInt32, ordinal: UInt32)? {
+        guard isLive, let page, var r = page.observe([.string("revealLocation"), .string(id), scroll.flatMap { e in places.first { $0.element === e }?.instance }.map(Value.int) ?? .null]),
+              r.rect() != nil, let offset = r.double(), let node = r.integer(4), let ordinal = r.integer(4), r.isAtEnd else { return nil }
+        return (offset, UInt32(node), UInt32(ordinal))
     }
     func pulse(_ id: String, _ since: TimeInterval) {
         guard let page, let row = revealLocation(id) else { return }
@@ -1188,8 +1187,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         if delay > 0 { pendingRevealFlash = flash }
     }
     private func indexedScroll(_ name: String?) -> Element? {
-        guard let page, !places.isEmpty else { return nil }
-        let id = Array((name ?? "").utf8), i = loom_scroll_instance(page.id, id, id.count, name != nil)
+        guard let page, !places.isEmpty, var reply = page.observe([.string("scrollInstance"), name.map(Value.string) ?? .null]), let i = reply.count(), reply.isAtEnd else { return nil }
         return places.first { $0.instance == i }?.element
     }
     func enqueue(_ request: LoomScrollRequest) -> Bool { request.enqueue(jump) }
@@ -1571,7 +1569,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
 
     private var jumps: [ObjectIdentifier: (animation: CABasicAnimation, layers: [CALayer])] = [:]
     private var slide: LoomPageSlide { slid.map { .init(distance: shown, instance: UInt32($0)) } ?? .init() }
-    func blocksWheel(_ p: CGPoint, paging: Bool) -> Bool { page.map { loom_wheel_blocked($0.id, p.x, p.y, paging, slide) } ?? false }
+    private var slideArgs: [Value] { slid.flatMap { shown != 0 && shown.isFinite ? [.int($0), .double(shown)] : nil } ?? [.null, .double(0)] }
+    func blocksWheel(_ p: CGPoint, paging: Bool) -> Bool { page?.observe([.string("wheelBlocked"), .double(p.x), .double(p.y), .bool(paging)] + slideArgs)?.firstFlag == true }
     var heldSegmentEvents: [NSEvent] = []
     private(set) weak var segmentHost: NSResponder?
     @objc private func segmentWindowClosed(_ note: Notification) {
@@ -1599,11 +1598,13 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     private var lentRows: [UInt64: LentRow] = [:], recentRows: [Element] = [], sweepAt = 32
     func target(of input: LoomPageInput, at p: CGPoint) -> Element? {
         guard let page else { return nil }
-        let point = view.projectedPoint(fromView: p), target = switch input {
-        case .scroll: loom_wheel_handler(page.id, point.x, point.y, slide)
-        case .swipe, .reveal: loom_swipe_target(page.id, point.x, point.y, input == .reveal, slide)
-        case .magnify, .rotate: loom_pinch_handler(page.id, point.x, point.y, input == .rotate, slide)
+        let point = view.projectedPoint(fromView: p), query: [Value]? = switch input {
+        case .scroll: [.string("wheelHandler"), .double(point.x), .double(point.y)] + slideArgs
+        case .swipe, .reveal: nil
+        case .magnify, .rotate: [.string("pinchHandler"), .double(point.x), .double(point.y), .bool(input == .rotate)] + slideArgs
         }
+        var reply = query.flatMap { page.observe($0) }
+        let target = query == nil ? loom_swipe_target(page.id, point.x, point.y, input == .reveal, slide) : reply?.integer(8) ?? .max
         guard target != .max else { return nil }
         if input != .reveal, let own = namedElement(target) { return own }
         return lendRow([.int(Int(target >> 32)), .int(Int(UInt32(truncatingIfNeeded: target)))])
@@ -1740,8 +1741,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         return pager
     }
     func wheelHit(_ p: CGPoint?, horizontal: Bool, bouncing: Bool) -> Element? {
-        guard let page, !places.isEmpty else { return nil }
-        let hit = loom_wheel_hit(page.id, Double(p?.x ?? .nan), Double(p?.y ?? .nan), horizontal, bouncing, slide)
+        guard let page, !places.isEmpty, var reply = page.observe([.string("wheelHit"), p.map { .double($0.x) } ?? .null, p.map { .double($0.y) } ?? .null, .bool(horizontal), .bool(bouncing)] + slideArgs),
+              let hit = reply.count(), reply.isAtEnd else { return nil }
         return places.first { $0.instance == hit }?.element
     }
     var hasScrolls: Bool { !places.isEmpty }
@@ -1757,8 +1758,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     }
     func shownFrame(of e: Element) -> CGRect? {
         guard let page, let place = places.first(where: { $0.element === e }) else { return nil }
-        let r = loom_scroll_frame(page.id, UInt32(place.instance), slide)
-        return r.x.isFinite ? CGRect(x: r.x, y: r.y, width: r.width, height: r.height) : nil
+        return page.readFrame([.string("scrollFrame"), .int(place.instance)] + slideArgs)
     }
     func jumpLayers(_ e: Element) -> [CALayer] {
         guard let page, let place = places.first(where: { $0.element === e }) else { return [] }

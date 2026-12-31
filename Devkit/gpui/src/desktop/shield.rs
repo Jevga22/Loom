@@ -156,6 +156,10 @@ pub mod tests {
         !SHIELD.replace(DOWN).raised
     }
 
+    pub fn raise() {
+        SHIELD.set(Shield { wanted: true, raised: true, lowering: 0 });
+    }
+
     pub fn is_wanted() -> bool {
         SHIELD.replace(DOWN).wanted
     }

@@ -19,8 +19,14 @@ pub fn swap(kept: &mut Kept) {
     kept.modifiers = MODIFIERS.replace(kept.modifiers);
 }
 
+#[derive(Clone, Copy)]
+enum Release {
+    Program(fn(&str)),
+    Host(extern "C" fn(char_p::Raw, u32)),
+}
+
 thread_local! {
-    static RELEASED: Cell<Option<extern "C" fn(char_p::Raw, u32)>> = const { Cell::new(None) };
+    static RELEASED: Cell<Option<Release>> = const { Cell::new(None) };
     static HELD: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
     static MODIFIERS: Cell<u32> = const { Cell::new(0) };
 }
@@ -43,8 +49,13 @@ pub fn letter_key(key: &str) -> u32 {
 fn report(released: Vec<Held>) -> bool {
     let Some(report) = RELEASED.get().filter(|_| !released.is_empty()) else { return false };
     for held in &released {
-        if let Some(name) = field::sanitized_c_box(&held.name) {
-            report(name.as_ref().into(), letter_key(&held.key));
+        match report {
+            Release::Program(report) => report(&held.name),
+            Release::Host(report) => {
+                if let Some(name) = field::sanitized_c_box(&held.name) {
+                    report(name.as_ref().into(), letter_key(&held.key));
+                }
+            }
         }
     }
     true
@@ -80,7 +91,11 @@ pub fn forget() {
 
 #[ffi_export]
 pub fn loom_host_on_key_up(released: extern "C" fn(char_p::Raw, u32)) {
-    RELEASED.set(Some(released));
+    RELEASED.set(Some(Release::Host(released)));
+}
+
+pub(super) fn release_with(released: Option<fn(&str)>) {
+    RELEASED.set(released.map(Release::Program));
 }
 
 #[cfg(all(test, feature = "capture"))]

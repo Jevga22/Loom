@@ -36,7 +36,7 @@ struct NavigationPageFrame: Equatable {
     }
 
     static func initial(in bounds: CGRect, left: CGFloat, top: CGFloat) -> CGRect {
-        loom_nav_initial(.init(bounds), left, top).tokenRect
+        CGRect(x: bounds.minX + left, y: bounds.minY + top, width: max(0, bounds.width - 2 * left), height: max(0, bounds.height - 2 * top))
     }
 }
 

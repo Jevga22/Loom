@@ -59,11 +59,7 @@ fn candidates(request: &Value) -> Result<Value, String> {
 }
 
 pub(super) fn call(request: &Value) -> Result<String, String> {
-    let value = if let Some(input) = request.string("input") {
-        Value::list(expansion::decode_variants(input)?)
-    } else {
-        candidates(request)?
-    };
+    let value = candidates(request)?;
     let mut text = String::new();
     json::write_value(&value, &mut text);
     Ok(text)

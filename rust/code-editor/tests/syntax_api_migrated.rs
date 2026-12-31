@@ -135,3 +135,27 @@ fn diagnostics_select_complete_identifiers_and_unexpected_graphemes() {
         assert_eq!(diagnostic_ranges(&source, [(1, 1), (error.line, error.column)]), [0..6, expected], "{value:?}");
     }
 }
+
+#[test]
+fn recovered_interpolations_keep_their_utf16_ranges() {
+    for newline in ["\n", "\r\n"] {
+        let first = format!("\"🌙\" ¿{newline}");
+        let second = format!("{}{newline}", r#""\(n)" // tail"#);
+        let source = format!("{first}{second}\"\u{1}\"");
+        let start = units(&first);
+        let actual = tokens(&source);
+        assert_eq!(actual.iter().map(|t| t.kind).collect::<Vec<_>>(), [Kind::String, Kind::Interpolation, Kind::Comment, Kind::Interpolation], "{newline:?}");
+        assert_eq!(actual.iter().map(|t| t.range).collect::<Vec<_>>(), [NsRange::new(0, 4), NsRange::new(start, 6), NsRange::new(start + 7, 7), NsRange::new(start + units(&second), 3)], "{newline:?}");
+    }
+}
+
+#[test]
+fn diagnostics_find_names_after_strings_that_begin_with_a_modifier() {
+    for line in [r#"Text(join(["🏻", "🏼", "🏽"], missing))"#, "Text(\"\\(1)\u{FE0F}\u{20E3}\").id(missing)"] {
+        let source = format!("VStack {{\n{line}\n}}");
+        let diagnostic = compiled(&source, Trust::App).err().unwrap();
+        let expected = last_range(&source, "missing");
+        assert_eq!(diagnostic_ranges(&source, [(diagnostic.line, diagnostic.column)]), [expected.clone()], "{line}");
+        assert_eq!(diagnostic_ranges(&source, [(1, 1), (diagnostic.line, diagnostic.column)]).last(), Some(&expected), "{line}");
+    }
+}

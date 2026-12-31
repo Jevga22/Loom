@@ -2,9 +2,13 @@ use super::{
     Affine, Error, Frame, VectorPaint, VectorPicture, affine, coordinate_count, path_bounds, union_frame,
 };
 
-pub(super) enum Plan {
+pub enum Plan {
     Empty,
-    Rect(Frame),
+    Rect {
+        placement: Affine,
+        outlines: std::ops::Range<usize>,
+        bounds: Frame,
+    },
     Mask {
         placement: Affine,
         outlines: std::ops::Range<usize>,
@@ -18,7 +22,7 @@ pub(super) enum Plan {
     },
 }
 
-pub(super) struct Clips<'a> {
+pub struct Clips<'a> {
     source: &'a VectorPicture<'a>,
     points: &'a [f32],
     remaining: usize,
@@ -224,7 +228,7 @@ impl<'a> Clips<'a> {
             });
         }
         if self.contains(index, placement, area)? {
-            return Ok(Plan::Rect(area));
+            return Ok(Plan::Rect { placement, outlines: indices, bounds: area });
         }
         Ok(mask)
     }

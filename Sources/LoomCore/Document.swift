@@ -596,11 +596,10 @@ public struct Handler: Hashable {
     public var parameters: Int
     public var action: Int32
     func arguments(_ values: [Value]) -> [Value] {
-        let plan = loom_handler_arguments(max(0, parameters), values.count)
-        if plan.take == values.count, plan.pad == 0 { return values }
-        var args = Array(values.prefix(plan.take))
-        args.append(contentsOf: repeatElement(.null, count: plan.pad))
-        return args
+        let count = max(0, parameters)
+        if values.count == count { return values }
+        if values.count > count { return Array(values.prefix(count)) }
+        return values + repeatElement(.null, count: count - values.count)
     }
     public init(name: String, parameters: Int, action: Int32) {
         self.name = name
@@ -624,7 +623,7 @@ public struct Action: Hashable {
     public var ops: [ActionOp] { didSet { wireTags = Action.tags(ops) } }
     public var exclusive: Bool
     private(set) var wireTags: UInt32
-    public var isAsync: Bool { loom_document_async(exclusive, wireTags) }
+    public var isAsync: Bool { exclusive || wireTags & ((1 << 14) | (1 << 15) | (1 << 16)) != 0 }
 
     public init(ops: [ActionOp], exclusive: Bool = false) {
         self.init(ops: ops, tags: Action.tags(ops))

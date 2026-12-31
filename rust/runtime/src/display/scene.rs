@@ -21,7 +21,7 @@ use super::motion::{FRAME, Radii, Shown, ShownShadow, Stage, Tone, Turn};
 use super::list::{Grid, MAX_DEPTH, MAX_LAYERS, Op, Reach, crossing, empty};
 use super::defaults::Named;
 use super::paint::Paint;
-use super::remembered::{Remembered, View};
+use super::remembered::{Remembered, View, locked};
 use super::row_flight::{MovingButton, RowLabel};
 use super::update::Scrolled;
 use super::theme::{Ink, Rgba};
@@ -126,6 +126,8 @@ pub enum Playing {
     Particles(Arc<super::ParticleLoop>),
     Shimmer(super::ShimmerLoop),
     Leaf(Arc<super::LeafLoop>),
+    Voice(Arc<super::VoiceLoop>),
+    Wave(Arc<super::WaveLoop>),
     Line(Arc<super::LineLoop>),
 }
 
@@ -389,7 +391,7 @@ pub struct Scene {
     tilt_named_boxes: Vec<(u32, PointerBox)>,
     has_scene3d: bool,
     waves: Remembered<Box<super::glass_wave::Motion>>,
-    voices: Remembered<Box<super::voice_blob::Motion>>,
+    voices: Remembered<Arc<std::sync::Mutex<super::voice_blob::Motion>>>,
     code_digits: Remembered<super::code_digits::CodeDigits>,
     token_fields: Remembered<super::token_field::TokenMemory>,
     search_fields: Remembered<super::search_field::SearchMemory>,
@@ -715,7 +717,7 @@ impl Scene {
     }
 
     pub fn voice_playback(&self, id: InstanceId) -> Option<super::VoicePlayback> {
-        self.voices.get(id)?.playback()
+        locked(self.voices.get(id)?).playback()
     }
 
     fn keep_switches(&mut self) {
@@ -753,7 +755,7 @@ impl Scene {
     fn follow_leaving_waves(&mut self, now: f64) {
         for id in self.exits.waves.drain(..) {
             if let Some(voice) = self.voices.keep_undrawn(InstanceId(id)) {
-                let paths = voice.leave(now, &mut self.traces, &mut self.paths);
+                let paths = locked(voice).leave(now, &mut self.traces, &mut self.paths);
                 self.waves_leaving.push(super::LeavingWave { id, paths });
             }
         }
@@ -2375,7 +2377,7 @@ impl PageLayout {
             && if self.native_loops {
                 matches!(self.watched.get(&e), Some(super::Watched::Text { style, .. }) if !style.is_empty() && style.as_ref() != "stream")
             } else {
-                self.text_morphing() && self.text_morph(e).is_some() || self.counters.rolls(e)
+                self.text_morphing() && self.text_morph(e).is_some() || self.counters.holds(e)
             }
     }
 
@@ -2448,7 +2450,8 @@ impl PageLayout {
     }
 
     pub fn segment_plate(&self, element: u32) -> Option<Rgba> {
-        if !self.effects.get(&element)?.extra.as_deref()?.implicit_segment_panel {
+        let extra = self.effects.get(&element)?.extra.as_deref()?;
+        if !extra.implicit_segment_panel && (extra.segments.is_none() || extra.backdrop.is_none()) {
             return None;
         }
         let paint = self.paints.get(element as usize)?;
@@ -6172,7 +6175,7 @@ impl PageLayout {
         if scope.pass.viewport.is_some() && clip == scope.clip && matches!(kind, Kind::InfiniteProgress | Kind::FireTimer | Kind::Spinner | Kind::RadialProgress) {
             pen.unseen |= !overlaps(frame, scope.visible_clip());
         }
-        let frame = if kind == Kind::Segments { super::list::inset(frame, self.insets(e)) } else { frame };
+        let frame = if matches!(kind, Kind::Segments | Kind::ColorPicker) { super::list::inset(frame, self.insets(e)) } else { frame };
         if let Some(effects) = effects {
             if let Some(pie) = effects.pie().as_ref() {
                 let inks = super::pie::inks(paint, &self.theme);
@@ -6246,27 +6249,34 @@ impl PageLayout {
                 let ends = wave.colors.map(|ink| self.theme.color(ink.or(paint.foreground), "accent"));
                 let state = pen.into.waves.of(self.view(e));
                 let active = self.wave_seed.is_some() || self.movers.moves_waves;
+                let now = self.movers.time.unwrap_or_default();
                 state.instance = pen.instance;
-                let moving = state.update(wave.seeded(self.wave_seed), wave.level, ends, self.movers.time.unwrap_or_default(), (self.movers.is_calm, active), frame);
-                let flat = state.sample.flat_bar(frame);
-                if moving { pen.again(FRAME); }
-                if let Some(bar) = flat { return bar.draw(pen); }
-                return pen.put(Step::Control { kind, frame });
+                let moving = state.update(wave.seeded(self.wave_seed), wave.level, ends, now, (self.movers.is_calm, active), frame);
+                let (flat, playing) = (state.sample.flat_bar(frame), state.playing(frame, now));
+                if let Some(bar) = flat {
+                    if moving { pen.again(FRAME); }
+                    return bar.draw(pen);
+                }
+                let first = pen.reached();
+                pen.put(Step::Control { kind, frame });
+                if moving { pen.plays(first, (None, [frame.x, frame.y]), Playing::Wave(Arc::new(playing)), FRAME); }
+                return;
             }
             if kind == Kind::VoiceBlob && let Some(voice) = effects.voice().as_deref() {
                 let model = pen.into.voices.of_new(self.view(e), || {
                     pen.into.voice_serial = pen.into.voice_serial.wrapping_add(1);
-                    Box::new(super::voice_blob::Motion::new(pen.into.voice_serial))
-                });
+                    Arc::new(std::sync::Mutex::new(super::voice_blob::Motion::new(pen.into.voice_serial)))
+                }).clone();
                 let color = self.theme.color(paint.foreground.or(paint.tint), "accent");
-                let sample = model.show(*voice, frame, color, self.movers.time.unwrap_or_default(), self.movers.is_calm);
-                if pen.unseen && (model.shrinking() || sample.reaches_clip(frame, clip)) {
+                let now = self.movers.time.unwrap_or_default();
+                let sample = locked(&model).show(*voice, frame, color, now, self.movers.is_calm);
+                if pen.unseen && (locked(&model).shrinking() || sample.reaches_clip(frame, clip)) {
                     pen.unseen = false;
                 }
                 if sample.has_paths() {
                     pen.into.waves_shown.push((pen.into.commands.len() as u32, self.identity(e).0));
                 }
-                return sample.draw(frame, color, pen);
+                return sample.draw(model, frame, color, now, pen);
             }
             if kind == Kind::FireTimer && let Some(timer) = effects.timer().as_deref() {
                 if !pen.into.presents(self, e) { return; }

@@ -41,6 +41,7 @@ public protocol LoomViewSurface: AnyObject {
     func openingPressDidPresent()
     func openingPressDidFinish(at point: CGPoint?)
     func dragFiles(_ paths: [String], picture: (image: LoomPixelImage, frame: CGRect)?) -> Bool
+    func dragApp(_ token: String, to point: CGPoint?, lands: Bool) -> Bool
     var measuresMedia: LoomNativeControlMeasure? { get set }
     var measuresControls: LoomNativeControlMeasure? { get set }
     var nativeControls: Set<NodeKind> { get set }
@@ -201,6 +202,7 @@ public extension LoomViewSurface {
     func openingPressDidPresent() {}
     func openingPressDidFinish(at point: CGPoint?) {}
     func dragFiles(_ paths: [String], picture: (image: LoomPixelImage, frame: CGRect)?) -> Bool { false }
+    func dragApp(_ token: String, to point: CGPoint?, lands: Bool) -> Bool { false }
     var measuresMedia: LoomNativeControlMeasure? { get { nil } set {} }
     var measuresControls: LoomNativeControlMeasure? { get { nil } set {} }
     var nativeControls: Set<NodeKind> { get { [] } set {} }

@@ -2,7 +2,8 @@ use super::{
     PathSource, Rgba, Shell, Step,
     motion::FRAME,
     outline::{Tracer, Traces},
-    scene::Pen,
+    remembered::locked,
+    scene::{Pen, Playing},
 };
 use crate::{
     model::{Frame, Value},
@@ -10,7 +11,9 @@ use crate::{
     values::{Result, Values},
 };
 use loom_motion::{Curve, CurveKind, TimingCurve};
+use loom_vectors::path::Path;
 use std::f64::consts::{PI, TAU};
+use std::sync::{Arc, Mutex};
 
 type Point = [f64; 2];
 type Points = [Point; 8];
@@ -142,6 +145,42 @@ struct Shown {
     frame: Frame,
     layers: [bool; 2],
     color: Rgba,
+    still: bool,
+}
+
+pub struct VoiceLoop {
+    motion: Arc<Mutex<Motion>>,
+    pub reach: Frame,
+    now: f64,
+}
+
+impl VoiceLoop {
+    pub(super) fn new(motion: Arc<Mutex<Motion>>, frame: Frame, now: f64) -> Self {
+        let most = locked(&motion).ranges.as_flattened().iter().fold(0., |most: f64, &scale| most.max(scale)) * 1.15;
+        let reach = Frame {
+            x: frame.x - frame.width * (most - 1.) / 2.,
+            y: frame.y - frame.height * (most - 1.) / 2.,
+            width: frame.width * most,
+            height: frame.height * most,
+        };
+        Self { motion, reach, now }
+    }
+
+    pub fn sample(&self, elapsed: f64, mut draw: impl FnMut(Step, Option<Path>)) -> f64 {
+        let Some((Shown { frame, color, .. }, sample)) = locked(&self.motion).go_on(self.now + elapsed) else { return f64::INFINITY };
+        let wait = if sample.moving { FRAME } else { f64::INFINITY };
+        for (i, scale, points) in sample.layers() {
+            let color = band_color(color, i);
+            match points {
+                None => draw(Step::Fill { shell: circle(frame, scale), color }, None),
+                Some(points) => draw(
+                    Step::Path { path: 0, frame, fits: false, fill: Some(color), even_odd: false, stroke: None },
+                    Traces::path(|tracer| outline(&points, scale, frame, tracer)),
+                ),
+            }
+        }
+        wait
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,8 +244,13 @@ impl Motion {
     pub(super) fn show(&mut self, voice: Voice, frame: Frame, color: Rgba, now: f64, still: bool) -> Sample {
         let sample = self.sample(voice, frame, now, still);
         let layers = [0, 1].map(|i| sample.path(i).is_some());
-        self.shown = Some(Shown { voice, frame, layers, color });
+        self.shown = Some(Shown { voice, frame, layers, color, still });
         sample
+    }
+
+    fn go_on(&mut self, now: f64) -> Option<(Shown, Sample)> {
+        let shown = self.shown?;
+        Some((shown, self.sample(shown.voice, shown.frame, now, shown.still)))
     }
 
     pub(super) fn shrinking(&self) -> bool {
@@ -214,8 +258,7 @@ impl Motion {
     }
 
     pub(super) fn leave(&mut self, now: f64, traces: &mut Traces, paths: &mut Vec<PathSource>) -> [Option<u32>; 2] {
-        let Some(Shown { voice, frame, layers, .. }) = self.shown else { return [None; 2] };
-        let sample = self.sample(voice, frame, now, false);
+        let Some((Shown { frame, layers, .. }, sample)) = self.go_on(now) else { return [None; 2] };
         let mut drawn = [0, 1].into_iter().filter(|&i| layers[i]);
         std::array::from_fn(|_| {
             let (scale, points) = sample.path(drawn.next()?)?;
@@ -416,37 +459,19 @@ impl Sample {
         [0, 1].iter().any(|&i| self.path(i).is_some())
     }
 
-    pub(super) fn draw(self, frame: Frame, color: Rgba, pen: &mut Pen<'_>) {
-        if self.moving {
-            pen.again(FRAME);
-        }
-        for (i, shape) in self.shapes.into_iter().enumerate() {
-            let Some((scale, points)) = shape else {
-                continue;
-            };
-            if !scale.is_finite() || scale <= 0. || scale > 1e6 {
-                continue;
-            }
-            let Some(points) = points else {
-                let width = frame.width * scale;
-                let height = frame.height * scale;
-                let frame = Frame {
-                    x: frame.x + (frame.width - width) * 0.5,
-                    y: frame.y + (frame.height - width) * 0.5,
-                    width,
-                    height,
-                };
-                pen.put(Step::Fill {
-                    shell: Shell {
-                        frame,
-                        radii: [width.min(height) / 2.; 4],
-                        smooth: false,
-                    },
-                    color: band_color(color, i),
-                });
-                continue;
-            };
+    fn layers(self) -> impl Iterator<Item = (usize, f64, Option<Points>)> {
+        let shown = self.shapes.into_iter().enumerate().filter_map(|(i, shape)| shape.map(|(scale, points)| (i, scale, points)));
+        shown.filter(|(_, scale, _)| scale.is_finite() && *scale > 0. && *scale <= 1e6)
+    }
+
+    pub(super) fn draw(self, motion: Arc<Mutex<Motion>>, frame: Frame, color: Rgba, now: f64, pen: &mut Pen<'_>) {
+        let (first, moving) = (pen.reached(), self.moving);
+        for (i, scale, points) in self.layers() {
             let fill = band_color(color, i);
+            let Some(points) = points else {
+                pen.put(Step::Fill { shell: circle(frame, scale), color: fill });
+                continue;
+            };
             let path = pen.trace(|tracer| outline(&points, scale, frame, tracer));
             pen.put(Step::Path {
                 frame,
@@ -457,7 +482,25 @@ impl Sample {
                 even_odd: false,
             });
         }
+        if moving && pen.reached() > first {
+            let playing = VoiceLoop::new(motion, frame, now);
+            pen.plays(first, (None, [frame.x, frame.y]), Playing::Voice(Arc::new(playing)), FRAME);
+        } else if moving {
+            pen.again(FRAME);
+        }
     }
+}
+
+fn circle(frame: Frame, scale: f64) -> Shell {
+    let width = frame.width * scale;
+    let height = frame.height * scale;
+    let frame = Frame {
+        x: frame.x + (frame.width - width) * 0.5,
+        y: frame.y + (frame.height - width) * 0.5,
+        width,
+        height,
+    };
+    Shell { frame, radii: [width.min(height) / 2.; 4], smooth: false }
 }
 
 fn outline(points: &Points, scale: f64, frame: Frame, tracer: &mut Tracer<'_>) {

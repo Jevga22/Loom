@@ -127,7 +127,7 @@ public final class Element {
     public var anchorsBottom: Bool { kind == .scroll && style.anchor.asString == "bottom" }
     public var sticksToBottom: Bool { get { anchorsBottom && (scroll?.sticksToBottom ?? true) } set { if anchorsBottom { scrollState.sticksToBottom = newValue } } }
     public var maxScrollOffset: CGFloat { max(0, contentSize.height - frame.height) }
-    public var scrollsContent: Bool { loom_style_scrolls(kind.rawValue, style.pager, style.disabled, frame.width, frame.height, contentSize.width, contentSize.height) }
+    public var scrollsContent: Bool { kind == .scroll ? contentSize.height > frame.height : kind == .hscroll && !(style.pager && style.disabled) && contentSize.width > frame.width }
     public var pageDistance: CGFloat { max(1, frame.height - contentInsetTop - contentInsetBottom - 24) }
     public var elasticOffsets: Bool { get { scroll?.elastic ?? false } set { if newValue || scroll != nil { scrollState.elastic = newValue } } }
     public var contentLead: CGFloat { get { scroll?.contentLead ?? 0 } set { if newValue != 0 || scroll != nil { scrollState.contentLead = newValue } } }
@@ -253,8 +253,8 @@ public final class Element {
     public var isPager: Bool { kind == .hscroll && style.pager }
     public var pageCount: Int { layoutChildren.count }
     public var selectedPage: Int {
-        let value = styleValue.value
-        return loom_style_page_index(value, value > 0 ? pageCount : 0)
+        let value = styleValue.value, last = value > 0 ? pageCount - 1 : 0
+        return last > 0 ? (value >= Double(last) ? last : Int(value)) : 0
     }
     public var pagerOffset: CGFloat { get { scroll?.pagerOffset ?? 0 } set { scrollState.pagerOffset = newValue } }
     public var pagerKeep: Int { get { scroll?.pagerKeep ?? -1 } set { scrollState.pagerKeep = newValue } }
@@ -509,23 +509,21 @@ public final class Element {
     package var hasExtendedStyle: Bool { styleValue.rare != nil }
     public var rowCount: Int { lazyRows?.count ?? 0 }
 
-    public func invalidateSubtreeLayout() { invalidate(loom_style_invalidate(true, storedParent == nil)) }
-    public func invalidateLayout() { invalidate(loom_style_invalidate(false, false)) }
+    public func invalidateSubtreeLayout() {
+        if storedParent == nil { subtreeInvalidated = true }
+        invalidateBranch()
+    }
+
+    public func invalidateLayout() {
+        storedBits |= Element.layoutBit
+        clearMeasurement()
+        var next = parent
+        while let e = next { e.clearMeasurement(); next = e.parent }
+    }
 
     private func clearMeasurement() {
         measuredFor = nil
         storedBits |= Element.subtreeBit | Element.touchedBit
-    }
-
-    private func invalidate(_ plan: LoomInvalidation) {
-        if plan.root { subtreeInvalidated = true }
-        storedBits |= Element.layoutBit
-        clearMeasurement()
-        if plan.ancestors {
-            var next = parent
-            while let e = next { e.clearMeasurement(); next = e.parent }
-        }
-        if plan.descendants { for c in childStorage { c.invalidateBranch() } }
     }
 
     private func invalidateBranch() {
@@ -550,13 +548,9 @@ public final class Element {
 
     private func appendLayoutChildren(into r: inout [Element], unplaced: inout [Element]) {
         for c in childStorage {
-            switch loom_style_place_child(c.kind.rawValue, c.styleValue.hidden) {
-            case 2: r.append(c)
-            case 1:
-                unplaced.append(c)
-                c.appendLayoutChildren(into: &r, unplaced: &unplaced)
-            default: unplaced.append(c)
-            }
+            if c.styleValue.hidden { unplaced.append(c) }
+            else if c.isTransparent { unplaced.append(c); c.appendLayoutChildren(into: &r, unplaced: &unplaced) }
+            else { r.append(c) }
         }
     }
 

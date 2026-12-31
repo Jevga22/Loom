@@ -1,3 +1,4 @@
+use super::elements::{Advice, Elements};
 use super::{
     expression::{self, Resolver, evaluate},
     screen::Screen,
@@ -111,96 +112,17 @@ impl Screen<'_> {
         let reach = self.transformed_reach(i)?;
         Ok(self.hidden_reason(i, id, with_duplicates, reach))
     }
-    pub(super) fn hidden_reason(
-        &self,
-        i: usize,
-        id: &str,
-        with_duplicates: bool,
-        reach: Option<super::drive::Reach>,
-    ) -> Option<String> {
-        let (frame, visible) = match &reach {
-            Some(reach) => (reach.frame, reach.visible.is_some()),
-            None => self.viewport.bounds(i),
-        };
-        if visible && !self.ancestors(i).any(|j| self.hidden(j)) {
-            return None;
-        }
-        let duplicates = if with_duplicates {
-            self.duplicates(id)
-        } else {
-            String::new()
-        };
-        if let Some(ancestor) = self.ancestors(i).find(|&j| self.hidden(j)) {
-            let who = if ancestor == i {
-                "it".into()
-            } else {
-                let name = self
-                    .property(ancestor, PropKey::Id)
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .filter(|s| !s.is_empty());
-                format!(
-                    "{} around it",
-                    name.map(|s| format!("#{s}"))
-                        .unwrap_or_else(|| "a view".into())
-                )
-            };
-            return Some(format!(
-                "{who} is hidden or fully transparent{duplicates}"
-            ));
-        }
-        let whole = |v: f64| {
-            if v.is_finite() {
-                v.clamp(-1_000_000., 1_000_000.) as i64
-            } else {
-                0
-            }
-        };
-        let place = format!(
-            "x {}, y {}, {}×{}",
-            whole(frame.x),
-            whole(frame.y),
-            whole(frame.width),
-            whole(frame.height)
-        );
-        if !(frame.width > 0. && frame.height > 0.) {
-            return Some(format!("it has no size ({place}){duplicates}"));
-        }
-        let (vw, vh) = (self.viewport.size.width, self.viewport.size.height);
-        if !(vw > 0.
-            && vh > 0.
-            && frame.x < vw
-            && frame.y < vh
-            && frame.x + frame.width > 0.
-            && frame.y + frame.height > 0.)
-        {
-            return Some(format!(
-                "it is outside the {}×{} viewport ({place}); scroll to it with scroll(…) or set width and height in the mock file{duplicates}",
-                whole(vw),
-                whole(vh)
-            ));
-        }
-        let clipped = match reach {
-            Some(reach) => reach.clipped_by.map(|(i, scrolls)| (Some(i), scrolls)),
-            None => self.viewport.clipping_ancestor(i),
-        };
-        if let Some((ancestor, scrolls)) = clipped {
-            let name = ancestor
-                .and_then(|j| self.property(j, PropKey::Id))
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("#{s}"))
-                .unwrap_or_else(|| {
-                    if scrolls {
-                        "its scroll view".into()
-                    } else {
-                        "a clipping view around it".into()
-                    }
-                });
-            return Some(format!(
-                "it is clipped by {name} ({place}); scroll to it with scroll(…, id:){duplicates}"
-            ));
-        }
-        Some(format!("it is not visible ({place}){duplicates}"))
+    pub(super) fn hidden_reason(&self, i: usize, id: &str, with_duplicates: bool, reach: Option<super::drive::Reach>) -> Option<String> {
+        let reach = reach.unwrap_or_else(|| {
+            let (frame, is_visible) = self.viewport.bounds(i);
+            let clipped_by = if is_visible { None } else { self.viewport.clipping_ancestor(i) };
+            super::drive::Reach { frame, visible: is_visible.then_some(frame), clipped_by }
+        });
+        let reason = self.obstacle(i, &reach, &Advice {
+            outside: "scroll to it with scroll(…) or set width and height in the mock file",
+            clipped: "scroll to it with scroll(…, id:)",
+        })?;
+        Some(if with_duplicates { reason + &self.duplicates(id) } else { reason })
     }
     fn existing(&self, id: &str, command: &str) -> Result<usize, String> {
         self.index(id).ok_or_else(|| steps::missing(command, id))

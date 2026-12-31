@@ -11,9 +11,9 @@ use loom_render::{
     runtime::Rgba,
     stroke::{Stroke, StrokeOutlines, Trim},
     vector::{
-        VectorDrawing, VectorEffectBudget, VectorGradient, VectorLimits, VectorNode, VectorPaint,
+        Clips, Plan, VectorDrawing, VectorEffectBudget, VectorGradient, VectorLimits, VectorNode, VectorPaint,
         VectorPicture, VectorStroke, affine, effect_pixels, fit, effect_transform, node_verbs_points,
-        effect_margin, painted_area, path_bounds, union_frame,
+        effect_margin, painted_area, path_bounds,
     },
 };
 use std::hash::{Hash, Hasher};
@@ -75,6 +75,7 @@ struct PictureDrawer<'a, 'b> {
     batch: &'a mut Batch<'b>,
     source: &'a VectorPicture<'a>,
     points: &'a [f32],
+    clips: Clips<'a>,
     current: Rgba,
     stroke: VectorStroke<'a>,
     unit: f64,
@@ -91,54 +92,6 @@ impl<'a, 'b> PictureDrawer<'a, 'b> {
         host::loom_path_begin();
         host::loom_path_trace(verbs.into(), pts.into(), IDENTITY_TRACE);
         Ok(())
-    }
-
-    fn object_bounds(&mut self, index: usize, t: Affine, depth: usize) -> Result<Option<Frame>, Error> {
-        if depth > MAX_GROUP_DEPTH {
-            return Err(Error::Limit);
-        }
-        let n = self.source.nodes.get(index).ok_or(Error::Index)?;
-        if !n.is_group {
-            let (verbs, pts) = node_verbs_points(self.source, self.points, n)?;
-            self.batch.spend(1 + verbs.len())?;
-            return path_bounds(verbs, pts, t, false);
-        }
-        self.batch.spend(1)?;
-        let mut child = index + 1;
-        let end = (n.end as usize).min(self.source.nodes.len());
-        let mut bounds = None;
-        while child < end {
-            let next = self.source.nodes[child];
-            let local = affine(self.source, next.transform).then(t);
-            bounds = union_frame(bounds, self.object_bounds(child, local, depth + 1)?);
-            child = (child + 1).max(next.end as usize);
-        }
-        Ok(bounds)
-    }
-
-    fn placed_clip(&mut self, index: usize, at: Affine) -> Result<Option<Affine>, Error> {
-        let clip_index = self.source.nodes[index].clip as usize;
-        let clip = *self.source.clips.get(clip_index).ok_or(Error::Index)?;
-        if clip.start == clip.end {
-            return Ok(None);
-        }
-        let mut place = affine(self.source, clip.transform);
-        if !clip.is_user_space {
-            let Some(bounds) = self.object_bounds(index, Affine::IDENTITY, 0)? else {
-                return Ok(None);
-            };
-            if bounds.width <= 0. || bounds.height <= 0. {
-                return Ok(None);
-            }
-            place = place.then(Affine {
-                a: bounds.width,
-                d: bounds.height,
-                tx: bounds.x,
-                ty: bounds.y,
-                ..Affine::IDENTITY
-            });
-        }
-        Ok(Some(place.then(at)))
     }
 
     fn gradient_placement(&self, g: &VectorGradient, n: &VectorNode) -> Result<Option<Affine>, Error> {
@@ -380,15 +333,28 @@ impl<'a, 'b> PictureDrawer<'a, 'b> {
             let at = affine(self.source, n.transform).then(t);
             let clipped = n.clip >= 0;
             if clipped {
-                let Some(place) = self.placed_clip(index, at)? else {
-                    continue;
-                };
-                let clip = self.source.clips[n.clip as usize];
-                let shapes = &self.source.clip_nodes[clip.start as usize..clip.end as usize];
-                for shape in shapes {
-                    self.batch.spend(1 + shape.verb_count as usize)?;
-                    self.trace_node(shape, affine(self.source, shape.transform).then(place))?;
-                    loom_drawing_clip(shape.is_even_odd);
+                match self.clips.plan(index, at, false)? {
+                    Plan::Empty => continue,
+                    Plan::Cut { outline, placement, fill, opacity } => {
+                        let shape = self.source.clip_nodes[outline];
+                        let cut = VectorNode {
+                            verb_start: shape.verb_start,
+                            verb_count: shape.verb_count,
+                            point_start: shape.point_start,
+                            is_even_odd: shape.is_even_odd,
+                            ..self.source.nodes[fill]
+                        };
+                        self.batch.spend(1 + shape.verb_count as usize)?;
+                        self.draw_shape(&cut, placement, opacity * f64::from(cut.opacity))?;
+                        continue;
+                    }
+                    Plan::Rect { placement, outlines, .. } | Plan::Mask { placement, outlines, .. } => {
+                        for shape in &self.source.clip_nodes[outlines] {
+                            self.batch.spend(1 + shape.verb_count as usize)?;
+                            self.trace_node(shape, affine(self.source, shape.transform).then(placement))?;
+                            loom_drawing_clip(shape.is_even_odd);
+                        }
+                    }
                 }
             }
             let fades = n.opacity < 1. && (n.is_group || (n.fill != VectorPaint::None && n.is_stroked()));
@@ -551,6 +517,7 @@ pub(super) fn prepare<'a>(
         batch,
         source,
         points: &points,
+        clips: Clips::new(source, &points),
         current: color,
         stroke,
         unit,

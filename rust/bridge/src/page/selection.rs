@@ -3,8 +3,9 @@ use crate::find_text;
 use loom_runtime::{
     controls::{Point, batch::{Input as Control, TimedInput}, keyboard::{COMMAND, CONTROL, SHIFT}, shown_text},
     identity::InstanceId,
-    layout::page::TextSpot,
-    model::Value,
+    display::contains_right_to_left,
+    layout::page::{ShownLetter, TextSpot},
+    model::{Frame, Value},
     page::Snapshot,
     session::Input,
 };
@@ -125,10 +126,44 @@ impl Selection {
             }
             return Some((top, height));
         }
+        if let Some(spots) = metrics.hosted.as_ref()?.own_spots() {
+            let shown = (spots.shown)(metrics.hosted.as_ref()?, self.spot.clone(), snap.session)?;
+            return self.follow(&shown.letters);
+        }
         let mut query = self.spot.instance.to_le_bytes().to_vec();
         metrics.hosted.as_ref()?.asker.ask_with(GLYPHS, &mut query, |answer| {
             packet(answer, |value| self.read(value))
         })
+    }
+
+    fn follow(&mut self, letters: &[ShownLetter]) -> Option<(f64, f64)> {
+        self.glyphs.clear();
+        self.lines.clear();
+        self.cached.clear();
+        let mut ends = loom_strings::characters(&self.spot.text).scan((0, 0), |(unit, byte), character| {
+            *unit += character.encode_utf16().count();
+            *byte += character.len();
+            Some((*unit, *byte - character.len()..*byte))
+        });
+        for row in letters.chunk_by(|a, b| a.line == b.line) {
+            let left = row.iter().map(|letter| letter.frame.x).fold(f64::INFINITY, f64::min);
+            let right = row.iter().map(|letter| letter.frame.x + letter.frame.width).fold(left, f64::max);
+            let first = self.glyphs.len();
+            for letter in row {
+                let (_, bytes) = ends.find(|(end, _)| *end == letter.units.end)?;
+                let backwards = contains_right_to_left(self.spot.text.get(bytes.clone())?);
+                let from = letter.frame.x - left;
+                self.glyphs.push(Glyph { bytes, left: from, right: from + letter.frame.width, backwards });
+            }
+            let (start, last) = (self.glyphs.get(first)?.bytes.start, self.glyphs.last()?);
+            let Frame { y, height, .. } = row.first()?.frame;
+            self.lines.push(Line {
+                start, end: last.bytes.end, end_x: if last.backwards { last.left } else { last.right }, left, width: right - left,
+                middle: y + height / 2., y, height, glyphs: first..self.glyphs.len(),
+            });
+        }
+        let (first, last) = (self.lines.first()?, self.lines.last()?);
+        Some((first.y, last.y + last.height - first.y))
     }
 
     fn read(&mut self, value: Input<'_>) -> Option<(f64, f64)> {
@@ -323,7 +358,7 @@ impl LivePage {
     }
 
     pub(super) fn mark_selection(&mut self) -> Option<()> {
-        use loom_runtime::{layout::page::MarkedText, model::Frame};
+        use loom_runtime::layout::page::MarkedText;
         check(&mut self.selection, &self.page.snapshot().ok()?, &self.metrics);
         let s = self.selection.as_ref().filter(|s| !s.range.is_empty())?;
         let from = s.spot.text[..s.range.start].encode_utf16().count() as u32;
@@ -338,6 +373,11 @@ impl LivePage {
         let snap = self.page.snapshot().ok()?;
         check(&mut self.selection, &snap, &self.metrics);
         Some((self.selection.as_ref().filter(|s| !s.range.is_empty())?, snap))
+    }
+
+    pub(super) fn selected_string(&mut self) -> Option<String> {
+        let (selection, _) = self.selected()?;
+        selection.spot.text.get(selection.range.clone()).map(str::to_owned)
     }
 
     pub(super) fn selection_copy(&mut self, args: &[Input<'_>]) -> Option<Vec<u8>> {

@@ -446,9 +446,9 @@ fn scroll_bars_use_the_viewport_and_its_axis_in_both_directions() {
         assert!(scroll_action(&mut page, strip, AccessAction::Decrement));
         assert_eq!(position(&page, strip).value, if right_to_left { 100. } else { 0. });
         assert!(scroll_action(&mut page, strip, AccessAction::Increment));
-        assert_eq!(position(&page, strip).value, if right_to_left { 0. } else { 76. });
+        assert_eq!(position(&page, strip).value, if right_to_left { 24. } else { 76. });
         assert!(scroll_action(&mut page, strip, AccessAction::Increment));
-        assert_eq!(position(&page, strip).value, if right_to_left { 24. } else { 100. });
+        assert_eq!(position(&page, strip).value, if right_to_left { 0. } else { 100. });
         for (percent, expected) in [(1e300, 300.), (-10., 0.), (33.5, 100.5)] {
             assert!(scroll_action(&mut page, 0, AccessAction::ScrollTo(percent)));
             assert_eq!(position(&page, 0).value, expected);
@@ -464,5 +464,30 @@ fn scroll_bars_use_the_viewport_and_its_axis_in_both_directions() {
         assert!(!busy.enabled);
         assert_eq!(allowed(view.session, busy).unwrap(), Allowed::default());
         assert!(!scroll_action(&mut page, bars[6], AccessAction::Increment));
+    }
+}
+
+#[test]
+fn scroll_bars_report_and_step_from_the_leading_edge() {
+    use AccessAction::{Decrement, Increment, ScrollTo};
+    let data = compiled(include_str!("fixtures/scroll-bar.txt").lines().next().unwrap());
+    let viewport = Size { width: 400., height: 450. };
+    for right_to_left in [false, true] {
+        let surface = Surface { viewport, right_to_left, reduces_motion: true, ..surface() };
+        let mut page = Page::open_bytes(&data, Trust::App, &[], &[], surface, &mut Lines).unwrap();
+        let bars: Vec<_> = page.snapshot().unwrap().access.iter().enumerate()
+            .filter(|(_, n)| n.role == Role::ScrollBar)
+            .map(|(i, _)| i as u32).collect();
+        for (row, up, down) in [(bars[4], [76., 100., 100.], [24., 0., 0.]), (0, [42., 84., 100.], [58., 16., 0.])] {
+            let read = |page: &Page<'_>| page.snapshot().unwrap().access[row as usize].number.unwrap();
+            for (percent, expected) in [(100., 100.), (0., 0.), (20., 20.), (60., 60.), (90., 90.), (-10., 0.), (110., 100.), (0., 0.)] {
+                assert!(scroll_action(&mut page, row, ScrollTo(percent)));
+                assert_eq!(read(&page), expected, "{right_to_left} {row} set {percent}");
+            }
+            for (action, expected) in up.map(|n| (Increment, n)).into_iter().chain(down.map(|n| (Decrement, n))) {
+                assert!(scroll_action(&mut page, row, action));
+                assert_eq!(read(&page), expected, "{right_to_left} {row} {action:?}");
+            }
+        }
     }
 }

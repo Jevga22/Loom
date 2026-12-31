@@ -382,6 +382,97 @@ fn a_view_brings_its_description_and_its_page() {
 }
 
 #[test]
+fn browser_catalog_categories_for_views_modifiers_and_stdlib() {
+    let empty = Editor::new(br#"{"name":"Loom","trust":2,"keys":[],"libraries":[]}"#).unwrap();
+    let libraries = loom_compiler::libraries::STANDARD
+        .lines()
+        .collect::<Vec<_>>()
+        .join(",");
+    let standard = Editor::new(
+        format!(r#"{{"name":"Loom","trust":2,"keys":[],"libraries":[{libraries}]}}"#).as_bytes(),
+    )
+    .unwrap();
+    for (editor, filter, category, expected) in [
+        (
+            &empty,
+            "views",
+            "Views",
+            [("VStack", "Views · Layout"), ("Text", "Views · Text")],
+        ),
+        (
+            &empty,
+            "modifiers",
+            "Modifiers",
+            [("padding", "Modifiers · Layout"), ("font", "Modifiers · Text")],
+        ),
+        (
+            &standard,
+            "stdlib",
+            "Standard Library",
+            [
+                ("count", "Standard Library · Collections"),
+                ("str", "Standard Library · Strings"),
+            ],
+        ),
+    ] {
+        let prefix = format!("{category} · ");
+        let mut entries = BTreeMap::new();
+        for entry in browse(editor, "", "", filter)
+            .into_iter()
+            .flat_map(|section| section.3)
+        {
+            assert!(
+                entry.category == category || entry.category.starts_with(&prefix),
+                "{}: {}",
+                entry.name,
+                entry.category
+            );
+            assert!(entries.insert(entry.name, entry.category).is_none());
+        }
+        for (name, value) in expected {
+            assert_eq!(
+                entries.get(name).map(String::as_str),
+                Some(value),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn browser_catalog_preserves_pipes_inside_markdown_code_spans() {
+    let editor = Editor::new(br#"{"name":"Loom","trust":2,"keys":[],"libraries":[]}"#).unwrap();
+    let mut views = BTreeMap::new();
+    for entry in browse(&editor, "", "", "views")
+        .into_iter()
+        .flat_map(|section| section.3)
+    {
+        assert!(views.insert(entry.name, entry.detail).is_none());
+    }
+    let toggle = &views["Toggle"];
+    assert!(toggle.starts_with("A switch, 44x24."), "{toggle}");
+    assert!(toggle.contains("Tests `tap` it."), "{toggle}");
+    let code_field = &views["CodeField"];
+    assert!(
+        code_field.contains("\"type\" | \"delete\" | \"paste\""),
+        "{code_field}"
+    );
+    assert!(code_field.contains("shakes it for a wrong code."), "{code_field}");
+    let lazy_grid = &views["LazyGrid"];
+    assert!(lazy_grid.contains("`.section()` or `.sticky()`"), "{lazy_grid}");
+    assert!(
+        lazy_grid.contains("Use it instead of a `List` of chunked `HStack` rows;"),
+        "{lazy_grid}"
+    );
+    let search_field = &views["SearchField"];
+    assert!(search_field.contains("`onFocus { … }`"), "{search_field}");
+    assert!(search_field.contains("tests read the slot."), "{search_field}");
+    let chart = &views["Chart"];
+    assert!(chart.starts_with("An interactive chart drawn by Loom"), "{chart}");
+    assert!(chart.contains("`onZoom` and `onZoomOut`."), "{chart}");
+}
+
+#[test]
 fn an_extension_point_keeps_the_words_of_its_host() {
     let point = r#","points":[{"name":"menu","qualifiedName":"context.point.menu","category":"Plugins","signature":"menu","summary":"A button","detail":"A long text","returnType":"string","access":1,"parameters":[{"name":"id","type":"int","optional":true}]},{"name":"meadow","category":"Plugins","signature":"meadow","summary":"","access":2}]"#;
     let seen = at(&editor(1, point), "if context.point == \"me§\" { }");
@@ -416,6 +507,24 @@ fn a_search_finds_words_without_regard_to_case_and_composition() {
     assert_eq!(found("pa"), ["Paint"]);
     assert_eq!(found("prelude"), ["Café", "Paint"]);
     assert!(browse(&editor, "", "zzqx", "all").is_empty());
+}
+
+#[test]
+fn document_rows_are_refiltered_for_each_normalized_query() {
+    let libraries = loom_compiler::libraries::STANDARD
+        .lines()
+        .collect::<Vec<_>>()
+        .join(",");
+    let editor = Editor::new(
+        format!(r#"{{"name":"Loom","trust":2,"keys":[],"libraries":[{libraries}]}}"#).as_bytes(),
+    )
+    .unwrap();
+    let source = "state probeLeft = 1\nstate probeRight = 2\nText(probeLeft)";
+    let found = |query| names(&browse(&editor, source, query, "all"));
+    assert_eq!(found("probe"), ["probeLeft", "probeRight"]);
+    assert_eq!(found("PROBE "), ["probeLeft", "probeRight"]);
+    assert_eq!(found("probeL"), ["probeLeft"]);
+    assert_eq!(found("probeR"), ["probeRight"]);
 }
 
 #[test]

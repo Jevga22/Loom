@@ -40,5 +40,4 @@ LoomImageChange loom_image_keeps_timer(uint64_t cache, intptr_t key, LoomImageRe
     double now, double wall, double scheduled, size_t *_Nullable removed, size_t capacity);
 LoomImageChange loom_image_scope_exit(uint64_t cache, intptr_t scope, size_t image, double now,
     size_t *_Nullable removed, size_t capacity);
-size_t loom_image_regions(intptr_t *_Nullable lengths, size_t count, intptr_t limit);
 #endif

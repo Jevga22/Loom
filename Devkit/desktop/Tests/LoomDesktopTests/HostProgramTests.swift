@@ -11,15 +11,14 @@ import XCTest
 
 final class HostProgramTests: XCTestCase {
     func testAHostNeedsNoScreenFile() throws {
-        let options = try Options(["--size", "900x640", "--shot", "out.png", "--click", "10,20"], opensScreen: false)
-        XCTAssertNil(options.screen)
+        let options = try LoomDesktop.Options(["--size", "900x640", "--shot", "out.png", "--click", "10,20"])
         XCTAssertEqual(options.size, CGSize(width: 900, height: 640))
         XCTAssertEqual(options.shot, "out.png")
         XCTAssertEqual(options.steps.count, 1)
     }
 
     func testAHostRefusesAScreenFile() {
-        XCTAssertThrowsError(try Options(["settings.loom"], opensScreen: false))
+        XCTAssertThrowsError(try LoomDesktop.Options(["settings.loom"]))
     }
 
     func testAHostTakesOnlyTheOptionsOfAWindow() {

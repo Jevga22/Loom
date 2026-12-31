@@ -24,9 +24,6 @@ public struct HostIdentity: Equatable {
 
 extension Desktop {
     #if LOOM_PLATFORM_SERVICES
-    static var displays: PlatformObservation?
-    static var network: PlatformObservation?
-    static var settings: [PlatformObservation] = []
     private static var appearance: PlatformObservation?
 
     static func followSystem() {

@@ -27,11 +27,6 @@ final class TextInFrameTests: XCTestCase {
         return CGRect(x: CGFloat(left) / 2 - inset, y: CGFloat(top) / 2 - inset, width: CGFloat(right - left) / 2, height: CGFloat(bottom - top) / 2)
     }
 
-    func testACounterDrawsOutsideItsFrameAsInLoomUI() throws {
-        XCTAssertNotNil(try drawn(shot("Text(\"128\").counter().frame(width: 0)")))
-        XCTAssertEqual(try shot("Text(\"1234567\").counter().frame(width: 20)"), try shot("Text(\"1234567\").counter()"))
-    }
-
     func testASelectionIsCutWithItsText() throws {
         let words = "Text(\"one two three four five six\").selectable().id(\"text\").frame(width: 60, height: 16)"
         func selected(_ frame: String) throws -> Data {

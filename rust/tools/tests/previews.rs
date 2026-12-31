@@ -711,6 +711,59 @@ fn chat_recipe_previews_use_deferred_lazy_rows() {
     assert_eq!(list_height, Some(5076.));
 }
 
+#[test]
+fn a_component_is_previewed_from_its_contract() {
+    struct Host(Vec<String>);
+    impl TextHost for Host {
+        fn text(&mut self, item: TextItem<'_>, _: f64) -> TextAnswer {
+            self.0.push(item.text.to_owned());
+            TextAnswer {
+                size: Size {
+                    width: 40.,
+                    height: 16.,
+                },
+                reusable: true,
+            }
+        }
+        fn image(&mut self, _: &str) -> Size {
+            Size::default()
+        }
+    }
+
+    let folder = std::env::temp_dir().join(format!("loom-previews-part-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let root = folder.to_str().unwrap();
+    for (name, text) in [
+        ("profile.json", r#"{"name":"Shop","libraries":[],"prelude":"prelude.loom","contracts":"contracts.json"}"#),
+        ("prelude.loom", "component Badge(label = \"New\") {\n    Text(label).padding(6).id(\"badge-label\")\n}\n"),
+        (
+            "contracts.json",
+            r#"{"version":1,"contracts":{"Badge":{"name":"Badge","family":"test","version":1,"summary":"A badge label","parameters":["label"],"ids":["badge-label"],"sample":"label: \"Live\""}}}"#,
+        ),
+    ] {
+        fs::write(folder.join(name), text).unwrap();
+    }
+    let output = folder.join("contract-sheet.png");
+    let variants = r#"[{"theme":"both","width":260,"height":120}]"#;
+    let args = ["@Badge", variants, output.to_str().unwrap(), "--repo", root, "--profile", root, "--json"];
+    let mut host = Host(vec![]);
+    let report = command_with_host(&args.map(str::to_owned), |shot| {
+        shot.preview_raster(&mut host, |surface, _| {
+            PictureLayer::covering(Frame {
+                width: f64::from(surface.width * surface.scale),
+                height: f64::from(surface.height * surface.scale),
+                ..Frame::default()
+            })
+            .map_err(|error| format!("{error:?}"))
+        })
+    });
+    let report = json::parse(&report.unwrap()).unwrap();
+    assert_eq!(report.field("variants").as_list().unwrap().len(), 2);
+    assert!(fs::read(&output).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(host.0.iter().any(|text| text == "Live"));
+    fs::remove_dir_all(folder).unwrap();
+}
+
 #[derive(Default)]
 struct Host(Option<PictureSource>);
 

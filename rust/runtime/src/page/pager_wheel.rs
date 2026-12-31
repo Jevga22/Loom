@@ -12,7 +12,97 @@ const ON_CHANGE: u16 = 36;
 const BINDING: u16 = 37;
 const ON_PAGE: u16 = 194;
 
+pub(super) struct HostedDrag {
+    pager: InstanceId,
+    width: f64,
+    due: f64,
+    motion: crate::controls::paging::Paging,
+}
+
 impl<'doc> Page<'doc> {
+    pub fn holds_hosted_pager(&self, id: InstanceId) -> bool {
+        self.hosted_pagers.iter().any(|drag| drag.pager == id)
+    }
+
+    pub fn hosted_pager_deadline(&self) -> Option<f64> {
+        self.hosted_pagers.iter().map(|drag| drag.due).reduce(f64::min)
+    }
+
+    pub fn turn_hosted_pagers(&mut self, steps: &[(InstanceId, f64)], timeout: f64, surface: Surface,
+        host: &mut (impl TextHost + AccessHost)) -> Result<bool> {
+        self.session.step(&[])?;
+        crate::session::Session::project_with(self, |p| &mut p.session, |page| {
+            page.follow_session(surface, host)?;
+            let mut changed = false;
+            for &(pager, x) in steps {
+                let Some(e) = page.layout.live(pager) else { continue };
+                let tree = &mut page.layout.layout.tree;
+                if !tree.is_pager(e) || !tree.n(e).has(bit::LAID) { continue }
+                let width = tree.page_width(e);
+                if !(width > 0.) { continue }
+                let selected = tree.selected_page(e) as i64;
+                let offset = tree.pager_offset_showing(e, x).clamp(-width, width);
+                let previous = tree.own_scroll(e).pager_offset;
+                let index = page.hosted_pagers.iter().position(|drag| drag.pager == pager).unwrap_or_else(|| {
+                    page.hosted_pagers.push(HostedDrag { pager, width, due: surface.now, motion: Default::default() });
+                    page.hosted_pagers.len() - 1
+                });
+                let drag = &mut page.hosted_pagers[index];
+                drag.due = surface.now + timeout;
+                let neighbor = drag.motion.record_offset(surface.now, selected, previous, offset);
+                page.slides.stop(pager);
+                tree.own_scroll(e).reveal_from = f64::NAN;
+                tree.place_pager(e, offset, width);
+                let position = tree.pager_position(e, width);
+                if let Some(instance) = page.layout.mounted_instance(pager) { page.keep_page(instance, neighbor as i32); }
+                page.fire_page(pager, position, false)?;
+                changed = true;
+            }
+            if changed {
+                page.layout.redraw();
+                page.present(surface, host, false)?;
+            }
+            Ok(changed)
+        })
+    }
+
+    pub(super) fn finish_hosted_pagers(&mut self, cancelled: Option<bool>, surface: Surface,
+        host: &mut (impl TextHost + AccessHost)) -> Result<()> {
+        crate::session::Session::project_with(self, |p| &mut p.session, |page| {
+            let mut at = 0;
+            while at < page.hosted_pagers.len() {
+                if cancelled.is_none() && page.hosted_pagers[at].due > surface.now { at += 1; continue }
+                let mut drag = page.hosted_pagers.remove(at);
+                let Some(instance) = page.layout.mounted_instance(drag.pager) else { continue };
+                page.sync_controls()?;
+                let disabled = page.interaction.as_ref().and_then(|i| i.view.targets().get(instance as usize))
+                    .is_none_or(|target| target.control.disabled);
+                let Some(e) = page.layout.live(drag.pager) else { continue };
+                let tree = &mut page.layout.layout.tree;
+                if !tree.is_pager(e) { continue }
+                let selected = tree.selected_page(e) as i64;
+                let count = tree.laid(e).len() as i64;
+                let offset = tree.own_scroll(e).pager_offset;
+                let target = if cancelled == Some(true) { selected } else {
+                    drag.motion.release_target(selected, count, disabled, offset, drag.width, drag.motion.velocity(surface.now))
+                };
+                let rest = tree.pager_scroll(e, selected as usize, 0., drag.width);
+                let state = tree.own_scroll(e);
+                state.reveal_from = state.offset.x;
+                state.pager_offset = 0.;
+                state.offset.x = rest;
+                if cancelled == Some(true) { state.pager_keep = -1; }
+                if selected != target { page.write_pager_selection(drag.pager, target)?; }
+                page.layout.redraw();
+                page.present(surface, host, false)?;
+                if let Some(e) = page.layout.live(drag.pager) {
+                    let selected = page.layout.layout.tree.selected_page(e);
+                    if page.fire_page(drag.pager, selected as f64, true)? { page.present(surface, host, false)?; }
+                }
+            }
+            Ok(())
+        })
+    }
     fn pager_instance(&self, pager: InstanceId) -> Option<u32> {
         self.session
             .instances()

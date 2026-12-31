@@ -20,7 +20,6 @@ final class DropReceiverTests: XCTestCase {
         let runtime: LoomRustSession
         var dropSession: LoomDropSession?
         var hasDropInput = false
-        var host: Operation?
         var input: Operation?
         var calls: [String] = []
 
@@ -41,11 +40,8 @@ final class DropReceiverTests: XCTestCase {
         func dropElement(under drag: Drag, where accepts: (Element) -> Bool) -> Element? {
             runtime.root.children.first { $0.style.id == drag.id && accepts($0) }
         }
-        func hostDropOperation(_ drag: Drag) -> Operation? { host }
-        func performHostDrop(_ drag: Drag) -> Bool? { host.map { _ in calls.append("host drop"); return true } }
         func inputDropOperation(_ drag: Drag) -> Operation? { input }
         func performInputDrop(_ drag: Drag) -> Bool? { input.map { _ in calls.append("input drop"); return false } }
-        func endHostDrop() { calls.append("host end") }
         func endInputDrop() { calls.append("input end") }
         func relayoutDrop() { _ = runtime.flush() }
     }
@@ -68,26 +64,21 @@ final class DropReceiverTests: XCTestCase {
         receiver.dropEnded()
         receiver.dropEnded()
         XCTAssertEqual(receiver.log, ["in", "out"])
-        XCTAssertEqual(receiver.calls, ["host end", "input end", "host end", "input end"])
+        XCTAssertEqual(receiver.calls, ["input end", "input end"])
         XCTAssertEqual(receiver.dropMoved(Drag(id: "a")), [])
     }
 
-    func testTheHostComesBeforeTheInputAndBothBeforeTheDocument() throws {
+    func testTheInputComesBeforeTheDocument() throws {
         let receiver = try Receiver()
         receiver.input = .link
         XCTAssertEqual(receiver.dropEntered(Drag(id: "a")), .link)
         XCTAssertNil(receiver.dropSession)
         XCTAssertFalse(receiver.dropPerformed(Drag(id: "a")))
         XCTAssertEqual(receiver.calls, ["input drop", "input end"])
-        receiver.host = []
-        XCTAssertEqual(receiver.dropMoved(Drag(id: "a")), [])
-        receiver.hasDropInput = true
+        receiver.input = nil
         XCTAssertFalse(receiver.dropPrepared(Drag(id: "a")))
-        receiver.host = nil
+        receiver.hasDropInput = true
         XCTAssertTrue(receiver.dropPrepared(Drag(id: "a")))
-        receiver.host = .copy
-        XCTAssertTrue(receiver.dropPerformed(Drag(id: "a")))
-        XCTAssertEqual(receiver.calls.last, "host drop")
         XCTAssertTrue(receiver.log.isEmpty)
     }
 

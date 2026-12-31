@@ -49,6 +49,9 @@ impl Scenarios {
             None => Self::build(&Record::empty(), BTreeMap::new()),
         }
     }
+    pub fn of_file(file: &Path) -> Result<Self, String> {
+        Self::read(file, |file| files::bytes(file, 2 << 20, true), Self::loom)
+    }
     pub fn loom(source: &str) -> Result<Self, String> {
         use crate::runner::expression::{Constant, evaluate};
         Self::parse(source, |expr| evaluate(expr, &Constant))

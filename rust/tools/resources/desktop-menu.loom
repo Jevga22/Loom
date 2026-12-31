@@ -1,0 +1,85 @@
+meta background = "clear"
+meta acceptsFocus = false
+state items = []
+state selected = -1
+state hovered = -1
+state scrolls = false
+state least = 0
+state room = 400
+state live = nil
+state dark = false
+
+func lit(i) = i == selected || i == hovered ? "text@0.1" : "clear"
+func tenths(v, suffix) = fixed(v, 1) + suffix
+func spoken(row, v) = row.slider.speed ? tenths(v, "x") : str(round(v * 100)) + "%"
+func level(row) = live != nil && live.id == row.id ? live.value : row.slider.value
+func on(row) = row.preset != nil && live != nil ? round(live.value * 10) == round(row.preset * 10) : row.checked
+func ink(row) = row.quiet ? "secondary" : row.red ? "red" : "text"
+func snapped(s, v) = v <= s.min + 0.08 ? s.min : v >= s.max - 0.08 ? s.max : v > s.mid - 0.08 && v < s.mid + 0.08 ? s.mid : v
+on slide(row, v, final) { live = ["id": row.id, "value": v]; emit("slid", row.id, row.slider.change, v, final) }
+on loadMore(id) { emit("menuLoadMore") }
+
+component Drawing(name, art, size) {
+    if art { Image(name).frame(width: size, height: size).contentMode("fit").color(.text) } else { Media(name).frame(width: size, height: size).color(.text) }
+}
+component Row(row, i) {
+    HStack(spacing: 0) {
+        VStack(spacing: 0, alignment: .leading) {
+            if row.spans != nil { Text(spans: row.spans).font(size: 13, weight: row.strong ? .medium : .regular).color(ink(row)).lineLimit(row.lines).frame(maxWidth: row.wrap > 0 ? min(row.wrap, room) : room) }
+            else { Text(row.title).font(size: 13, weight: row.strong ? .medium : .regular).color(ink(row)).lineLimit(row.lines).frame(maxWidth: row.wrap > 0 ? min(row.wrap, room) : room) }
+            if row.detail != "" { Text(row.detail).font(size: 13).color(.secondary).lineLimit(1).frame(maxWidth: room) }
+        }
+        Spacer()
+        if row.badge != nil {
+            Text(row.badge.text).font(size: 11, weight: .medium).color(row.badge.color).padding(h: 4).frame(minWidth: 16, height: 16).textAlign(.center).background(.accent).cornerRadius(8).margin(leading: 8, trailing: row.badge.gap)
+        }
+        if row.spinner != nil { Spinner().color(row.spinner.color).frame(width: row.spinner.width, height: row.spinner.height).margin(leading: 8, trailing: row.spinner.gap) }
+        if row.key != "" { Text(row.key).font(size: 13).color(.secondary).lineLimit(1).margin(leading: 20) }
+        if row.checked || row.preset != nil {
+            Path("M0 4.5L3 8L9 0.5").border(.accent, width: 1.5).lineCap("round").frame(width: 9, height: 8.5).opacity(!on(row) ? 0 : row.enabled ? 1 : 0.4).margin(leading: 14)
+        }
+        if row.opens { Path("M0 0L4 4L0 8").border(.text, width: 1.5).lineCap("round").frame(width: 4, height: 8).opacity(row.enabled ? 0.6 : 0.3).flipsForRightToLeft().margin(leading: 19) }
+    }.padding(h: 9, v: 4).frame(minHeight: 26).fillWidth().background(row.quiet ? "clear" : lit(i)).cornerRadius(7).margin(h: 5, v: 1)
+}
+component Entry(row, i) {
+    if row.separator {
+        Rect().fill(.separator).frame(height: 1).fillWidth().margin(h: 14, v: 4).accessibility(role: "none")
+    } else if row.strip != nil {
+        HStack(spacing: 2) {
+            for tile, n in row.strip key n {
+                ZStack { Drawing(name: tile.name, art: tile.art, size: tile.size) }.frame(width: tile.size + 8, height: tile.size + 8).cornerRadius(7).hoverColor("text@0.1")
+                    .onTap { emit("tile", tile.id) }.disabled(tile.id == nil).accessibility(tile.label, role: tile.id == nil ? "none" : "button")
+            }
+        }.margin(h: 6, v: 1).id("menu.\(i)")
+    } else if row.slider != nil {
+        HStack(spacing: 9) {
+            if row.slider.name != nil {
+                let quiet = level(row) <= row.slider.min
+                Drawing(name: quiet ? row.slider.off : row.slider.name, art: quiet ? row.slider.offArt : row.slider.art, size: 18)
+            }
+            Slider(level(row), min: row.slider.min, max: row.slider.max, lineWidth: 3).disabled(!row.enabled).frame(minWidth: 130, height: 26).fillWidth().id("menu.slider.\(i)")
+                .onChange { let v = snapped(row.slider, newValue); if v != level(row) { emit("slide", row, v, false) } }
+                .onScrub { if phase == "end" { emit("slide", row, level(row), true) } }
+                .accessibility(row.title, role: "slider", value: spoken(row, level(row)))
+                .accessibilityAdjustable(increment: { emit("slide", row, min(row.slider.max, level(row) + (row.slider.max - row.slider.min) / 20), true) }, decrement: { emit("slide", row, max(row.slider.min, level(row) - (row.slider.max - row.slider.min) / 20), true) })
+            if row.slider.speed { Text(tenths(level(row), "x")).font(size: 13, weight: .semibold, design: .rounded).monospaced().color(.text).textAlign(.trailing).frame(width: 34).accessibility(role: "none") }
+        }.padding(h: 9).frame(height: 26).fillWidth().background(i == hovered ? "text@0.1" : "clear").cornerRadius(7).margin(h: 5, v: 1).id("menu.\(i)")
+    } else if row.follow != nil {
+        Text(live == nil ? row.title : tenths(live.value, row.follow)).font(size: 13, weight: .semibold, design: .rounded).monospaced().color(.text).lineLimit(1).textAlign(.center).frame(height: 24).padding(h: 24).fillWidth().id("menu.\(i)")
+    } else if row.heading {
+        Row(row: row, i: i).id("menu.\(i)")
+    } else {
+        Row(row: row, i: i).disabled(!row.enabled).pressOpacity(1).onTap { emit("menuPick", i) }.onMenu { if row.opens { emit("menuOpen", i) } }
+            .accessibility(row.name, role: "menuItem", value: row.detail, help: row.key, selected: row.checked || row.preset != nil ? on(row) : nil).id("menu.\(i)")
+    }
+}
+component Rows() { VStack(spacing: 0) { for row, i in items key i { Entry(row: row, i: i) } }.padding(v: 5).frame(minWidth: least).fillWidth() }
+
+component Panel() {
+    if scrolls { ScrollView { Rows() }.loadMore(id: "menu", threshold: 200, token: count(items)).id("menu.list").fillWidth().fillHeight() } else { Rows() }
+}
+ZStack {
+    VStack(spacing: 0) {
+        VStack(spacing: 0) { Panel() }.fillWidth().fillHeight().background(.card).border(dark ? "white@0.1" : "white@0.5", 1).cornerRadius(12)
+    }.fillWidth().fillHeight().padding(0.5).background(color(.black, opacity: dark ? 0.85 : 0.2)).cornerRadius(12.5).shadow(color: .black, radius: 8, y: 0, opacity: 0.2)
+}.fillWidth().fillHeight().padding(19.5)

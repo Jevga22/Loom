@@ -1,4 +1,9 @@
 use crate::{hashing::Map, identity::InstanceId};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+pub(super) fn locked<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct View {

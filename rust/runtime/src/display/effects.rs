@@ -1586,7 +1586,8 @@ impl Effects {
                         extra.backdrop = None;
                     }
                     found.bends_below = fields.input("material")?.text() == Some("displacement");
-                    if kind == Kind::Segments && prop.value != Value::Null
+                    let is_flat_blur = theme.flat_glass && fields.input("material")?.text() == Some("variableBlur");
+                    if kind == Kind::Segments && prop.value != Value::Null && !is_flat_blur
                         || fields.input("material")?.text() == Some("glass")
                         || value.text() == Some("glass")
                     {
@@ -1832,7 +1833,10 @@ impl Effects {
             motions.scrub = scrub;
         }
         if kind == Kind::Segments {
-            let segments = Box::new(super::SegmentTitles::read(values, props, theme.compact)?);
+            let mut segments = Box::new(super::SegmentTitles::read(values, props, theme.compact)?);
+            if found.backdrop().is_some() {
+                (segments.white, segments.tinted) = (false, false);
+            }
             let themed = segments.custom.is_some();
             let extra = found.extra_mut();
             extra.segments = Some(segments);

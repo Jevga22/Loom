@@ -385,11 +385,11 @@ public struct LoomRichText: Hashable {
               range.length <= source.length - range.location, source.rangeOfComposedCharacterSequences(for: range) == range else { return nil }
         var selected: [LoomRun] = []
         selected.reserveCapacity(min(64, runs.count, range.length))
-        for run in runs {
-            let slice = loom_span_clip(range.location, range.length, run.location, run.length)
-            guard slice.length != 0 else { continue }
+        for run in runs where run.location >= 0 {
+            let lo = max(range.location, run.location), hi = min(range.location + range.length, run.length > Int.max - run.location ? .max : run.location + run.length)
+            guard hi > lo else { continue }
             var part = run
-            (part.location, part.length) = (slice.start, slice.length)
+            (part.location, part.length) = (lo - range.location, hi - lo)
             selected.append(part)
         }
         return LoomRichText(string: source.substring(with: range), runs: selected)

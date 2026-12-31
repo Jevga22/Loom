@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 import LoomGeometry
 
@@ -15,14 +14,14 @@ public enum LoomPresentationHostPlan {
     public static func parkedFrame(snapshotFrame: CGRect?, launchFrame: CGRect) -> CGRect { snapshotFrame ?? launchFrame }
 
     public static func shouldMaskParked(cornerRadius: CGFloat) -> Bool {
-        loom_flight_mask(cornerRadius)
+        cornerRadius > 0
     }
 
     public static func shouldReleaseOverlay(usesOverlay: Bool, hasDropAnimation: @autoclosure () -> Bool) -> Bool {
-        loom_flight_release(usesOverlay, !usesOverlay && hasDropAnimation())
+        !usesOverlay && !hasDropAnimation()
     }
 
     public static func shouldFadeStandIn(now: Double, until: Double, hasVisiblePixels: @autoclosure () -> Bool) -> Bool {
-        (loom_flight_due(now, until)) || hasVisiblePixels()
+        now >= until || hasVisiblePixels()
     }
 }

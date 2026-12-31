@@ -27,11 +27,11 @@ def make(p, s, executable=False):
         p.chmod(0o755)
 with tempfile.TemporaryDirectory(prefix='loom-packaging-failure-') as work:
     work = pathlib.Path(work)
-    for folder in ('desktop/demo', 'desktop/fixtures', 'desktop/zoneinfo', 'gpui/fonts', 'gpui/symbols', 'webkit', 'products', 'bin'):
+    for folder in ('desktop/demo', 'desktop/fixtures', 'gpui/fonts', 'gpui/symbols', 'webkit', 'bin'):
         (work / folder).mkdir(parents=True, exist_ok=True)
-    for name in ("package.sh", "package-library.py"):
+    for name in ("package.sh", "built-program.py"):
         shutil.copyfile(stock / name, work / "desktop" / name)
-    for name in ('desktop/README.md', 'desktop/demo/screen.loom', 'desktop/fixtures/sample.loom', 'desktop/zoneinfo/zoneinfo64.res', 'gpui/fonts/license.txt', 'gpui/symbols/license.txt', 'gpui/unicode-license.txt'):
+    for name in ('desktop/README.md', 'desktop/demo/screen.loom', 'desktop/fixtures/sample.loom', 'gpui/fonts/license.txt', 'gpui/symbols/license.txt', 'gpui/unicode-license.txt'):
         make(work / name, 'fixture ' + name)
     make(work / 'bin/pkg-config', r'''#!/bin/sh
 case "$*" in *webkit2gtk-4.1*) exit 0;; *) exit 1;; esac
@@ -39,8 +39,8 @@ case "$*" in *webkit2gtk-4.1*) exit 0;; *) exit 1;; esac
     make(work / 'bin/cargo', r'''#!/usr/bin/env python3
 import os,sys,pathlib,json
 version=os.environ['FIXTURE_VERSION']
-if sys.argv[1]=='rustc':
- p=pathlib.Path(os.environ['FIXTURE_ROOT'])/'gpui'/'target'/'release'/'libloom_gpui.so';p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(('lib-'+version).encode());print(json.dumps({'reason':'compiler-artifact','target':{'name':'loom_gpui'},'filenames':[str(p)]}))
+if sys.argv[1]=='build':
+ p=pathlib.Path(os.environ['FIXTURE_ROOT'])/'gpui'/'target'/'release'/'LoomDesktop';p.parent.mkdir(parents=True,exist_ok=True);p.write_text('#!/bin/sh\necho desktop-'+version+'\n');p.chmod(0o755);print(json.dumps({'reason':'compiler-artifact','target':{'name':'LoomDesktop'},'executable':str(p)}))
 elif sys.argv[1]=='install':
  if os.environ.get('FIXTURE_TERM')=='1':
   os.kill(int(os.environ['FIXTURE_PACKAGE_PID']),15);sys.exit(0)
@@ -48,11 +48,6 @@ elif sys.argv[1]=='install':
   print('controlled cargo install failure',file=sys.stderr);sys.exit(17)
  root=pathlib.Path(sys.argv[sys.argv.index('--root')+1]);p=root/'bin'/'loom-webkit';p.parent.mkdir(parents=True,exist_ok=True);p.write_text('#!/bin/sh\necho webkit-'+version+'\n');p.chmod(0o755)
 else:sys.exit(88)
-''', True)
-    make(work / 'bin/swift', r'''#!/usr/bin/env python3
-import os,sys,pathlib
-root=pathlib.Path(os.environ['FIXTURE_ROOT']);p=root/'products'/'LoomDesktop';p.write_text('#!/bin/sh\necho desktop-'+os.environ['FIXTURE_VERSION']+'\n');p.chmod(0o755)
-if '--show-bin-path' in sys.argv:print(p.parent)
 ''', True)
     make(work / 'bin/tar', r'''#!/usr/bin/env python3
 import os,sys,pathlib
@@ -77,8 +72,7 @@ if os.environ.get('FIXTURE_FAIL_ROLLBACK')=='1' and sys.argv[-1]=='dist/LoomDesk
 os.execv(os.environ['REAL_MV'],[os.environ['REAL_MV'],*sys.argv[1:]])
 ''', True)
     env = os.environ.copy()
-    env.update(PATH=str(work / 'bin') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(work), LOOM_HOST_AVX2='0', FIXTURE_VERSION='v1', REAL_TAR=real_tar, REAL_MV=real_mv)
-    env.pop('LOOM_SWIFT_FLAGS', None)
+    env.update(PATH=str(work / 'bin') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(work), FIXTURE_VERSION='v1', REAL_TAR=real_tar, REAL_MV=real_mv)
 
     def run(overrides):
         return subprocess.run(['bash', '-c', 'export FIXTURE_PACKAGE_PID=$$; exec bash "$1"', 'package-fixture', str(work / 'desktop' / 'package.sh')], env=env | overrides, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)

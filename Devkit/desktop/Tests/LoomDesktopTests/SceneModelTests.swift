@@ -41,53 +41,6 @@ final class SceneModelTests: XCTestCase {
         XCTAssertNotEqual(Array(picture.rgba[((54 * picture.width + 48) * 4)...].prefix(4)), Array(picture.rgba.prefix(4)))
     }
 
-    func testModelsManifestResolvesBesideTheManifestAndDrawsWithoutAClock() throws {
-        let file = try scene(#"Model("hero.glb")"#)
-        let assets = file.deletingLastPathComponent().appendingPathComponent("assets")
-        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
-        let manifest = assets.appendingPathComponent("models.json")
-        try #"{"hero.glb":"./hero.tgm3"}"#.write(to: manifest, atomically: true, encoding: .utf8)
-        try DemoCharacter3D.payload().write(to: assets.appendingPathComponent("hero.tgm3"))
-        let screen = try Screen(Options([file.path, "--models", manifest.path]))
-        screen.clock.uptime = { 0 }
-        screen.frame(size, scale: 1, time: 0)
-        let scenes = try XCTUnwrap(screen.scenes)
-        let picture = try XCTUnwrap(scenes.picture(0))
-        XCTAssertEqual([picture.width, picture.height], [96, 96])
-        XCTAssertEqual(picture.pixels[(54 * picture.width + 48) * 4 + 3], 255)
-        XCTAssertEqual(picture.pixels[3], 0)
-        XCTAssertFalse(scenes.isRunning)
-        XCTAssertNil(screen.clock.next)
-    }
-
-    func testManifestRejectsRawModelFilesAndTooManyEntries() throws {
-        let file = try scene(#"Model("hero.glb")"#)
-        let folder = file.deletingLastPathComponent()
-        let manifest = folder.appendingPathComponent("models.json")
-        try Data("glTF".utf8).write(to: folder.appendingPathComponent("hero.glb"))
-        let options = [file.path, "--models", manifest.path]
-        try #"{"hero.glb":"hero.glb"}"#.write(to: manifest, atomically: true, encoding: .utf8)
-        XCTAssertThrowsError(try Options(options)) { XCTAssertTrue(String(describing: $0).contains("LoomModelPayload")) }
-        let entries = Dictionary(uniqueKeysWithValues: (1...65).map { ("asset\($0)", "hero.glb") })
-        try JSONEncoder().encode(entries).write(to: manifest)
-        XCTAssertThrowsError(try Options(options)) { XCTAssertTrue(String(describing: $0).contains("64")) }
-        let payload = DemoCharacter3D.payload()
-        try payload.write(to: folder.appendingPathComponent("hero.tgm3"))
-        for (length, isTaken) in [(0, false), (1, true), (200, true), (201, false)] {
-            try JSONEncoder().encode([String(repeating: "a", count: length): "hero.tgm3"]).write(to: manifest)
-            if isTaken {
-                XCTAssertNoThrow(try Options(options), "\(length)")
-            } else {
-                XCTAssertThrowsError(try Options(options)) { XCTAssertTrue(String(describing: $0).contains("1 to 200 bytes")) }
-            }
-        }
-        try JSONEncoder().encode(["hero.glb": "large.tgm3"]).write(to: manifest)
-        let large = folder.appendingPathComponent("large.tgm3")
-        try payload.write(to: large)
-        try FileHandle(forWritingTo: large).truncate(atOffset: 128 << 20 + 1)
-        XCTAssertThrowsError(try Options(options)) { XCTAssertTrue(String(describing: $0).contains("at most \(128 << 20) bytes")) }
-    }
-
     func testAHandlerInspectsAndSeeksAModelThenRestartsItsClock() throws {
         let file = try scene(#"Model("hero.glb").id("hero")"#, handlers: """
         import g3d

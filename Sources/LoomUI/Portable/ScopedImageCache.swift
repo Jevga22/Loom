@@ -268,16 +268,18 @@ public final class LoomScopedImageCache {
             }
         }
         candidates.removeAll()
-        if !small.isEmpty {
-            var ends = small.map { $0.candidate.image.bytesPerRow * $0.candidate.image.height }
-            let count = loom_image_regions(&ends, ends.count, LoomPurgeableImages.sharedRegionLimit)
-            var start = 0
-            for end in ends.prefix(count) {
-                let batch = small[start..<end]
-                let store = LoomPurgeableImages(copying: batch.map { ($0.candidate.image, $0.data) })
-                for (slice, item) in batch.enumerated() { record(item.candidate, store: store, slice: slice) }
-                start = end
+        var start = 0
+        while start < small.count {
+            var end = start + 1, bytes = small[start].candidate.image.bytesPerRow * small[start].candidate.image.height
+            while end < small.count {
+                let (next, overflow) = bytes.addingReportingOverflow(small[end].candidate.image.bytesPerRow * small[end].candidate.image.height)
+                if overflow || next > LoomPurgeableImages.sharedRegionLimit { break }
+                (bytes, end) = (next, end + 1)
             }
+            let batch = small[start..<end]
+            let store = LoomPurgeableImages(copying: batch.map { ($0.candidate.image, $0.data) })
+            for (slice, item) in batch.enumerated() { record(item.candidate, store: store, slice: slice) }
+            start = end
         }
         small.removeAll()
 

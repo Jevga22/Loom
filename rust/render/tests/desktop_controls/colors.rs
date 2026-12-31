@@ -323,3 +323,19 @@ fn an_explicitly_transparent_picker_keeps_its_drag() {
     screen.up(200., 50.);
     assert_eq!(screen.colors().len(), 2);
 }
+
+#[test]
+fn a_padded_picker_picks_as_one_with_a_margin() {
+    for right_to_left in [false, true] {
+        let picked = |frame: &str| {
+            let source = format!("ZStack(alignment: .topLeading) {{ ColorPicker(color: \"{BLUE}\"){frame}.onChange {{ emit(\"color\", newValue) }} }}.fillWidth().fillHeight()");
+            let mut screen = Screen::open(&source, loom_runtime::page::Surface { right_to_left, ..surface(400., 140.) });
+            screen.sweep(&[(200., 40.), (240., 30.)]);
+            screen.up(240., 30.);
+            screen.colors()
+        };
+        let padded = picked(".frame(width: 390, height: 132).padding(leading: 40, top: 10)");
+        assert!(!padded.is_empty());
+        assert_eq!(padded, picked(".frame(width: 350, height: 122).margin(leading: 40, top: 10)"), "{right_to_left}");
+    }
+}

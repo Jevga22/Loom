@@ -16,16 +16,18 @@ impl DropKinds {
     pub const FILES: Self = Self(1);
     pub const IMAGE: Self = Self(2);
     pub const TEXT: Self = Self(4);
+    pub const APP: Self = Self(8);
     pub const ALL: Self = Self(7);
-    const NAMES: [(&'static str, Self); 3] = [
+    const NAMES: [(&'static str, Self); 4] = [
         ("files", Self::FILES),
         ("image", Self::IMAGE),
         ("text", Self::TEXT),
+        ("app", Self::APP),
     ];
 
     pub fn bits(self) -> u8 { self.0 }
 
-    pub fn from_bits(bits: u8) -> Option<Self> { (bits & !Self::ALL.0 == 0).then_some(Self(bits)) }
+    pub fn from_bits(bits: u8) -> Option<Self> { (bits & !(Self::ALL.0 | Self::APP.0) == 0).then_some(Self(bits)) }
 
     pub fn is_empty(self) -> bool {
         self == Self::NONE
@@ -67,6 +69,7 @@ impl DropKinds {
             "files" | "file" => Self::FILES,
             "image" | "images" => Self::IMAGE,
             "text" | "string" => Self::TEXT,
+            "app" => Self::APP,
             _ => Self::NONE,
         }
     }

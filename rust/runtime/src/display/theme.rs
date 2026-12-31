@@ -80,6 +80,7 @@ impl Ink {
 #[derive(Clone)]
 pub struct Theme {
     pub dark: bool,
+    pub flat_glass: bool,
     pub compact: Option<crate::controls::segments::Compact>,
     tokens: Map<Cow<'static, str>, Rgba>,
     names: Map<Box<str>, Ink>,
@@ -231,6 +232,7 @@ impl Theme {
         }
         Self {
             dark,
+            flat_glass: false,
             compact: None,
             tokens,
             names: Map::default(),
@@ -244,6 +246,7 @@ impl Theme {
     pub fn new(dark: bool, tokens: HashMap<String, Rgba>) -> Self {
         Self {
             dark,
+            flat_glass: false,
             compact: None,
             tokens: tokens.into_iter().map(|(name, rgba)| (Cow::Owned(name), rgba)).collect(),
             names: Map::default(),
@@ -254,7 +257,7 @@ impl Theme {
         }
     }
 
-    pub(crate) fn with_palette(mut self, tokens: &HashMap<String, Rgba>) -> Self {
+    pub fn with_palette(mut self, tokens: &HashMap<String, Rgba>) -> Self {
         self.tokens
             .extend(tokens.iter().map(|(name, rgba)| (Cow::Owned(name.clone()), *rgba)));
         self.generation = THEMES.fetch_add(1, Ordering::Relaxed);
@@ -277,6 +280,7 @@ impl Theme {
         }
         Self {
             dark: self.dark,
+            flat_glass: self.flat_glass,
             compact: self.compact,
             tokens: next,
             names: Map::default(),
@@ -361,6 +365,21 @@ impl Theme {
 
     pub fn resolve_color(&self, name: &str) -> Option<Rgba> {
         self.resolved(&Color::or_clear(name)?, 0)
+    }
+
+    pub fn missing_colors(&self) -> impl Iterator<Item = &str> {
+        let unknown = self.names.iter().filter(|(_, ink)| **ink == Ink::UNKNOWN);
+        unknown.filter_map(|(name, _)| self.missing(&Color::parse(name)?))
+    }
+
+    fn missing<'a>(&self, color: &Color<'a>) -> Option<&'a str> {
+        match color {
+            Color::Token(name) => self.named(name).is_none().then_some(*name),
+            Color::Rgba(_) => None,
+            Color::Pair(pair) => self.missing(if self.dark { &pair.1 } else { &pair.0 }),
+            Color::Adjust(base, ..) => self.missing(base),
+            Color::Mix(pair, ..) => self.missing(&pair.0).or_else(|| self.missing(&pair.1)),
+        }
     }
 
     pub fn color_source(name: &str) -> Option<String> {

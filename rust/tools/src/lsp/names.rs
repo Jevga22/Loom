@@ -904,6 +904,27 @@ impl Names {
             .iter()
             .find(|r| r.range.start <= offset && offset <= r.range.end)
     }
+    pub(super) fn call_at(&self, start: usize) -> Option<&Reference> {
+        let at = self.references.partition_point(|r| r.range.start < start);
+        self.references.get(at).filter(|r| r.range.start == start)
+    }
+    pub(super) fn parameter(&self, owner: &Declaration, name: &str) -> Option<&Declaration> {
+        let indices = self.indices.get(canonical(name).as_ref())?;
+        let at =
+            indices.partition_point(|&i| self.declarations[i].range.start <= owner.range.start);
+        indices[at..]
+            .iter()
+            .map(|&i| &self.declarations[i])
+            .find(|d| self.parameters.get(&d.range.start) == Some(&owner.range.start))
+    }
+    pub(super) fn parameter_scope(&self, parameter: &Declaration) -> &[Reference] {
+        let end = parameter.scope.end.max(parameter.range.end);
+        let start = self
+            .references
+            .partition_point(|r| r.range.start < parameter.range.start);
+        let rest = &self.references[start..];
+        &rest[..rest.partition_point(|r| r.range.start < end)]
+    }
     pub(super) fn named(&self, name: &str) -> impl Iterator<Item = &Declaration> {
         self.indices
             .get(canonical(name).as_ref())

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 
 use crate::PropKey;
-use crate::{Value, json};
+use crate::{Record, Value, json};
 
 use crate::features::{self, Kind};
 
@@ -67,6 +67,11 @@ impl Library {
         let record = value.as_record().ok_or("a library manifest is a JSON object")?;
         let name = text(record.get("name"), "name")?;
         let summary = text(record.get("summary"), "summary").unwrap_or_default();
+        let sensitivity = |fields: &Record, name: &str| match fields.get("sensitive").and_then(Value::as_str) {
+            Some(kind) if !SENSITIVE.contains(&kind) => Err(format!("{name}: unknown sensitivity {kind}")),
+            kind => Ok(kind.map(str::to_owned)),
+        };
+        let whole = sensitivity(record, &name)?;
         let mut functions = Vec::new();
         for f in record.get("functions").and_then(Value::as_list).ok_or("functions must be a list")? {
             let f = f.as_record().ok_or("each function is a JSON object")?;
@@ -102,7 +107,7 @@ impl Library {
             };
             let return_type = f.get("returnType").and_then(Value::as_str).map(str::to_owned);
             let refusal = f.get("refusal").and_then(Value::as_str).map(str::to_owned);
-            let sensitive = f.get("sensitive").and_then(Value::as_str).map(str::to_owned);
+            let sensitive = sensitivity(f, &full)?.or_else(|| whole.clone());
             functions.push(Function {
                 name: full,
                 parameters,
@@ -156,6 +161,9 @@ pub struct Libraries {
     functions: HashMap<String, Function>,
     async_functions: HashMap<String, Function>,
 }
+
+const SENSITIVE: [&str; 8] =
+    ["signIn", "security", "sessions", "account", "secrets", "money", "developer", "connection"];
 
 pub const STANDARD: &str = include_str!("../libraries.jsonl");
 
@@ -292,5 +300,10 @@ mod tests {
             Library::from_manifest(text.replace("money", "cash").as_bytes()).unwrap_err(),
             "invalid function sensitivity cash"
         );
+        assert_eq!(Library::from_json(&text.replace("money", "cash")).unwrap_err(), "shop.pay: unknown sensitivity cash");
+        let whole = text.replacen("\"functions\"", "\"sensitive\":\"signIn\",\"functions\"", 1);
+        let of_the_library = Library::from_json(&whole).unwrap();
+        assert_eq!(of_the_library.functions[0].sensitive.as_deref(), Some("money"));
+        assert_eq!(of_the_library.functions[1].sensitive.as_deref(), Some("signIn"));
     }
 }

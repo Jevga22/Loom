@@ -107,7 +107,7 @@ impl<C: Compiler> ScreenResolver<C> {
     /// `componentsProblem`: why the user's `components.loom` is not used, or nil.
     pub fn components_problem(&self) -> Option<String> {
         let path = self.folder.components_path()?;
-        std::fs::metadata(&path).ok()?;
+        std::fs::symlink_metadata(&path).ok()?;
         let data = match self.folder.read_source(&path) {
             Ok(data) => data,
             Err(error) => return Some(error.to_string()),

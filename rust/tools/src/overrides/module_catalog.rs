@@ -431,10 +431,11 @@ pub fn source_text(data: &[u8], file_name: &str) -> Result<String, String> {
     if !file_name.to_lowercase().ends_with(".loom") {
         return Err("only .loom source files are accepted".into());
     }
+    const EXPECTED: &str = "expected UTF-8 Loom source of at most 1 MiB";
     if data.len() as u64 > SOURCE_BYTES {
-        return Err("bad source".into());
+        return Err(EXPECTED.into());
     }
-    String::from_utf8(data.to_vec()).map_err(|_| "bad source".into())
+    String::from_utf8(data.to_vec()).map_err(|_| EXPECTED.into())
 }
 
 #[cfg(test)]

@@ -266,7 +266,7 @@ fn slot_picture(
     seconds: f64,
     current: u32,
 ) -> HostPicture {
-    if let Some(image) = own_pictures::answer(name, [width, height], scale, current) {
+    if let Some(image) = own_pictures::answer(name, mode, [width, height], scale, current) {
         return image;
     }
     if let Some(resolve) = MEDIA.get().or_else(|| RESOLVE.get())
@@ -350,7 +350,7 @@ impl HostRequest {
     fn query(&self) -> CheckedPicture {
         let [width, height] = self.size;
         let epoch = ASSET_EPOCH.get();
-        let own = own_pictures::answer(self.name.to_str(), self.size, self.scale, self.current);
+        let own = own_pictures::answer(self.name.to_str(), self.mode.to_str(), self.size, self.scale, self.current);
         let image = own.or_else(|| MEDIA.get().filter(|_| self.slot).or_else(|| RESOLVE.get()).map(|resolve| {
             resolve(self.name.as_ref().into(), self.mode.as_ref().into(), width, height, self.scale, self.current)
         })).unwrap_or_default();
@@ -973,7 +973,7 @@ impl NamedPictures {
     }
 
     fn resolve_plain(&mut self, name: &str, theme: bool) -> Option<HostPicture> {
-        let mut image = own_pictures::answer(name, [0.; 2], 1., 0).unwrap_or_default();
+        let mut image = own_pictures::answer(name, "", [0.; 2], 1., 0).unwrap_or_default();
         self.owned.extend(ticket(image));
         if let Some(resolve) = RESOLVE.get() {
             let named = char_p::Box::try_from(name.to_owned()).ok()?;

@@ -2,6 +2,8 @@
 //! and `TableBlock+Editing` of the Swift editor have them. A table edit applies at the caret, and to a selection
 //! of rows or columns when there is one.
 
+use std::ops::Range;
+
 use crate::editor::Joins;
 use crate::positions::length;
 use crate::runs::slice;
@@ -35,6 +37,76 @@ const NEW_COLUMN: f64 = 100.;
 const MOST_ROWS: usize = 200;
 const MOST_COLUMNS: usize = 50;
 const DEFAULT_COLUMN: f64 = 120.;
+const MIN_COLUMN_WIDTH: f64 = 110.;
+const REVEAL_MARGIN: f64 = 16.;
+
+pub struct TableColumns {
+    edges: Vec<f64>,
+    width: f64,
+    max_scroll_x: f64,
+    scroll_x: f64,
+}
+
+impl Table {
+    pub fn layout_columns(&self, width: f64, scroll_x: f64) -> TableColumns {
+        let width = width.max(1.);
+        let border = if self.bordered { 1. } else { 0. };
+        let count = self.column_widths.len();
+        let available = (width - border * (count + 1) as f64).max(count as f64);
+        let total = self.column_widths.iter().sum::<f64>();
+        let mut edges = Vec::with_capacity(count + 1);
+        let mut x = border;
+        edges.push(x);
+        for &weight in &self.column_widths {
+            let column = if total > 0. { weight * (available / total) } else { available / count as f64 };
+            x += column.max(MIN_COLUMN_WIDTH) + border;
+            edges.push(x);
+        }
+        let max_scroll_x = (x - width).max(0.);
+        TableColumns { edges, width, max_scroll_x, scroll_x: scroll_x.max(0.).min(max_scroll_x) }
+    }
+}
+
+impl TableColumns {
+    pub fn scroll_x(&self) -> f64 {
+        self.scroll_x
+    }
+
+    pub fn column_range(&self, column: usize) -> Option<Range<f64>> {
+        let &[left, right, ..] = self.edges.get(column..)? else { return None };
+        let border = self.edges[0];
+        Some(left - self.scroll_x..right - border - self.scroll_x)
+    }
+
+    pub fn column_at(&self, x: f64) -> Option<usize> {
+        let (&border, ends) = self.edges.split_first()?;
+        let last = ends.len().checked_sub(1)?;
+        let hit = ends.partition_point(|end| end - border / 2. <= x + self.scroll_x);
+        Some(hit.min(last))
+    }
+
+    pub fn wheel(&mut self, delta_x: f64, delta_y: f64) -> bool {
+        if self.max_scroll_x > 0. && delta_x.abs() > delta_y.abs() {
+            self.scroll_x = (self.scroll_x - delta_x).clamp(0., self.max_scroll_x);
+            return true;
+        }
+        false
+    }
+
+    pub fn reveal(&mut self, column: usize) -> bool {
+        let Some(&[left, right, ..]) = self.edges.get(column..) else { return false };
+        let target = if left - REVEAL_MARGIN < self.scroll_x {
+            left - REVEAL_MARGIN
+        } else if right + REVEAL_MARGIN > self.scroll_x + self.width {
+            right + REVEAL_MARGIN - self.width
+        } else {
+            return false;
+        };
+        let before = self.scroll_x;
+        self.scroll_x = target.clamp(0., self.max_scroll_x);
+        self.scroll_x != before
+    }
+}
 
 struct Anchor {
     row: usize,
