@@ -2915,6 +2915,12 @@ pub fn page_shown(id: u64, host_time: f64) {
     }
 }
 
+pub fn wake_for_every_frame(id: u64) {
+    if let Some(handle) = find::<PageHandle>(id) && let Ok(mut guard) = handle.try_lock() && let Some(live) = guard.as_mut() {
+        live.page.wake_for_every_frame();
+    }
+}
+
 pub fn page_wait(id: u64, host_time: f64, turns: bool) -> Option<f64> {
     let handle = find::<PageHandle>(id)?;
     let mut guard = handle.try_lock().ok()?;

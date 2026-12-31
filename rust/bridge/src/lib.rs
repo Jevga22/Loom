@@ -30,7 +30,7 @@ pub use loom_runtime::{
 pub use page::{
     Hosted, PageFonts, PageStyle, PageText, PageTexts, TypingHost, effect_seen, letters_arrived,
     letters_measured, media_played, page_fonts, page_presented, page_shown, page_wait, picture_shown,
-    set_dictionary, set_page_texts, set_text_queries, set_typing_host, window_finger, window_pointer, window_scroll,
+    set_dictionary, set_page_texts, set_text_queries, set_typing_host, wake_for_every_frame, window_finger, window_pointer, window_scroll,
     with_detached_page, with_page_snapshot, with_painted_page, with_presented_page,
 };
 mod pixels;

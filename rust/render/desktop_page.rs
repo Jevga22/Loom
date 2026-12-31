@@ -2233,6 +2233,9 @@ impl DesktopPage {
         let page = Edges::frame(Frame { x: 0., y: 0., width: shown.width.into(), height: shown.height.into() }).device(scale, false);
         let clips = clips.iter().map(|clip| clip.moved_back(shift)).filter(|clip| clip.reaches(page));
         let scene = self.compose(handle, shown, split.hides(), pose, clips.clone())?;
+        if placing.zoom != 1. || !placing.is_on_grid(surface.scale) {
+            loom_bridge::wake_for_every_frame(handle);
+        }
         for part in 1..=if split.part == 0 { split.holds.checked_ilog2().unwrap_or(0) as usize } else { 0 } {
             if !split.holds(part) || part > 1 && !self.runs.1.has(part) {
                 self.others.iter_mut().skip(part - 1).take(1).for_each(|other| *other = Default::default());

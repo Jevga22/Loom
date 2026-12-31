@@ -11,7 +11,7 @@ use crate::model::Value;
 use crate::values::Values;
 use loom_motion::policy::{PausedLoop, repeats_forever};
 use loom_motion::transforms::{Affine, Matrix};
-use loom_motion::{KeyframeClock, KeyframeOptions, Property, Segments, Timing, Track};
+use loom_motion::{KeyframeClock, KeyframeOptions, Property, Segment, Segments, Timing, Track};
 use std::sync::Arc;
 
 const NAMES: [&str; 23] = [
@@ -733,6 +733,19 @@ impl Playing {
 
     pub fn is_paused(&self) -> bool {
         self.pause.is_paused()
+    }
+
+    pub(super) fn steady_width(&self, now: f64) -> Option<(f64, f64)> {
+        let time = self.pause.time(now);
+        let progress = self.progress(now)?;
+        let [Numbers { channel: Channel::Width, values, segments, .. }] = &*self.source.numbers else { return None };
+        let Segment { from, to, .. } = segments.sample(progress)?;
+        if !self.source.is_only_numbers() || self.is_paused() || from == to || segments.curve(from).is_some() {
+            return None;
+        }
+        let left = self.clock.wait(segments.keys()[to], time).filter(|left| *left > 0.)?;
+        let span = (segments.keys()[to] - segments.keys()[from]) * self.clock.duration();
+        Some(((values[to] - values[from]) / span, left)).filter(|(speed, _)| speed.is_finite() && *speed != 0.)
     }
 
     fn plays(&self, channel: Channel) -> bool {

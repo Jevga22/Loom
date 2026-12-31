@@ -44,6 +44,7 @@ const STILL: f64 = 0.3;
 pub(super) const UNSEEN: f64 = 0.001;
 const EARLY: f64 = 0.004;
 const CULL_MARGIN: f64 = 60.0;
+const PIXEL_TOLERANCE: f64 = 1. / 256.;
 
 pub fn next_frame(shown_at: f64, wake: f64) -> f64 {
     shown_at + if wake > FRAME { wake } else { wake.min(FRAME - EARLY) }
@@ -443,6 +444,7 @@ pub struct Scene {
     pure: std::ops::Range<usize>,
     due: f64,
     drawn: f64,
+    is_paced: bool,
     still_since: f64,
     pub(crate) hscrolls: Vec<u32>,
     order: Vec<u32>,
@@ -481,6 +483,13 @@ pub struct Scene {
 impl super::Display {
     pub fn request_animation_frame(&mut self) {
         if let Some(scene) = self.drawing_mut() && scene.next_wake().is_some() {
+            scene.due = scene.drawn;
+        }
+    }
+
+    pub fn wake_for_every_frame(&mut self) {
+        if let Some(scene) = self.drawing_mut() && scene.is_paced {
+            scene.wake = scene.wake.map(|wake| wake.min(FRAME));
             scene.due = scene.drawn;
         }
     }
@@ -1166,7 +1175,7 @@ impl Scene {
         self.visited.clear();
         self.kept_ranges.clear();
         self.paint_wake = None;
-        (self.wake, self.turns_at, self.field_wake, self.due) = (None, None, None, f64::INFINITY);
+        (self.wake, self.turns_at, self.field_wake, self.due, self.is_paced) = (None, None, None, f64::INFINITY, false);
     }
 }
 
@@ -3405,6 +3414,26 @@ impl Traversal<'_> {
         self.compose_layer_hint(e, scope, is_alone, has_effects, into);
     }
 
+    fn clip_wait(&self, e: u32, start: usize, scope: &Scope<'_>, into: &Scene) -> Option<f64> {
+        let Some(Command { element, step: Step::Group { effect: Effect::Clip(shell), end }, .. }) = into.commands.get(start) else { return None };
+        if *element != e || *end as usize != into.commands.len() || shell.radii != [0.; 4] || scope.shift().is_some()
+            || self.movers.lag != 0. || self.movers.tail != 0. || self.movers.clocks.above(&self.layout.tree, e)
+            || self.effects.get(&e).is_some_and(|fx| fx.anchor.is_some())
+        {
+            return None;
+        }
+        let motion = self.movers.motions.get(&e).filter(|motion| !motion.has_running_tracks())?;
+        let (speed, left) = motion.playing()?.steady_width(scope.stage()?.time)?;
+        let pixels = scope.grid().density().max(1.);
+        let edge = (shell.frame.x + shell.frame.width + self.scroll_slack(e, scope.grid())[0]) * pixels;
+        let way = if speed > 0. {
+            (edge - 1.5 * PIXEL_TOLERANCE).ceil() + 2. * PIXEL_TOLERANCE - edge
+        } else {
+            edge - (edge - 0.5 * PIXEL_TOLERANCE).ceil() + 1.
+        };
+        Some((way / (speed.abs() * pixels)).min(left).max(FRAME))
+    }
+
     fn compose_layer_hint(&mut self, e: u32, scope: &Scope<'_>, is_alone: bool, has_effects: bool, into: &mut Scene) {
         let node = self.layout.tree.n(e);
         let (kind, own, leaf) = (node.kind, node.frame, node.kids.count == 0);
@@ -3435,6 +3464,9 @@ impl Traversal<'_> {
                     into.breaks += 1;
                     return;
                 }
+                let rest = Some(wait).filter(|wait| *wait == FRAME).and_then(|_| self.clip_wait(e, start, scope, into));
+                into.is_paced |= rest.is_some();
+                let wait = rest.unwrap_or(wait);
                 into.wake = Some(into.wake.map_or(wait, |old| old.min(wait)));
             }
             return;

@@ -4931,7 +4931,11 @@ const HIDDEN_ROWS: &str = r##"VStack(spacing: 0) {
     }
 }.cornerRadius(12).clip()"##;
 
-fn open_words(document: &str, scale: f64, flags: u8) -> u64 {
+fn open_words(document: &str, scale: f64, flags: u8) -> u64 { open_scaled(document, [scale; 2], flags) }
+
+fn open_in_points(document: &str, scale: f64, flags: u8) -> u64 { open_scaled(document, [1., scale], flags) }
+
+fn open_scaled(document: &str, [factor, scale]: [f64; 2], flags: u8) -> u64 {
     let options = loom_compiler::Options {
         trust: loom_compiler::Trust::App, prelude: None, libraries: &loom_compiler::libraries::Libraries::standard(),
         resolver: None, source_id: None, lints: false, pixels: false,
@@ -4939,7 +4943,8 @@ fn open_words(document: &str, scale: f64, flags: u8) -> u64 {
     let bytes = loom_compiler::compile(document, &options).unwrap().document.encoded().unwrap();
     let measurements: Vec<_> = (0..4).flat_map(|at| [100., 200.].map(|width| (at, width, 80., 20.))).collect();
     let renders_frames = 4096;
-    let config = super::tests::text_page_config(scale, i64::from(flags) | renders_frames, "private", &measurements);
+    let mut config = super::tests::text_page_config(scale, i64::from(flags) | renders_frames, "private", &measurements);
+    config[42..50].copy_from_slice(&factor.to_le_bytes());
     let page = loom_bridge::loom_page_open(bytes.as_ptr(), bytes.len(), 2, config.as_ptr(), config.len());
     assert_eq!(page.state, 0);
     page.id
@@ -5138,6 +5143,45 @@ fn a_mark_moves_without_the_page_and_matches_full_frames() {
             assert!(shown.iter().flatten().zip(whole.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= slack), "scale {scale}, {at:?}, {document}");
             assert_eq!(is_staged, at[3] != 1., "scale {scale}, {document}");
         }
+    }
+}
+
+#[test]
+fn a_growing_clip_wakes_the_page_once_for_every_pixel() {
+    let _guard = exclusive();
+    let document = r##"ZStack(alignment: .topLeading) {
+        ZStack(alignment: .topLeading) { Rect().fill("#ff4040").frame(width: 100, height: 20) }.frame(width: 100, height: 20).clip()
+            .keyframes(width: [0, 100], duration: 12.5, curve: "linear", since: 10)
+    }.frame(width: 110, height: 30)"##;
+    let time = |step: u32| 10.001 + f64::from(step) / 60.;
+    let pass = |stand: &mut Stand, time: f64| {
+        let before = TEST_TIME.replace(Some(time)).unwrap();
+        stand.cx.advance_clock(Duration::from_secs_f64(time - before) + Duration::from_micros(1));
+        stand.cx.run_until_parked();
+        stand.tick(RequestFrameOptions::default());
+    };
+    for (scale, x) in [(1., 8.), (1.5, 8.), (2., 7.5), (1., 7.5)] {
+        let page = Page { open: open_in_points, document, at: [x, 4., 1., 1.], ..PAGE };
+        let mut stand = PageStand::new(page, scale);
+        pass(&mut stand.0, time(1));
+        let before = ADVANCED.get();
+        let shown: Vec<_> = (2..=121).map(|step| {
+            pass(&mut stand.0, time(step));
+            (step, stand.0.pixels())
+        }).collect();
+        let passes = ADVANCED.get() - before;
+        drop(stand);
+        if (x * scale).fract() != 0. {
+            assert!(passes > 50, "{passes}");
+            continue;
+        }
+        assert!((15. * scale..=18. * scale).contains(&(passes as f32)), "scale {scale}: {passes}");
+        for (step, image) in shown.iter().step_by(3) {
+            let mut whole = PageStand::new(page, scale);
+            pass(&mut whole.0, time(*step));
+            assert!(whole.0.pixels() == *image, "step {step}, scale {scale}");
+        }
+        assert!(shown[0].1 != shown[119].1, "scale {scale}");
     }
 }
 

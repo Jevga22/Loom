@@ -1797,6 +1797,10 @@ impl<'doc> Page<'doc> {
         Some((thumb.position(time), controls.step_wake(time)))
     }
 
+    pub fn wake_for_every_frame(&mut self) {
+        self.display.wake_for_every_frame();
+    }
+
     pub fn schedule_without(&self, turns: bool) -> (bool, f64) {
         let (immediate, frame, due) = self.schedule(turns);
         (immediate || frame, due)

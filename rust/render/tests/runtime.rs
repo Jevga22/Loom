@@ -4188,6 +4188,54 @@ fn a_ring_that_moves_slowly_asks_for_a_frame_only_when_it_has_moved() {
 }
 
 #[test]
+fn a_clip_that_grows_evenly_asks_for_a_frame_only_when_its_edge_covers_the_next_pixel() {
+    use loom_runtime::{display::{Effect, Step}, page::{Page, Surface}};
+
+    let source = |width: &str, motion: &str| format!(r##"ZStack(alignment: .topLeading) {{
+        ZStack(alignment: .leading) {{ Rect().frame(width: 60, height: 12).fill("#ff0000") }}
+            .frame(width: 60, height: 12, alignment: .leading).clip()
+            .keyframes(width: {width}, duration: 8, {motion}) }}.fillWidth().fillHeight()"##);
+    let surface = |now: f64, backing: f64| Surface { grid: Grid { backing, ..Grid::default() }, ..beat(now) };
+    let look = |page: &mut Page<'_>, now: f64, backing: f64| {
+        let shot = page.step(&[], &[], surface(now, backing), &mut Room).unwrap();
+        let scene = shot.display.drawing().unwrap();
+        let edge = scene.commands.iter().find_map(|command| match &command.step {
+            Step::Group { effect: Effect::Clip(shell), .. } => Some(shell.frame.x + shell.frame.width),
+            _ => None,
+        });
+        (scene.next_wake(), edge)
+    };
+    let open = |source: &str| Page::open_bytes(compiled(source).leak(), Trust::App, &[], &[], beat(1.), &mut Room).unwrap();
+    for (width, backing) in [("[0, 40]", 1.), ("[0, 40]", 1.5), ("[0, 40]", 2.), ("[40, 0]", 1.), ("[40, 0]", 2.)] {
+        let source = source(width, "curve: \"linear\"");
+        let (mut page, mut each) = (open(&source), open(&source));
+        let (mut now, mut frames) = (1.02, 0);
+        while let (Some(wait), edge) = look(&mut page, now, backing) {
+            let edge = edge.unwrap_or(0.);
+            assert!(wait >= 1. / 60. - 1e-9, "{wait}");
+            let covers = |edge: f64| (edge * backing - 1. / 256.).ceil();
+            if wait > 1.01 / 60. {
+                let (_, last) = look(&mut each, now + wait - 3e-3, backing);
+                assert_eq!(covers(last.unwrap_or(0.)), covers(edge), "{width} x{backing} at {now} for {wait}");
+            }
+            (now, frames) = (now + wait, frames + 1);
+        }
+        assert!((8.98..9.05).contains(&now), "{width} x{backing}: {now}");
+        assert!((39. * backing..=43. * backing).contains(&f64::from(frames)), "{width} x{backing}: {frames}");
+    }
+    for (width, motion) in [("[0, 40]", "curve: \"easeOut\""), ("[0, 40]", "curve: \"linear\", opacity: [0, 1]")] {
+        assert_eq!(look(&mut open(&source(width, motion)), 2.03, 1.).0, Some(1. / 60.), "{motion}");
+    }
+    let round = source("[0, 40]", "curve: \"linear\"").replace(".clip()", ".cornerRadius(6).clip()");
+    assert_eq!(look(&mut open(&round), 2.03, 1.).0, Some(1. / 60.));
+
+    let (wait, edge) = look(&mut open(&source("[0, 40]", "curve: \"linear\", repeat: 1.125")), 9.625, 1.);
+    assert!((edge.unwrap() - 3.125).abs() < 1e-9 && (wait.unwrap() - (0.875 + 1. / 128.) / 5.).abs() < 1e-9, "{wait:?}");
+    let (wait, _) = look(&mut open(&source("[10.003906375, 11.003906375]", "curve: \"linear\"")), 1., 1.);
+    assert!(wait.unwrap() < 0.04, "{wait:?}");
+}
+
+#[test]
 fn a_gradient_that_changes_its_size_or_its_colours_stays_with_the_page() {
     use loom_runtime::page::Page;
 
