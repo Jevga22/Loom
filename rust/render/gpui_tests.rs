@@ -1619,6 +1619,43 @@ fn the_windowless_inset_shadow_agrees_with_the_native_window() {
 
 
 #[test]
+fn a_picture_that_plays_between_fading_edges_changes_without_its_page() {
+    use crate::desktop::{glass::{loom_glass_supported, set_window_effects}, stage as host};
+    let _guard = media::tests::exclusive();
+    let effects = loom_glass_supported();
+    set_window_effects(true);
+    let window = Frame { x: 0., y: 0., width: 200., height: 200. };
+    let surface = Surface { width: 200., height: 200., scale: 1., effects: true };
+    let quad = |frame, color| Quad { shape: BoxShape { frame, ..Default::default() }, color, ..Default::default() };
+    let stops = [(0., 0), (0.2, 0xff), (0.8, 0xff), (1., 0)].map(|(at, color)| ColorStop { at, color });
+    let edges = Quad { gradient: Some(Gradient { angle: 180., stops: TableRange { start: 0, count: 4 } }), ..quad(window, 0) };
+    let layers = [Layer::Mask { bounds: window, content: 3 }];
+    let commands = [Command::Group { layer: 0, children: 4 }, Command::Quad(0), Command::Picture(0), Command::Quad(1), Command::Quad(2)];
+    let mut capture = Capture::open(200., 200., 1.).unwrap();
+    for (case, (y, over, tint, plays)) in [(90., 150., None, true), (20., 150., None, false), (90., 100., None, true), (90., 20., None, false), (90., 150., Some(0x204060ff), false)].into_iter().enumerate() {
+        let handle = media::loom_image_create();
+        let frame = Frame { x: 80., y, width: 40., height: 40. };
+        let pictures = [Picture { handle, time: 0., shape: BoxShape { frame, ..Default::default() }, image: frame, tint, opacity: 1., grows: 1. }];
+        let quads = [quad(Frame { x: 20., y: 10., width: 160., height: 180. }, 0x3390ecff), quad(Frame { x: 90., y: over, width: 100., height: 40. + (100. - over).max(0.) }, 0x20c040ff), edges];
+        let list = DisplayList { commands: &commands, quads: &quads, pictures: &pictures, layers: &layers, stops: &stops, ..Default::default() };
+        let mut presenter = Presenter::default();
+        let shown = [(200, false), (90, plays), (200, plays)].map(|(blue, plays)| {
+            let bytes = [blue, 40, 20, 255].repeat(40 * 40);
+            assert!(media::loom_image_push_rows(handle, 40, 40, 160, Some(bytes.as_slice().into())));
+            let revision = Revision { session: 240 + case as u64, display: 1, resources: media::loom_image_stamp(handle).into() };
+            host::begin(host::rect(0., 0., 200., 200.), 1.);
+            presenter.update(surface, revision, list).unwrap();
+            host::end();
+            assert_eq!(!presenter.grouped_images.contains(&handle), plays, "picture at {y}, cover at {over}");
+            capture.render(revision, list).unwrap().unwrap().into_raw()
+        });
+        assert!((shown[0] != shown[1] || tint.is_some()) && shown[0] == shown[2], "picture at {y}, cover at {over}");
+        media::loom_image_close(handle);
+    }
+    set_window_effects(effects);
+}
+
+#[test]
 fn the_windowless_large_tinted_picture_agrees_with_the_native_window() {
     use loom_render::software::paint_with_pictures;
     let _guard = media::tests::exclusive();

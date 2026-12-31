@@ -138,7 +138,8 @@ impl Marks {
     pub(super) fn close_group(batch: &mut Batch<'_>, (from, start): ([usize; 5], usize), close: impl FnOnce() -> bool) -> bool {
         let inside = count();
         let closed = close();
-        if count() != inside + 1 {
+        let is_last = stage(|s| matches!(s.frame.items.last(), Some(Item { shape: Shape::Group(..), .. })));
+        if count() != inside + 1 || !is_last {
             shift_wholes(batch, start, None);
             batch.marks.drop_layer(from);
         }

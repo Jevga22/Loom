@@ -263,6 +263,29 @@ impl Stage {
         true
     }
 
+    pub(super) fn play_masked(&mut self) -> bool {
+        let plays = self.can_play_in(true);
+        if plays && let Some(open) = self.groups.last_mut() { open.plays = true; }
+        plays
+    }
+
+    pub(super) fn retain_grouped(&self, textures: &mut std::collections::HashSet<u32>) {
+        if textures.is_empty() { return; }
+        let (mut free, mut grouped, mut depth) = (std::collections::HashSet::new(), std::collections::HashSet::new(), 0);
+        for item in &self.frame.items {
+            depth = super::cycle::depth_after(std::slice::from_ref(item), depth);
+            let mut shape = &item.shape;
+            while let Shape::Masked(inner, _) = shape { shape = inner; }
+            match shape {
+                Shape::Image(draw) if depth == 0 && matches!(item.shape, Shape::Image(_)) => { free.insert(draw.data.id); }
+                Shape::Image(draw) => { grouped.insert(draw.data.id); }
+                Shape::Row(row, _) => grouped.extend(row.pictures.iter().copied()),
+                _ => {}
+            }
+        }
+        textures.retain(|texture| crate::desktop::media::still(*texture).is_none_or(|data| grouped.contains(&data.id) || !free.contains(&data.id)));
+    }
+
     pub(super) fn holds_picture(&self, start: usize, texture: u32) -> bool {
         let Some(picture) = crate::desktop::media::still(texture) else { return true };
         self.frame.items.iter().skip(start).any(|item| item.shape.holds_picture(picture.id))
@@ -429,7 +452,11 @@ impl Parts {
 
 impl Stage {
     pub(super) fn can_play(&self) -> bool {
-        let is_masked = !self.keeps_groups() && matches!(&self.groups[..], [open] if open.kept == 1);
+        self.can_play_in(!self.keeps_groups())
+    }
+
+    fn can_play_in(&self, mask: bool) -> bool {
+        let is_masked = mask && matches!(&self.groups[..], [open] if open.kept == 1);
         self.is_painting && !self.parts.is_open() && self.layering.fades.is_empty() && (self.groups.is_empty() || is_masked) && !self.layers.is_open() && self.blend.is_none() && self.stops.is_empty()
     }
 
@@ -1022,7 +1049,8 @@ impl Scene {
         let Shape::Image(draw) = &mut item.shape else { return None };
         let previous = draw.bounds;
         if change != [0.; 4] {
-            if draw.bounds != draw.image || !change.iter().all(|v| v.is_finite() && v.abs() < 1_000_000.) { return None; }
+            let is_masked = frame.items[..index].iter().any(|item| matches!(item.shape, Shape::Group(super::Group::Mask, _)));
+            if is_masked || draw.bounds != draw.image || !change.iter().all(|v| v.is_finite() && v.abs() < 1_000_000.) { return None; }
             let [dx, dy, dw, dh] = change;
             let rect = &mut draw.image;
             rect.origin += gpui::point(gpui::px(dx), gpui::px(dy));

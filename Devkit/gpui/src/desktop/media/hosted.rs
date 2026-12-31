@@ -10,6 +10,16 @@ fn hosted(items: &mut [Media], id: u32) -> Option<&mut Media> {
     items.get_mut(id.wrapping_sub(1) as usize).filter(|media| media.handle == HANDLE)
 }
 
+#[cfg(feature = "desktop")]
+pub(super) fn set_playing(id: u32) {
+    STORE.with_borrow_mut(|s| s.items.get_mut(id.wrapping_sub(1) as usize).into_iter().for_each(|media| media.plays = true));
+}
+
+#[cfg(feature = "desktop")]
+pub fn is_playing(id: u32) -> bool {
+    STORE.with_borrow(|s| s.items.get(id.wrapping_sub(1) as usize).is_some_and(|media| media.plays || media.handle == HANDLE && media.tick > 1))
+}
+
 #[ffi_export]
 pub fn loom_image_create() -> u32 {
     STORE.with_borrow_mut(|s| {

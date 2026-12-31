@@ -209,7 +209,7 @@ fn full_rows(mask: &Item, stops: &[Stop], scale: f32) -> Option<Bounds<Pixels>> 
     let rows = stops.get(*start as usize..)?.get(..usize::from(*len))?.windows(2).filter(|pair| pair.iter().all(|(_, color)| color.a >= 1.));
     let (up, down) = rows.map(|pair| (row(pair[0].0).min(row(pair[1].0)), row(pair[0].0).max(row(pair[1].0)))).max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
     let (up, down) = ((up * scale).ceil() / scale, (down * scale).floor() / scale);
-    (up < down).then(|| rect(left, up, right - left, down - up).intersect(&mask.clip))
+    (up < down).then(|| rect(left, up, right - left, down - up).intersect(bounds).intersect(&mask.clip))
 }
 
 fn is_exact(item: &Item, scale: f32) -> bool {
@@ -303,14 +303,16 @@ pub(in crate::desktop::stage) fn split_fade(s: &mut Stage, start: usize) -> bool
     true
 }
 
-pub(in crate::desktop::stage) fn lift_full(s: &mut Stage, start: usize) {
+pub(in crate::desktop::stage) fn lift_full(s: &mut Stage, start: usize, plays: bool) {
     let turns = |item: usize| item > start;
-    if s.preparing.is_some() || s.layers.mixed.is_some_and(turns) || !s.frame.cycles.iter().map(|c| c.item).chain(s.frame.arcs.iter().map(|a| a.item)).any(turns) { return; }
-    let Some([_, content @ .., _, mask, _]) = s.frame.items.get(start..) else { return };
+    if s.preparing.is_some() || s.layers.mixed.is_some_and(turns) { return; }
+    if !plays && !s.frame.cycles.iter().map(|c| c.item).chain(s.frame.arcs.iter().map(|a| a.item)).any(turns) { return; }
+    let Some([_, content @ .., Item { shape: Shape::Group(Layer::Keep { .. }, _), .. }, mask, _]) = s.frame.items.get(start..) else { return };
     let Some(full) = full_rows(mask, &s.frame.stops, s.scale) else { return };
     let (mut lifted, mut left): (Vec<usize>, Vec<Bounds<Pixels>>) = Default::default();
     for (at, item) in (start + 1..start + 1 + content.len()).zip(content).rev() {
-        if matches!(item.shape, Shape::Group(..)) || left.len() == MAX_PIECES { return; }
+        let reads_below = matches!(item.shape, Shape::Group(..) | Shape::Backdrop(_) | Shape::Glass(_) | Shape::Blend(..) | Shape::Pattern(_));
+        if reads_below || left.len() == MAX_PIECES { break; }
         let area = drawn(item).map(|area| whole_pixels(area, s.scale));
         if area.is_some_and(|area| area.is_contained_within(&full) && !left.iter().any(|left| left.intersects(&area))) {
             lifted.push(at);

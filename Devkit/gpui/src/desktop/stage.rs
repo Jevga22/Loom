@@ -340,6 +340,7 @@ struct OpenGroup {
     bounds: Bounds<Pixels>,
     kept: usize,
     start: usize,
+    plays: bool,
 }
 
 #[derive(Default)]
@@ -1667,7 +1668,7 @@ pub fn loom_group_begin(x: f32, y: f32, w: f32, h: f32, clears: bool) -> bool {
         s.replay.cut(&bounds, &clip);
         let bounds = bounds.intersect(&s.inner_clip(clip));
         s.clips.push(bounds);
-        s.groups.push(OpenGroup { bounds, kept: 1, start: s.frame.items.len() });
+        s.groups.push(OpenGroup { bounds, kept: 1, start: s.frame.items.len(), plays: false });
         s.frame.items.push(Item { clip: bounds, shape: Shape::Group(Group::Keep { clears }, bounds), curve: CornerCurve::Circular });
         true
     })
@@ -1689,7 +1690,7 @@ pub fn loom_group_end(kind: u32, opacity: f32) -> bool {
         let Some(group) = Group::finish(kind, finite(opacity).clamp(0., 1.)) else { return false };
         let Some(open) = s.groups.last_mut().filter(|open| open.kept >= group.reads()) else { return false };
         open.kept -= group.reads();
-        let (bounds, start, is_done) = (open.bounds, open.start, open.kept == 0);
+        let (bounds, start, plays, is_done) = (open.bounds, open.start, open.plays, open.kept == 0);
         if is_done {
             s.groups.pop();
             s.clips.pop();
@@ -1700,7 +1701,7 @@ pub fn loom_group_end(kind: u32, opacity: f32) -> bool {
             s.parts.lose(start);
         }
         if is_done && s.keeps_groups() && matches!(group, Group::Mask) {
-            soft::lift_full(s, start);
+            soft::lift_full(s, start, plays);
         }
         let is_flat = match group {
             _ if is_split || !is_done || s.keeps_groups() => true,

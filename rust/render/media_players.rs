@@ -131,6 +131,7 @@ impl MediaPlayers {
                 cycle.reports = true;
                 self.loops.push((image.id, cycle));
             }
+            if streamed { super::hosted::set_playing(image.id); }
             if in_view && let Some(slot) = self.reserved.get_mut(&element) {
                 let mut cycle = frame_pictures::ResidentLoop::new(self.owner, element);
                 if slot.fade(&mut cycle, name, [width, height]) {
@@ -162,6 +163,7 @@ impl MediaPlayers {
         slot.shown = true;
         let image = slot.picture.slot(size);
         if image.id != 0 {
+            super::hosted::set_playing(image.id);
             let mut cycle = frame_pictures::ResidentLoop::new(self.owner, element);
             if outline {
                 cycle.outline = slot.picture.0;

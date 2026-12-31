@@ -992,6 +992,7 @@ pub(super) fn drawing(
     }
     batch.remaining = nested.remaining;
     batch.grouped_images.get_mut().extend(nested.grouped_images.into_inner());
+    batch.masked_images.get_mut().extend(nested.masked_images.into_inner());
     batch.wholes.append(&mut nested.wholes);
     Ok(())
 }

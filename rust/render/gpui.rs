@@ -439,6 +439,9 @@ impl Presenter {
         }
         if let Some(recovery) = batch.recovery { self.recovery = recovery; }
         self.grouped_images = batch.grouped_images.into_inner();
+        let mut masked_images = batch.masked_images.into_inner();
+        stage(|s| s.retain_grouped(&mut masked_images));
+        self.grouped_images.extend(masked_images);
         let mut effect_frames = batch.effect_frames;
         let (sources, swapped, is_refused) = (batch.sources, batch.swapped, batch.is_refused.get());
         let window_tracks = batch.window_tracks;
@@ -615,6 +618,7 @@ struct Turn {
 
 struct Batch<'a> {
     grouped_images: std::cell::RefCell<std::collections::HashSet<u32>>,
+    masked_images: std::cell::RefCell<std::collections::HashSet<u32>>,
     effect_frames: Vec<Arc<EffectFrames>>,
     vector_revision: Option<(u64, u64)>,
     kept: Option<scene_batch::KeptWalk<'a>>,
@@ -684,6 +688,7 @@ impl<'a> Batch<'a> {
     fn new(list: DisplayList<'a>, effects: bool) -> Self {
         Self {
             grouped_images: Default::default(),
+            masked_images: Default::default(),
             effect_frames: Vec::new(),
             #[cfg(feature = "capture")]
             retrying: false,
@@ -1064,8 +1069,11 @@ impl<'a> Batch<'a> {
     fn picture(&self, mut p: Picture, opacity: f64) -> Result<(), Error> {
         #[cfg(feature = "capture")]
         crate::desktop::window::painted_image(p.handle, p.image, opacity * f64::from(p.opacity));
-        if p.handle != 0 && (opacity != 1. || p.opacity != 1. || self.blend.is_some() || !stage(|s| s.can_play())) {
-            self.grouped_images.borrow_mut().insert(p.handle);
+        let is_mixed = opacity != 1. || p.opacity != 1. || self.blend.is_some();
+        if p.handle != 0 && (is_mixed || !stage(|s| s.can_play())) {
+            let is_lifted = !is_mixed && p.tint.is_none() && media::is_playing(p.handle) && stage(|s| s.play_masked());
+            let images = if is_lifted { &self.masked_images } else { &self.grouped_images };
+            images.borrow_mut().insert(p.handle);
         }
         if self.depth != 0 {
             let scale = stage(|s| f64::from(s.scale));
