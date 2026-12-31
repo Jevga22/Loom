@@ -4221,6 +4221,33 @@ fn a_mark_that_plays_on_its_own_shows_what_a_page_drawn_at_that_moment_shows() {
 }
 
 #[test]
+fn a_view_squeezed_to_nothing_leaves_nothing_that_plays() {
+    use loom_runtime::{display::Step, model::SlotId, page::Page, session::{Event, Input}};
+
+    let light = r##"Circle().fill("#000000").frame(width: 10, height: 10).keyframes(opacity: [1, 0.2], duration: 0.8, repeat: true, autoreverse: true)"##;
+    let sparks = r##"Particles(count: 12, colors: ["#000000"]).frame(width: 40, height: 40).cornerRadius(15).clip()"##;
+    for mark in [light, sparks] {
+        let source = format!(r##"state size = 0.0
+            ZStack(alignment: .topLeading) {{
+                ZStack {{ {mark} }}.scale(size)
+                Rect().fill("#ff0000").frame(width: 30, height: 30)
+                Rect().fill("#0000ff").frame(width: 60, height: 10).margin(top: 45)
+            }}.fillWidth().fillHeight()"##);
+        let bytes = compiled(&source);
+        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], beat(1.), &mut Room).unwrap();
+        for (size, now) in [(0., 1.2), (1., 1.4), (0., 1.6)] {
+            page.step(&[Event::Set(SlotId(0), Input::Double(size))], &[], beat(now), &mut Room).unwrap();
+            let shot = page.step(&[], &[], beat(now + 0.1), &mut Room).unwrap();
+            let scene = shot.display.drawing().unwrap();
+            let played = (0..scene.commands.len()).filter(|&at| scene.playing_at(at).is_some()).count();
+            assert_eq!(played, size as usize, "{mark} at {size}");
+            let tail = &scene.commands[scene.commands.len() - 2..];
+            assert!(tail.iter().all(|command| matches!(command.step, Step::Fill { .. })), "{mark} at {size}");
+        }
+    }
+}
+
+#[test]
 fn a_ring_that_moves_slowly_asks_for_a_frame_only_when_it_has_moved() {
     use loom_runtime::{display::Step, model::SlotId, page::Page, session::{Event, Input}};
 

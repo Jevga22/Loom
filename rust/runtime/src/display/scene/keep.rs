@@ -402,6 +402,8 @@ impl Scene {
         while self.arcs.pop_if(|known| known.0 >= at as usize).is_some() {}
         while self.dust_loops.pop_if(|known| known.0 >= at as usize).is_some() {}
         while self.picture_turns.pop_if(|known| known.0 >= at as usize).is_some() {}
+        while self.playing.pop_if(|known| known.0 >= at as usize).is_some() {}
+        while self.fade_turns.pop_if(|known| known.0 >= at as usize).is_some() {}
         while self.kept_ranges.pop_if(|kept| kept.first + kept.count > at).is_some() {}
     }
 
