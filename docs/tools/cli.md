@@ -57,8 +57,8 @@ On its own, `loomc` runs the engine's profile: no prelude components, only engin
 | `loomc shot <screen> [--scenario name] [--dark] [--rtl] out.png` | Renders the view at 2× and reports the path, dimensions, scenario and theme. `--rtl` lays out the screenshot right to left. Use `loomc shot <screen> --all <dir> [--rtl]` to render the default and every named scenario. A scenario that sets a theme is rendered once; the others are rendered in light and dark. Files are named `<screen>-<scenario>[-dark][-rtl].png`; only the automatic dark variant gets `-dark`. |
 | `loomc tree <screen> [--scenario name]` | Prints every element after the scenario's actions: kind, id, frame in viewport points and text, indented by depth, and `tappable` when a tap reaches it. With `--json`, the same as records. |
 | `loomc bench <screen> [--runs N] [--fixture file.mock.json] [--output file.json] [--snapshots dir]` | Rust measures each screen as it opens, settles, updates and scrolls. The Mac host can also save day and night pictures. In Debug or with `LOOM_BENCH=1`, it samples process instructions, cycles, energy and live heap blocks around the entire request. The Rust command on a Mac always samples the process instructions. Compare reports with the same backend and run count. |
-| `loomc profile <screen> [--scenario name] [--top N]` | Measures synchronous opening, updating and eight fixed 37 pt scroll steps with a process instruction counter, then prints the functions that took the evaluation time in each phase and any runtime errors with their Loom stack. `--json` exports everything. See [Profiling a document](#profiling-a-document). |
-| `loomc run <screen> [--scenario name] --journal out.json` | The Rust CLI opens the view, replays the scenario's actions, and writes a bounded, ordered runtime journal. Runtime errors are journal `error` entries with their Loom stack, and the command prints them. |
+| `loomc profile <screen> [--scenario name] [--top N]` | Measures synchronous opening, updating and eight fixed 37 pt scroll steps with a process instruction counter, then prints the functions that took the evaluation time in each phase. `--json` exports everything. See [Profiling a document](#profiling-a-document). |
+| `loomc run <screen> [--scenario name] --journal out.json` | The Rust CLI opens the view, replays the scenario's actions, and writes a bounded, ordered runtime journal. Runtime errors are journal `error` entries, and the command prints them. |
 | `loomc find <visible text> --repo <path>` | Matches the host's English strings and localization keys, then shows referring Loom files, Swift hosts and library candidates. The search ranks prefix matches first, then matches with all words in the key, then matches that also need the value. Within each group shorter keys come first, with ties sorted by key. It needs a repository and a host profile whose tooling names the strings file and host sources. |
 | `loomc docs [topic]` | Lists topics or prints the requested topic. `loomc docs Toggle` prints one entry, `loomc docs lists sticky` one section, `loomc docs search scroll bottom` the lines that contain every word, in any order. With `--repo`, `loomc docs cli` prints that checkout's copy of this guide. |
 
@@ -117,7 +117,7 @@ Commands that open a page show it in the project's exported theme. The folder is
 
 Set `LOOM_SHOT_TREE=1` to write the captured element tree to `<output>.json` and its layout findings to `<output>.layout`. This also works with `--all`, with two reports beside each PNG.
 
-A desktop-tools build of `loom-tools` can put several variants on one labeled PNG sheet. Pass a screen path, or a component like `@Badge` from the catalog in `--profile`, followed by a variant array or JSON file and a PNG destination.
+A desktop-tools build of `loom-tools` can put several variants on one labeled PNG sheet. Pass a screen path, or a component like `@Badge` from the catalog in `--profile`, followed by a variant array or JSON file and an optional PNG destination. Without a destination, the JSON report includes the PNG as Base64, up to 2 MiB before encoding.
 
 ```bash
 loom-tools previews screen.loom '[{"label":"Comparison","theme":"both"}]' sheet.png --json
@@ -170,21 +170,9 @@ update: 12 evaluations, 1176 function calls, 2.353 ms evaluating
 - The profiler runs every expression in the bytecode interpreter, so function boundaries stay visible; the optimized tiers (expression trees, kernels, fused code) are off while it records. Absolute times are higher than in a normal run: compare shares and counts, and use the instruction-counter lines for the real cost.
 - `--top N` sets how many rows each table prints (default 15). `--json` prints the whole report, with every row, as JSON (`functions[].rows[]` with `name`, `kind`, `site`, `calls`, `evaluations`, `selfMs`, `totalMs`).
 
-In code, attach a `LoomProfiler` to a runtime: `LoomRustSession(document:…, profiler:)`, `LoomUIContext.profiler` for a `LoomView`, or set `runtime.profiler` at any time. `profiler.report(document, label:)` returns the table, `reset()` starts a new interval and `runtime.profiler = nil` detaches it. A detached profiler costs one branch per evaluation and per function call and allocates nothing.
+## Errors with a place in the document
 
-## Runtime errors and Loom stacks
-
-Expressions don't throw: when one runs past the instruction limit, the value stack limit or the call depth limit (32 nested calls), it evaluates to `null`. With a profiler attached (`loomc profile`, `loomc run`, the editor's **Record live**), the runtime records each such error with the Loom stack at the moment it happened, innermost first:
-
-```text
-call depth limit
-    at deep (farm.loom:4:6) with 8
-    at deep (farm.loom:4:6) with 9
-    … 31 more calls of deep
-    at text.text (farm.loom:14:5)
-```
-
-Each frame is a function or lambda with its declaration site and its first four arguments, then the view property that started the evaluation and the component calls that produced that view (`at Field (farm.loom:13:5)`), outermost last. Argument values that match a secure field are redacted. Frame, action and state limits (`frame instruction limit`, `action instruction limit`) are reported with the expression that hit them. `LoomProfiler.faults` keeps the last 64; `onFault` is called for each.
+Expressions don't throw: when one runs past the instruction limit, the value stack limit or the call depth limit (32 nested calls), it evaluates to `null`.
 
 Compile errors in `loomc check` and `loomc <file.loom>` print the line with a caret under the column. A long line, such as a long one-line expression, is cut to a window around the column:
 
@@ -198,7 +186,7 @@ long.loom:2:769 unknown function bogus
 
 ## Profile and journal in the editor
 
-Choose a scenario from the preview toolbar. **Live state** restores the editor's initial host state. **Profile → Measure preview** produces the same open, update, and scroll report as the CLI, at the current preview size, with the function tables. **Record live** attaches a profiler to the live preview: interact with it (play the game, scroll, type), then press **Stop recording** to see which functions and properties took the time while you used it. Runtime errors during a recording go to the **Journal** with their Loom stack. **Export JSON…** saves the last report. A profile uses the scenario's `update` patch, or changes the first eligible scalar slot if no patch is supplied. A zero scroll distance means there was no visible scrollable range. Diagnostics are collected in a separate pass from instruction counts and elapsed time. Element counts group repeated instances by ID or document node when an ID is absent. The memory delta is process physical footprint. Milliseconds and memory can vary with system load.
+Choose a scenario from the preview toolbar. **Live state** restores the editor's initial host state. **Profile → Measure preview** produces the same open, update, and scroll report as the CLI, at the current preview size, with the function tables. **Export JSON…** saves the last report. A profile uses the scenario's `update` patch, or changes the first eligible scalar slot if no patch is supplied. A zero scroll distance means there was no visible scrollable range. Diagnostics are collected in a separate pass from instruction counts and elapsed time. Element counts group repeated instances by ID or document node when an ID is absent. The memory delta is process physical footprint. Milliseconds and memory can vary with system load.
 
 The editor **Journal** tab shows calls, replies, state changes, events and errors as they happen. The Rust CLI's `loomc run --journal` writes these records as JSON, with a sequence and per-call durations in milliseconds. Source emissions have their own result rows. The journal uses the runtime's secure-slot redactor. The editor keeps the rendered text for overlapping entries in its latest 500-record window and formats new entries on refresh. The editor's Swift runtime hooks compile into Debug builds and builds with `LOOM_DIAGNOSTICS`.
 

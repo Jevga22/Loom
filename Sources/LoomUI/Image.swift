@@ -70,13 +70,9 @@ public extension LoomImageOptions {
     func cornerPath(in rect: CGRect) -> CGPath { LoomCornerRadii(self).path(rect) }
 }
 
-public protocol LoomInlineMedia: LoomHostedContent {
-    func setPlayable(_ playable: Bool)
-}
-
 extension LoomInlineMedia {
-    var inlineLayer: CALayer? { layer }
-    func enter(_ host: LoomHost?) { hosted(in: host?.appKitView) }
+    var inlineLayer: CALayer? { (self as? LoomHostedContent)?.layer }
+    func enter(_ host: LoomHost?) { (self as? LoomHostedContent)?.hosted(in: host?.appKitView) }
 }
 
 extension LoomCornerRadii {

@@ -1066,7 +1066,7 @@ fn scatter_grid(
     Some([columns as f32, rows as f32, block as f32, 0.0])
 }
 
-pub fn scatter_limit(requested_limit: f32, trusted: bool) -> usize {
+fn scatter_limit(requested_limit: f32, trusted: bool) -> usize {
     let most = if trusted { MAX_APP_SCATTER_BLOCKS } else { MAX_SCATTER_BLOCKS };
     if requested_limit >= 1.0 && requested_limit.is_finite() {
         requested_limit.min(most as f32) as usize
@@ -1075,7 +1075,7 @@ pub fn scatter_limit(requested_limit: f32, trusted: bool) -> usize {
     }
 }
 
-pub fn scatter_dimensions(
+fn scatter_dimensions(
     width: f64,
     height: f64,
     requested: f64,

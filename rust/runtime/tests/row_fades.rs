@@ -14,7 +14,7 @@ use loom_runtime::{
         page::{TextHost, TextItem},
     },
     model::{Frame, SlotId, Trust, Value},
-    page::{Page, Surface},
+    page::{Page, Scroll, Surface},
     session::{Event, Input, ListOp},
 };
 
@@ -512,4 +512,112 @@ fn a_removed_row_fades_also_with_reduced_motion() {
         play(&mut page, "wait 0.4", &mut surface);
         assert_eq!(faded(&page), None);
     }
+}
+
+fn check_leaving_row(name: &str, (key, to): (i64, i64), start: f64, anchored: f64, scroll_by: f64, second_move: bool) {
+    let bytes = page(name);
+    let mut surface = Surface { viewport: Size { width: 100., height: 100. }, row_keep: Some(4.), ..surface(false, 2.) };
+    let rows: Vec<_> = (0..60).map(|k| {
+        let color = if k == key { "#e34a32" } else { "#2b637f" };
+        [("k", Input::Int(k)), ("h", Input::Int(20)), ("a", Input::Text(color)), ("b", Input::Text(color)), ("c", Input::Text(color))]
+    }).collect();
+    let rows: Vec<_> = rows.iter().map(|row| Input::Record(row)).collect();
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[(SlotId(0), Input::List(&rows))], &[], surface, &mut Host).unwrap();
+    page.set_structural_animation(0.4);
+    page.follow_row_moves(true, None);
+    play(&mut page, "wait 0", &mut surface);
+    let root = page.snapshot().unwrap().layout.root();
+    let instance = page.snapshot().unwrap().layout.instance(root).unwrap();
+    let scroll = |page: &mut Page<'_>, distance, surface| {
+        page.step(&[], &[Scroll { instance, distance }], surface, &mut Host).unwrap();
+    };
+    scroll(&mut page, start, surface);
+    play(&mut page, "wait 0", &mut surface);
+    let before = page.snapshot().unwrap();
+    let tree = &before.layout.layout.tree;
+    let across = name == "across";
+    let offset = |page: &Page<'_>| {
+        let point = page.snapshot().unwrap().layout.layout.tree.offset(root);
+        if across { point.x } else { point.y }
+    };
+    assert_eq!(offset(&page), start);
+    let row = before.session.instances().iter().position(|row| row.row_key == Some(Value::Int(key))).unwrap();
+    let mut part = before.layout.element(row).unwrap();
+    while tree.n(part).kind.transparent() {
+        part = tree.children(part)[0];
+    }
+    let id = before.layout.identity(part).0;
+    play(&mut page, &format!("move {key} {to}"), &mut surface);
+    assert_eq!(offset(&page), anchored);
+    for elapsed in [0., 0.1, 0.18, 0.26, 0.34] {
+        surface.now = 1. + elapsed;
+        if elapsed == 0.18 && scroll_by != 0. {
+            scroll(&mut page, scroll_by, surface);
+        }
+        play(&mut page, "wait 0", &mut surface);
+        if second_move && elapsed == 0.1 {
+            let before = page.snapshot().unwrap();
+            let first = &before.display.drawing().unwrap().exits.samples[0];
+            assert_eq!(first.id, id);
+            assert_eq!(first.since(None).1, Affine::moved(0., 0.));
+            let opacity = first.pose.opacity;
+            play(&mut page, "move 13 0", &mut surface);
+            assert_eq!(leaving(&page).len(), 2);
+            assert!(leaving(&page).contains(&(id, opacity)));
+        }
+        let correction = if second_move && elapsed >= 0.1 { 20. } else { 0. };
+        let distance = if elapsed >= 0.18 { scroll_by } else { 0. };
+        assert_eq!(offset(&page), anchored + correction + distance);
+        let snapshot = page.snapshot().unwrap();
+        let scene = snapshot.display.drawing().unwrap();
+        assert!(!scene.commands.iter().any(|c| matches!(c.step, Step::Group { effect: Effect::Opacity(_), .. })));
+        if across {
+            assert!(scene.exits.samples.is_empty());
+        } else {
+            assert_eq!(scene.exits.samples.len(), if correction == 0. { 1 } else { 2 });
+            let exit = scene.exits.samples.iter().find(|exit| exit.id == id).unwrap();
+            assert_eq!(exit.since(None).1, Affine::moved(0., -distance), "at {elapsed}");
+            if elapsed > 0. {
+                assert!(exit.pose.opacity > 0. && exit.pose.opacity < 1.);
+            }
+        }
+    }
+    play(&mut page, "wait 0.1", &mut surface);
+    if second_move {
+        let remaining = leaving(&page);
+        assert_eq!(remaining.len(), 1);
+        assert_ne!(remaining[0].0, id);
+        play(&mut page, "wait 0.1", &mut surface);
+    }
+    assert!(leaving(&page).is_empty());
+}
+
+#[test]
+fn a_leaving_row_fades_where_the_scroll_carries_it() {
+    check_leaving_row("clear", (12, 2), 200., 220., 0., false);
+}
+
+#[test]
+fn a_leaving_row_stays_in_place_in_an_unscrolled_list() {
+    check_leaving_row("clear", (2, 30), 0., 0., 0., false);
+}
+
+#[test]
+fn scrolling_during_a_fade_carries_the_leaving_row() {
+    check_leaving_row("clear", (12, 2), 200., 220., 8., false);
+}
+
+#[test]
+fn the_first_visible_row_fades_in_place_when_it_moves_below_the_viewport() {
+    check_leaving_row("clear", (10, 30), 200., 180., 0., false);
+}
+
+#[test]
+fn a_horizontal_move_off_screen_does_not_start_a_fade() {
+    check_leaving_row("across", (12, 2), 200., 220., 0., false);
+}
+
+#[test]
+fn a_second_move_does_not_shift_a_row_already_fading() {
+    check_leaving_row("clear", (12, 2), 200., 220., 0., true);
 }

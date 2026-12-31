@@ -8,10 +8,6 @@ extension LoomHostTextLayout {
                          spoilers: spoilers.isEmpty ? nil : spoilers.map(\.rect), spoilerMaskBounds: spoilerMaskBounds, decoration: decoration)
     }
 
-    public var needsTiles: Bool {
-        decoration != nil || !spoilers.isEmpty && !(backgroundFills.isEmpty && fills.isEmpty && lineFills.allSatisfy(\.isEmpty))
-    }
-
     public var drawnBounds: CGRect {
         let marks = (backgroundFills + fills + lineFills.flatMap { $0 }).filter { LoomRuntimeLimits.isSane($0.rect) }
         return marks.reduce(CGRect(origin: .zero, size: size).union(decoration?.bounds ?? .null)) { $0.union($1.rect) }

@@ -387,7 +387,7 @@ extension LoomShaderState: LoomShaderTextureConsumer {
     }
 }
 
-final class LoomPassTexturePool {
+final class LoomPassTexturePool: NSObject, LoomTargetPool {
     static let shared = LoomPassTexturePool()
     static let byteLimit = 64 << 20
     static let idleLimit = 16 << 20
@@ -402,7 +402,7 @@ final class LoomPassTexturePool {
     var created: Int { locked { $0.created } }
     var idleCount: Int { locked { $0.idleCount } }
 
-    func acquire(width: Int, height: Int, device: MTLDevice) -> MTLTexture? {
+    func target(width: Int, height: Int, device: MTLDevice) -> MTLTexture? {
         locked {
             $0.acquire(width: width, height: height) {
                 let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
@@ -413,7 +413,7 @@ final class LoomPassTexturePool {
         }
     }
 
-    func release(_ textures: [MTLTexture]) {
+    func give(_ textures: [MTLTexture]) {
         guard !textures.isEmpty else { return }
         locked { $0.release(textures.map { ($0, $0.width, $0.height) }) }
     }
@@ -426,211 +426,6 @@ final class LoomPassTexturePool {
         lock.lock()
         defer { lock.unlock() }
         return body(&model)
-    }
-}
-
-final class LoomPassSource {
-    private let pool: LoomPassTexturePool
-    private var key: Int?
-    private(set) var texture: MTLTexture?
-    private(set) var draws = 0
-    private(set) var reuses = 0
-
-    init(pool: LoomPassTexturePool = .shared) {
-        self.pool = pool
-    }
-
-    deinit {
-        if let texture { pool.release([texture]) }
-    }
-
-    func target(width: Int, height: Int, key: Int, device: MTLDevice) -> (texture: MTLTexture, fresh: Bool)? {
-        if self.key == key, let texture, texture.width == width, texture.height == height {
-            reuses += 1
-            return (texture, false)
-        }
-        if let texture, texture.width != width || texture.height != height {
-            pool.release([texture])
-            self.texture = nil
-        }
-        guard let made = texture ?? pool.acquire(width: width, height: height, device: device) else { return nil }
-        texture = made
-        self.key = nil
-        return (made, true)
-    }
-
-    func drawn(_ key: Int) {
-        self.key = key
-        draws += 1
-    }
-}
-
-enum LoomShaderChain {
-    struct Step {
-        let pipeline: MTLRenderPipelineState?
-        let pass: LoomShaderPass
-    }
-
-    struct Builtins {
-        let blur: MTLRenderPipelineState
-        let copy: MTLRenderPipelineState
-    }
-
-    static func resolve(_ passes: [LoomShaderPass], library: Int?) -> [Step]? {
-        let shaders = LoomShaders.shared
-        var steps: [Step] = []
-        steps.reserveCapacity(passes.count)
-        for pass in passes {
-            if let name = pass.name {
-                guard let p = shaders.pipeline(name, library: library), !shaders.tripped.contains("\(library ?? 0):\(name)") else { return nil }
-                steps.append(Step(pipeline: p, pass: pass))
-            } else {
-                steps.append(Step(pipeline: nil, pass: pass))
-            }
-        }
-        return steps
-    }
-
-    private final class Frame {
-        let device: MTLDevice
-        let pool: LoomPassTexturePool
-        var leased: [MTLTexture] = []
-        var spare: [MTLTexture] = []
-
-        init(device: MTLDevice, pool: LoomPassTexturePool) {
-            self.device = device
-            self.pool = pool
-        }
-
-        func take(_ w: Int, _ h: Int) -> MTLTexture? {
-            if let i = spare.firstIndex(where: { $0.width == w && $0.height == h }) { return spare.remove(at: i) }
-            guard let t = pool.acquire(width: w, height: h, device: device) else { return nil }
-            leased.append(t)
-            return t
-        }
-
-        func give(_ t: MTLTexture) {
-            if leased.contains(where: { $0 === t }) { spare.append(t) }
-        }
-    }
-
-    static func uniforms(size: CGSize, scale: CGFloat, time: Float, args: [Float], contentScale: CGFloat, sourceScale: CGFloat, target: MTLTexture) -> [Float] {
-        [Float(size.width), Float(size.height), time, Float(scale)] + args + [Float(contentScale), Float(sourceScale), Float(target.width), Float(target.height)]
-    }
-
-    private static func bindInputs(_ encoder: MTLRenderCommandEncoder, _ inputs: [LoomShaderTexture?], source: MTLTexture? = nil) {
-        let shaders = LoomShaders.shared
-        for index in 0..<2 {
-            let input = index < inputs.count ? inputs[index] : nil
-            encoder.setFragmentTexture(input?.texture ?? shaders.placeholder, index: 1 + index)
-            encoder.setFragmentSamplerState(input?.sampler ?? shaders.defaultSampler, index: index)
-        }
-        encoder.setFragmentTexture(source ?? shaders.placeholder, index: 3)
-    }
-
-    static func draw(_ buffer: MTLCommandBuffer, _ pipeline: MTLRenderPipelineState, into target: MTLTexture, uniforms: [Float], content: MTLTexture?, source: MTLTexture?, inputs: [LoomShaderTexture?], blur: [Float]? = nil, viewport: (width: Int, height: Int)? = nil, grid: LoomScatterGrid? = nil) -> Bool {
-        let pass = MTLRenderPassDescriptor(clearing: target)
-        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
-        if let viewport, viewport.width < target.width || viewport.height < target.height {
-            encoder.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(viewport.width), height: Double(viewport.height), znear: 0, zfar: 1))
-        }
-        var values = uniforms
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setFragmentBytes(&values, length: values.count * MemoryLayout<Float>.size, index: 0)
-        if var blur { encoder.setFragmentBytes(&blur, length: blur.count * MemoryLayout<Float>.size, index: 1) }
-        encoder.setFragmentTexture(content ?? LoomShaders.shared.placeholder, index: 0)
-        bindInputs(encoder, inputs, source: source)
-        LoomScatterDraw.draw(encoder, grid: grid, uniforms: values, content: content)
-        encoder.endEncoding()
-        return true
-    }
-
-    static func encode(queue: MTLCommandQueue, pipeline: MTLRenderPipelineState, builtins: Builtins, target: MTLTexture, size: CGSize, scale: CGFloat, time: Float, args: [Float], texture: MTLTexture?, inputs: [LoomShaderTexture?], steps: [Step], pool: LoomPassTexturePool = .shared) -> MTLCommandBuffer? {
-        encode(queue: queue, builtins: builtins, target: target, size: size, scale: scale, time: time, source: texture, inputs: inputs, steps: steps, pool: pool) { buffer, output in
-            draw(buffer, pipeline, into: output, uniforms: uniforms(size: size, scale: scale, time: time, args: args, contentScale: scale, sourceScale: scale, target: output), content: texture, source: texture, inputs: inputs)
-        }
-    }
-
-    static func encode(queue: MTLCommandQueue, builtins: Builtins?, target: MTLTexture, size: CGSize = .zero, scale: CGFloat = 1, time: Float = 0, source: MTLTexture? = nil, inputs: [LoomShaderTexture?], steps: [Step], pool: LoomPassTexturePool = .shared, cachedSource: (cache: LoomPassSource, key: Int)? = nil, first: (MTLCommandBuffer, MTLTexture) -> Bool) -> MTLCommandBuffer? {
-        guard let device = LoomShaders.shared.device, let buffer = queue.makeCommandBuffer() else { return nil }
-        let frame = Frame(device: device, pool: pool)
-        let pw = target.width, ph = target.height
-        let noArgs = [Float](repeating: 0, count: 32)
-        func fail() -> MTLCommandBuffer? {
-            pool.release(frame.leased)
-            return nil
-        }
-        let directToTarget = steps.isEmpty
-        let drawFirst: Bool
-        var current: MTLTexture
-        if !directToTarget, builtins != nil, let cachedSource {
-            guard let held = cachedSource.cache.target(width: pw, height: ph, key: cachedSource.key, device: device) else { return fail() }
-            current = held.texture
-            drawFirst = held.fresh
-        } else {
-            guard directToTarget || builtins != nil, let made = directToTarget ? target : frame.take(pw, ph) else { return fail() }
-            current = made
-            drawFirst = true
-        }
-        guard !drawFirst || first(buffer, current) else { return fail() }
-        guard let builtins else {
-            if inputs.contains(where: { $0 != nil }) { buffer.addCompletedHandler { _ in withExtendedLifetime(inputs) {} } }
-            return buffer
-        }
-        for (step, blur) in LoomShaderChainPlan.draws(steps.map(\.pass), width: pw, height: ph, size: size, scale: scale) {
-            guard let output = step.flags & LOOM_SHADER_CHAIN_INTO_TARGET != 0 ? target : frame.take(step.width, step.height) else { return fail() }
-            let pipeline: MTLRenderPipelineState?
-            var args = noArgs, sampled: MTLTexture?, bound: [LoomShaderTexture?] = []
-            switch step.kind {
-            case Int(LOOM_SHADER_CHAIN_BLUR):
-                pipeline = blur == nil ? nil : builtins.blur
-            case Int(LOOM_SHADER_CHAIN_COPY):
-                pipeline = builtins.copy
-            default:
-                (pipeline, args, sampled, bound) = (steps[step.index].pipeline, steps[step.index].pass.args, source, inputs)
-            }
-            guard let pipeline, draw(buffer, pipeline, into: output, uniforms: uniforms(size: size, scale: CGFloat(step.scale), time: time, args: args, contentScale: CGFloat(step.content_scale), sourceScale: scale, target: output), content: current, source: sampled, inputs: bound, blur: blur) else { return fail() }
-            frame.give(current)
-            current = output
-        }
-        if drawFirst, !directToTarget, let cachedSource { cachedSource.cache.drawn(cachedSource.key) }
-        let leased = frame.leased
-        let retained = inputs
-        buffer.addCompletedHandler { _ in
-            withExtendedLifetime(retained) {}
-            pool.release(leased)
-        }
-        return buffer
-    }
-
-    static func instanceBuffer(_ data: [Float]) -> MTLBuffer? {
-        guard let device = LoomShaders.shared.device, !data.isEmpty else { return nil }
-        return device.makeBuffer(bytes: data, length: data.count * MemoryLayout<Float>.size, options: device.loomUnifiedMemory ? .storageModeShared : .storageModeManaged)
-    }
-
-    static func drawInstances(_ buffer: MTLCommandBuffer, _ pipeline: MTLRenderPipelineState, into target: MTLTexture, uniforms: [Float], data: [Float], count: Int, inputs: [LoomShaderTexture?]) -> Bool {
-        guard count > 0 else { return drawInstances(buffer, pipeline, into: target, uniforms: uniforms, instances: nil, count: 0, inputs: inputs) }
-        guard let instances = instanceBuffer(data) else { return false }
-        return drawInstances(buffer, pipeline, into: target, uniforms: uniforms, instances: instances, count: count, inputs: inputs)
-    }
-
-    static func drawInstances(_ buffer: MTLCommandBuffer, _ pipeline: MTLRenderPipelineState, into target: MTLTexture, uniforms: [Float], instances: MTLBuffer?, count: Int, inputs: [LoomShaderTexture?]) -> Bool {
-        let pass = MTLRenderPassDescriptor(clearing: target)
-        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
-        defer { encoder.endEncoding() }
-        guard count > 0, let instances else { return true }
-        encodeInstances(encoder, pipeline, uniforms: uniforms, instances: instances, count: count, inputs: inputs)
-        return true
-    }
-
-    static func encodeInstances(_ encoder: MTLRenderCommandEncoder, _ pipeline: MTLRenderPipelineState, uniforms: [Float], instances: MTLBuffer, count: Int, inputs: [LoomShaderTexture?]) {
-        var values = uniforms
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setVertexBytes(&values, length: values.count * MemoryLayout<Float>.size, index: 0)
-        encoder.setVertexBuffer(instances, offset: 0, index: 1)
-        encoder.setFragmentBytes(&values, length: values.count * MemoryLayout<Float>.size, index: 0)
-        bindInputs(encoder, inputs)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
     }
 }
 

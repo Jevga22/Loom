@@ -3,7 +3,7 @@ import Foundation
 
 extension LoomTextEditor {
     public func checkTextNow() {
-        textChecking.reset()
+        if let id = lines.editor?.id { _ = loom_checking_record(id, true, false, .init(), 0, length) }
         checkText(in: NSRange(location: 0, length: length), skippingCaretWord: false)
         refresh()
     }
@@ -19,14 +19,27 @@ extension LoomTextEditor {
     }
 
     func checkPendingText() {
-        guard let range = textChecking.takePendingRange(isComposing: composition != nil) else { return }
-        checkText(in: range, skippingCaretWord: openGroup?.typing == true)
+        guard let id = lines.editor?.id else { return }
+        let range = loom_checking_rechecks(id, true, composition != nil, .init())
+        if range.location != NSNotFound { checkText(in: NSRange(range), skippingCaretWord: openGroup?.typing == true) }
     }
 
     func recheckSkippedWord() -> Bool {
-        guard let skipped = textChecking.takeRecheckSkippedRange(selection: selection) else { return false }
-        checkText(in: skipped, skippingCaretWord: false)
+        guard let id = lines.editor?.id else { return false }
+        let skipped = loom_checking_rechecks(id, false, false, selection.checking)
+        guard skipped.location != NSNotFound else { return false }
+        checkText(in: NSRange(skipped), skippingCaretWord: false)
         return true
+    }
+
+    private func classify(_ results: [LoomTextCheckingSession.CheckResult], editor: UInt64, scope: NSRange, caret: Int?, after selection: NSRange?) -> LoomCheckingFlags {
+        var rows = results.flatMap { result -> [Int] in
+            switch result {
+            case let .spelling(range): return [LoomTextCheckingSession.Mark.spelling.rawValue, 0, range.location, range.length]
+            case let .grammar(outer, details): return details.flatMap { [LoomTextCheckingSession.Mark.grammar.rawValue, outer.location, $0.location, $0.length] }
+            }
+        }
+        return loom_checking_classify(editor, scope.checking, &rows, rows.count / 4, caret != nil, caret ?? 0, length, selection?.checking ?? .init(location: -1, length: 0))
     }
 
     func checkText(in proposed: NSRange, skippingCaretWord: Bool) {
@@ -36,29 +49,33 @@ extension LoomTextEditor {
         guard paragraphs.length > 0 else { return }
         let caret = skippingCaretWord && selection.length == 0 ? selection.location : nil
         let results = enabled ? checkingResults(in: paragraphs, spelling: isContinuousSpellCheckingEnabled, grammar: isGrammarCheckingEnabled, typingAt: caret) : []
-        textChecking.classifyResults(results, activeCaret: caret, textLength: length, in: self, scope: paragraphs)
+        lines.hasFlags = classify(results, editor: lines.session, scope: paragraphs, caret: caret, after: nil).marked
+    }
+
+    static func planSubstitutions(_ candidates: [LoomTextCheckingSession.SubstitutionCandidate], caret: Int, typedLength: Int) -> [LoomTextCheckingSession.SubstitutionCandidate] {
+        let rows = candidates.flatMap { [$0.kind.rawValue, $0.range.location, $0.range.length] }
+        var order = [Int](repeating: 0, count: candidates.count)
+        let count = loom_typing_plan(rows, candidates.count, caret, typedLength, &order)
+        return order.prefix(count).map { candidates[$0] }
     }
 
     func substituteAfterTyping(_ typed: String) {
         guard composition == nil, selection.length == 0 else { return }
         defer { correctTypedWord(after: typed) }
-        let kinds = LoomTextCheckingSession.typingSubstitutionKinds(
-            for: typed,
-            settings: .init(
-                quote: isAutomaticQuoteSubstitutionEnabled,
-                dash: isAutomaticDashSubstitutionEnabled,
-                correction: isAutomaticSpellingCorrectionEnabled,
-                replacement: isAutomaticTextReplacementEnabled
-            )
-        )
-        guard !kinds.isEmpty else { return }
+        guard let last = typed.unicodeScalars.last,
+              isAutomaticQuoteSubstitutionEnabled || isAutomaticDashSubstitutionEnabled || isAutomaticSpellingCorrectionEnabled || isAutomaticTextReplacementEnabled else { return }
+        lines.settle()
         let caret = selection.location
-        guard let checked = LoomTextCheckingSession.typedRange(in: characters, caret: caret) else { return }
-        let planned = LoomTextCheckingSession.planSubstitutions(substitutions(kinds, in: checked), caret: caret, typedLength: (typed as NSString).length)
+        let request = loom_typing_kinds(lines.session, caret, typed == "\"" || typed == "'",
+            CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).contains(last),
+            isAutomaticQuoteSubstitutionEnabled, isAutomaticDashSubstitutionEnabled, isAutomaticSpellingCorrectionEnabled, isAutomaticTextReplacementEnabled)
+        let kinds = LoomTextCheckingSession.SubstitutionKinds(rawValue: Int(request.kinds))
+        guard !kinds.isEmpty, request.range.length > 0 else { return }
+        let planned = Self.planSubstitutions(substitutions(kinds, in: NSRange(request.range)), caret: caret, typedLength: (typed as NSString).length)
         guard !planned.isEmpty else { return }
-        let applied = planned.filter { replace($0.range, keepingStyleIn: $0.replacement) }
-            .map { LoomTextCheckingSession.AppliedSubstitution(range: $0.range, replacementLength: ($0.replacement as NSString).length) }
-        setSelection(NSRange(location: LoomTextCheckingSession.adjustedCaret(from: caret, applied: applied, finalTextLength: length), length: 0), user: false)
+        let applied = planned.compactMap { replace($0.range, keepingStyleIn: $0.replacement) ? [$0.range.location, $0.range.length, ($0.replacement as NSString).length] : nil }
+        let next = loom_typing_caret(caret, applied.flatMap { $0 }, applied.count, length, 0, 0)
+        setSelection(NSRange(location: next, length: 0), user: false)
     }
 
     func misspelledRange(at index: Int) -> NSRange? {
@@ -106,12 +123,14 @@ extension LoomTextEditor {
     func selectNextMisspelling() -> Bool {
         guard length > 0 else { return false }
         let results = checkingResults(in: NSRange(location: 0, length: length), spelling: true, grammar: false, typingAt: nil)
-        guard let next = textChecking.classifyResults(results, activeCaret: nil, textLength: length, after: selection).first?.range else {
+        let next = classify(results, editor: 0, scope: NSRange(), caret: nil, after: selection).next
+        guard next.length > 0 else {
             showMisspelling("")
             return false
         }
-        select(next)
-        showMisspelling(characters.substring(with: next))
+        let range = NSRange(next)
+        select(range)
+        showMisspelling(characters.substring(with: range))
         return true
     }
 
@@ -136,7 +155,8 @@ extension LoomTextEditor {
         guard let point, length > 0 else { return nil }
         let word = wordRange(at: hit(point).character)
         guard word.length > 0 else { return nil }
-        return TextEditorMenuPolicy.isValidLookUpWord(characters.substring(with: word)) ? word : nil
+        var text = characters.substring(with: word)
+        return text.withUTF8 { loom_editor_valid_lookup($0.baseAddress, $0.count) } ? word : nil
     }
 
     private func changeCase(_ change: TextEditorCaseChange) -> Bool {
@@ -158,19 +178,20 @@ extension LoomTextEditor {
         let initialSelection = selection
         let range = initialSelection.length > 0 ? initialSelection : NSRange(location: 0, length: length)
         let matches = substitutions(kind, in: range)
-        let order = TextEditorMenuPolicy.sortedReplacementIndices(ranges: matches.map(\.range), inside: range)
-        guard !order.isEmpty else { return true }
-        var applied: [LoomTextCheckingSession.AppliedSubstitution] = []
+        var order = [UInt32](repeating: 0, count: matches.count)
+        let count = loom_editor_replacement_order(matches.flatMap { [$0.range.location, $0.range.length] }, matches.count, range.location, range.length, &order)
+        guard count > 0 else { return true }
+        var edits: [Int] = []
         let changed = editAsOneStep {
-            for match in order.map({ matches[$0] }) where replace(match.range, keepingStyleIn: match.replacement) {
-                applied.append(.init(range: match.range, replacementLength: (match.replacement as NSString).length))
+            for match in order.prefix(count).map({ matches[Int($0)] }) where replace(match.range, keepingStyleIn: match.replacement) {
+                edits += [match.range.location, match.range.length, (match.replacement as NSString).length]
             }
-            return !applied.isEmpty
+            return !edits.isEmpty
         }
         if changed {
-            let next = TextEditorMenuPolicy.adjustedSelection(initial: initialSelection, scope: range, applied: applied)
-            setSelection(next.range, user: false)
-            if next.updatesTypingAttributes { updateTypingAttributes() }
+            let next = loom_editor_selection(initialSelection.location, initialSelection.length, range.location, range.length, edits, edits.count / 3)
+            setSelection(NSRange(location: next.start, length: next.end - next.start), user: false)
+            if next.updateTyping { updateTypingAttributes() }
         }
         return true
     }

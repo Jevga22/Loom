@@ -53,7 +53,8 @@ fn a_column_is_turned_into_utf16() {
 #[test]
 fn the_place_of_an_error_is_a_whole_name_or_character() {
     assert_eq!(error_range("Text(\"😀\", bad)", 11), 11..14);
-    assert_eq!(error_range("\"\u{200d}💻\"", 2), 2..4);
+    assert_eq!(error_range("\"\u{200d}💻\"", 2), 1..2);
+    assert_eq!(error_range("\"\u{200d}💻\"", 3), 2..4);
     assert_eq!(error_range("ab", 9), 2..3);
 }
 

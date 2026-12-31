@@ -86,23 +86,16 @@ fn cut_and_copy_have_different_backdrop_rules() {
 }
 
 #[test]
-#[ignore = "requires Swift cutout captures"]
+#[cfg_attr(not(target_os = "linux"), ignore = "Swift's answers were drawn with Vulkan on Linux")]
 fn swift_cutouts_match_rust() {
     let _guard = media::tests::exclusive();
-    let dir = PathBuf::from(std::env::var_os("LOOM_SWIFT_RENDER_SHOTS").unwrap());
     let mut differences = vec![];
     for scale in [1., 1.5, 2.] {
+        let swift = SwiftShots::read("cutout", scale);
         for (index, candidate) in cuts(scale, "5511eeee").into_iter().enumerate() {
-            let name = format!("cutout-{index}-{scale}.png");
-            let expected = image::open(dir.join(&name)).unwrap().into_rgba8();
-            assert_eq!(candidate.dimensions(), expected.dimensions());
-            let count = candidate
-                .pixels()
-                .zip(expected.pixels())
-                .filter(|(a, b)| a != b)
-                .count();
+            let count = swift.differences(index, &candidate);
             if count > 0 {
-                differences.push((name, count))
+                differences.push((index, scale, count))
             }
         }
     }

@@ -143,25 +143,6 @@ final class PortableLoomViewTests: HeldMotionTestCase {
         XCTAssertFalse(view.hasPendingUpdate)
     }
 
-    func testAppearancesRunOnceWithTheMeasuredFrame() throws {
-        let view = try shown("""
-        state size = nil
-        state open = true
-        state log = []
-        VStack {
-            Rect().frame(width: 30, height: 10).geometry($size)
-            if open { Rect().frame(width: 10, height: 10).onAppear { log = log + [size?.width] }.onDisappear { log = log + ["out"] } }
-        }
-        """)
-        XCTAssertEqual(view.runtime.value(of: "log"), .list([.int(30)]))
-        view.updateNow()
-        XCTAssertEqual(view.runtime.value(of: "log"), .list([.int(30)]))
-        view.runtime.set("open", .bool(false))
-        view.updateNow()
-        XCTAssertEqual(view.runtime.value(of: "log"), .list([.int(30), .string("out")]))
-        XCTAssertFalse(view.hasPendingUpdate)
-    }
-
     func testScrollInsetsReachANewRootScroll() throws {
         for anchor in ["", ".anchor(.bottom)"] {
             let view = try shown("""

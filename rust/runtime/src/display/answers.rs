@@ -111,6 +111,7 @@ pub(crate) struct Answers {
     interrupted: Option<(u32, PressFade)>,
     scales: Vec<Scale>,
     ripples: Vec<Ripple>,
+    ripple_theme: u64,
     pulls: GlassPulls,
     pub is_due: bool,
     pub is_paused: bool,
@@ -260,7 +261,15 @@ impl Answers {
                 _ => {}
             }
         }
-        self.scales.retain(|scale| scale.change.to != 1.0 || scale.change.is_moving(time - scale.start));
+        if let Some((_, still)) = &mut self.down {
+            *still = stage.reduces_motion;
+        }
+        self.scales.retain_mut(|scale| {
+            if stage.reduces_motion {
+                scale.change.from = scale.change.to;
+            }
+            scale.change.to != 1.0 || scale.change.is_moving(time - scale.start)
+        });
         self.ripples.retain(|ripple| ripple.wave.opacity(time) > 0.0);
         self.pulls.settle(time);
     }
@@ -505,6 +514,14 @@ impl PageLayout {
     }
 
     pub(crate) fn follow_press(&mut self, session: &Session<'_>, time: f64) -> Result<()> {
+        let theme = self.theme.generation();
+        if self.answers.ripple_theme != theme {
+            for index in 0..self.answers.ripples.len() {
+                let element = self.answers.ripples[index].element;
+                self.answers.ripples[index].ink = self.answer_style(session, element)?.ripple;
+            }
+            self.answers.ripple_theme = theme;
+        }
         let Some((e, old)) = self.answers.press else { return Ok(()) };
         let style = self.answer_style(session, e)?;
         if style.is_blocked {
@@ -521,16 +538,20 @@ impl PageLayout {
         Ok(())
     }
 
+    pub(super) fn forget_answers(&mut self) {
+        let held = self.answers.press.iter().map(|held| held.0);
+        let scales = self.answers.scales.iter().map(|scale| scale.element);
+        let ripples = self.answers.ripples.iter().map(|ripple| ripple.element);
+        for e in held.chain(scales).chain(ripples).chain(self.answers.pulls.elements()) {
+            self.layout.tree.forget_reach(e);
+        }
+    }
+
     pub(super) fn tick_answers(&mut self, stage: &Stage) -> bool {
         self.answers.now = stage.time;
         if !self.answers.is_paused && !self.answers.is_empty() {
             if std::mem::take(&mut self.answers.is_due) {
-                let held = self.answers.press.iter().map(|held| held.0);
-                let scales = self.answers.scales.iter().map(|scale| scale.element);
-                let ripples = self.answers.ripples.iter().map(|ripple| ripple.element);
-                for e in held.chain(scales).chain(ripples).chain(self.answers.pulls.elements()) {
-                    self.layout.tree.forget_reach(e);
-                }
+                self.forget_answers();
                 self.passes += 1;
             }
             self.answers.follow(stage);

@@ -110,8 +110,9 @@ fn viewport_attachment_preserves_the_visible_part_in_a_mirrored_or_dragged_row()
 
 #[test]
 fn every_slice_edge_matches_the_swift_placement_table() {
-    let file = std::env::var_os("LOOM_PLACEMENT_BITS").map(|p| std::fs::read_to_string(p).unwrap());
-    let mut lines = file.as_deref().map(str::lines);
+    let reference =
+        std::env::var_os("LOOM_PLACEMENT_BITS").map(|path| std::fs::read_to_string(path).unwrap());
+    let mut lines = reference.as_deref().map(str::lines);
     let mut summary = 0u64;
     for i in 0usize..2048 {
         let mode = Placement::parse(MODES[i % MODES.len()]).unwrap_or_default();
@@ -145,14 +146,14 @@ fn every_slice_edge_matches_the_swift_placement_table() {
         )
         .unwrap();
         if let Some(lines) = &mut lines {
-            assert_eq!(row, lines.next().unwrap(), "index {i}")
+            assert_eq!(row, lines.next().unwrap(), "index {i}");
         }
         for b in row.bytes().chain([10]) {
             summary = summary.rotate_left(7).wrapping_add(u64::from(b));
         }
     }
-    assert!(lines.is_none_or(|mut lines| lines.next().is_none()));
     assert_eq!(summary, 6_203_516_265_603_671_994);
+    assert!(lines.is_none_or(|mut lines| lines.next().is_none()));
 }
 
 #[test]

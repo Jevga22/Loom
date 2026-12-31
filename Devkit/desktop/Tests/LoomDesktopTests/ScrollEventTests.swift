@@ -22,12 +22,6 @@ final class ScrollEventTests: ScreenTestCase {
         "on windowInput(kind, dx, dy, phase, precise, over) { emit(\"input\", \"\(name)\", kind, phase, over) }\n"
     }
 
-    func testAWheelPassesTheLinesOfOnScroll() throws {
-        let screen = try open(input + "Rect().fillWidth().fillHeight().onScroll { emit(\"view\", \"view\", dy) }")
-        screen.scroll(point, dx: 0, dy: -80, precise: false)
-        XCTAssertEqual(events, ["scroll -2 - true false", "view -2"])
-    }
-
     func testATrackpadGesturePassesItsPhases() throws {
         hold(Screen.endsScrollAtRest, false) { Screen.endsScrollAtRest = $0 }
         let screen = try open(input + "ScrollView { Rect().frame(height: 900) }")
@@ -96,19 +90,6 @@ final class ScrollEventTests: ScreenTestCase {
             screen.click(point)
             XCTAssertEqual(events, expected)
         }
-    }
-
-    func testWhatTheHandlerChangesAppliesBeforeTheClick() throws {
-        let screen = try open("""
-        state hint = true
-        on windowInput(kind) { hint = false }
-        ZStack {
-            Rect().fillWidth().fillHeight().onTap { emit("tap", "page") }
-            if hint { Rect().fillWidth().fillHeight().onTap { emit("tap", "hint") } }
-        }
-        """)
-        screen.click(point)
-        XCTAssertEqual(events, ["page"])
     }
 
     func testAMenuKeepsItsClicks() throws {

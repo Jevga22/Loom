@@ -165,6 +165,32 @@ mod tests {
     }
 
     #[test]
+    fn lexer_diagnostics_use_exact_source_columns() {
+        for (source, expected) in [
+            (")\u{301}", 1..2),
+            (")\u{301}x", 1..2),
+            ("\"x\"\u{301}\u{302}y", 3..5),
+            ("a\r\n)\u{301}y", 4..5),
+            ("\"📦\")\u{301}", 5..6),
+        ] {
+            let error = crate::Lexer::new(source, 0, 1).tokens().unwrap_err();
+            assert!(error.message.contains("unexpected character"), "{source:?}: {error:?}");
+            assert_eq!(
+                super::diagnostic_ranges(source, [(error.line, error.column)]),
+                [expected],
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostic_ranges_keep_ordinary_utf16_spans() {
+        assert_eq!(super::diagnostic_ranges("e\u{301}x", [(1, 1), (1, 2)]), [0..3, 2..3]);
+        assert_eq!(super::diagnostic_ranges("📦\r\nabc", [(2, 1), (2, 2)]), [4..7, 5..7]);
+        assert_eq!(super::error_range("a)", 3), 2..3);
+    }
+
+    #[test]
     fn joins_marks_line_ends_and_flags() {
         assert_eq!(split("e\u{301}x"), ["e\u{301}", "x"]);
         assert_eq!(split("a\r\nb\r\r\n"), ["a", "\r\n", "b", "\r", "\r\n"]);
@@ -210,11 +236,11 @@ pub fn diagnostic_ranges(
 
 pub fn error_range(line: &str, column: u32) -> std::ops::Range<usize> {
     let (mut units, mut current) = (0, 1);
-    let mut rest = loom_strings::characters(line).skip_while(|character| {
+    let mut rest = columns(line).skip_while(|character| {
         let is_before = current < column as usize;
         if is_before {
             units += character.encode_utf16().count();
-            current += columns(character).count();
+            current += 1;
         }
         is_before
     });

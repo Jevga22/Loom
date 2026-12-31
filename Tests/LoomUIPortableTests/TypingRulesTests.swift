@@ -16,7 +16,7 @@ final class TypingRulesTests: XCTestCase {
         for letter in text.map(String.init) {
             result.append(letter)
             let caret = result.length, found = LoomTypingRules.substitutions(kinds, in: result, range: NSRange(location: 0, length: caret), languages: languages)
-            for change in LoomTextCheckingSession.planSubstitutions(found, caret: caret, typedLength: (letter as NSString).length) {
+            for change in LoomTextEditor.planSubstitutions(found, caret: caret, typedLength: (letter as NSString).length) {
                 result.replaceCharacters(in: change.range, with: change.replacement)
             }
         }

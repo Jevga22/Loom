@@ -139,6 +139,8 @@ struct Scan {
     partners: Vec<Option<usize>>,
     depth: Vec<usize>,
     ends: Vec<usize>,
+    items: Vec<usize>,
+    cuts: HashMap<usize, usize>,
     blocks: Vec<(usize, usize)>,
     declared: HashSet<usize>,
     grammar: HashSet<usize>,
@@ -152,7 +154,9 @@ struct Scan {
 impl Scan {
     fn new(source: &str) -> Self {
         let mut pieces = Vec::new();
-        append(&mut pieces, super::units::valid(source), 0);
+        let tokens = super::units::valid(source);
+        let items = super::units::items_after_open_bracket(&tokens);
+        append(&mut pieces, tokens, 0);
         let end = source.encode_utf16().count();
         pieces.push(Piece {
             kind: TokenKind::Eof,
@@ -166,6 +170,8 @@ impl Scan {
             partners: vec![None; n],
             depth: vec![0; n],
             ends: vec![n - 1; n],
+            items,
+            cuts: HashMap::new(),
             blocks: vec![],
             declared: HashSet::new(),
             grammar: HashSet::new(),
@@ -197,6 +203,9 @@ impl Scan {
     fn pair(&mut self) {
         let mut stack = Vec::new();
         for i in 0..self.pieces.len() {
+            if self.is_item(i) {
+                self.cuts.extend(stack.drain(..).map(|open| (open, i - 1)))
+            }
             let sym = self.symbol(i);
             let opener = match sym {
                 Some(")") => Some("("),
@@ -240,6 +249,7 @@ impl Scan {
                 && matches!(self.symbol(i - 1), None | Some(")" | "]" | "}"));
             if matches!(symbol, Some("," | ";"))
                 || next_word && self.pieces[i].line > self.pieces[i - 1].line
+                || self.is_item(i)
             {
                 *statement = i;
                 *expression = i
@@ -248,8 +258,14 @@ impl Scan {
             }
         }
     }
+    fn is_item(&self, i: usize) -> bool {
+        self.word(i).is_some() && self.items.binary_search(&self.pieces[i].range.start).is_ok()
+    }
     fn close(&self, i: usize) -> usize {
-        self.partners[i].unwrap_or(self.pieces.len() - 1)
+        let cut = || self.cuts.get(&i).copied();
+        self.partners[i]
+            .or_else(cut)
+            .unwrap_or(self.pieces.len() - 1)
     }
     fn scope(&self, first: usize, last: usize) -> Range<usize> {
         let start = self.pieces[first].range.start;

@@ -1,29 +1,17 @@
 import CLoomBridge
 import Foundation
 
-public struct LoomTextCheckingSession: Equatable {
-    public enum Mark: Int, Equatable {
-        case spelling = 1
-        case grammar = 2
-    }
+public enum LoomTextCheckingSession {
+    public enum Mark: Int, Equatable { case spelling = 1, grammar = 2 }
 
     public enum CheckResult: Equatable {
         case spelling(NSRange)
         case grammar(range: NSRange, details: [NSRange])
     }
 
-    public struct Flag: Equatable {
-        public let range: NSRange
-        public let mark: Mark
-    }
-
     public struct SubstitutionKinds: OptionSet, Equatable {
         public let rawValue: Int
-
-        public init(rawValue: Int) {
-            self.rawValue = rawValue
-        }
-
+        public init(rawValue: Int) { self.rawValue = rawValue }
         public static let quote = SubstitutionKinds(rawValue: 1 << 0)
         public static let dash = SubstitutionKinds(rawValue: 1 << 1)
         public static let correction = SubstitutionKinds(rawValue: 1 << 2)
@@ -31,104 +19,19 @@ public struct LoomTextCheckingSession: Equatable {
     }
 
     public struct SubstitutionSettings: Equatable {
-        public let quote: Bool
-        public let dash: Bool
-        public let correction: Bool
-        public let replacement: Bool
+        public let quote, dash, correction, replacement: Bool
     }
 
-    public enum SubstitutionKind: Equatable {
-        case quote
-        case dash
-        case correction
-        case replacement
-    }
+    public enum SubstitutionKind: Int, Equatable { case quote, dash, correction, replacement }
 
     public struct SubstitutionCandidate: Equatable {
         public let kind: SubstitutionKind
         public let range: NSRange
         public let replacement: String
     }
-
-    public struct AppliedSubstitution: Equatable {
-        public let range: NSRange
-        public let replacementLength: Int
-    }
-
-    public var pendingRange: NSRange?
-    public var skippedRange: NSRange?
-
-    public init(pendingRange: NSRange? = nil, skippedRange: NSRange? = nil) {
-        self.pendingRange = pendingRange
-        self.skippedRange = skippedRange
-    }
-
-    public mutating func reset() {
-        pendingRange = nil
-        skippedRange = nil
-    }
-
-    public static func clamp(_ range: NSRange, length: Int) -> NSRange {
-        NSRange(loom_checking_clamp(range.checking, length))
-    }
-
-    public mutating func recordEdit(range editedRange: NSRange, delta: Int, textLength: Int, in editor: LoomTextEditor? = nil) {
-        let id = textLength == 0 || editor?.lines.hasFlags == true ? editor?.lines.editor?.id : nil
-        pendingRange = NSRange(loom_checking_record(id ?? 0, pendingRange != nil, (pendingRange ?? NSRange()).checking, editedRange.checking, delta, textLength))
-    }
-
-    public mutating func takePendingRange(isComposing: Bool) -> NSRange? {
-        guard !isComposing, let range = pendingRange else { return nil }
-        pendingRange = nil
-        return range
-    }
-
-    public mutating func takeRecheckSkippedRange(selection: NSRange) -> NSRange? {
-        guard let skipped = skippedRange, loom_checking_rechecks(skipped.checking, selection.checking) else { return nil }
-        skippedRange = nil
-        return skipped
-    }
-
-    @discardableResult
-    public mutating func classifyResults(_ results: [CheckResult], activeCaret: Int?, textLength: Int, in editor: LoomTextEditor? = nil, scope: NSRange = NSRange(), after selection: NSRange? = nil) -> [Flag] {
-        let lines = editor?.lines
-        var rows = results.flatMap { result -> [Int] in
-            switch result {
-            case let .spelling(range): return [Mark.spelling.rawValue, 0, range.location, range.length]
-            case let .grammar(outer, details): return details.flatMap { [Mark.grammar.rawValue, outer.location, $0.location, $0.length] }
-            }
-        }
-        let found = loom_checking_classify(lines?.session ?? 0, scope.checking, &rows, rows.count / 4, activeCaret != nil, activeCaret ?? 0, textLength, selection?.checking ?? .init(location: -1, length: 0))
-        if found.skips { skippedRange = NSRange(found.skipped) }
-        if let lines { lines.hasFlags = found.marked; return [] }
-        if selection != nil { return found.next.length == 0 ? [] : [Flag(range: NSRange(found.next), mark: .spelling)] }
-        return (0 ..< found.count).compactMap { at in
-            Mark(rawValue: rows[at * 4]).map { Flag(range: NSRange(location: rows[at * 4 + 1], length: rows[at * 4 + 2]), mark: $0) }
-        }
-    }
-
-    public static func typingSubstitutionKinds(for typed: String, settings: SubstitutionSettings) -> SubstitutionKinds {
-        guard let last = typed.unicodeScalars.last else { return [] }
-        let separates = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).contains(last)
-        let kinds = loom_typing_kinds(typed == "\"" || typed == "'", separates, settings.quote, settings.dash, settings.correction, settings.replacement)
-        return SubstitutionKinds(rawValue: Int(kinds))
-    }
-
-    public static func planSubstitutions(_ candidates: [SubstitutionCandidate], caret: Int, typedLength: Int) -> [SubstitutionCandidate] {
-        let kinds: [SubstitutionKind] = [.quote, .dash, .correction, .replacement]
-        let rows = candidates.flatMap { [kinds.firstIndex(of: $0.kind) ?? 0, $0.range.location, $0.range.length] }
-        var order = [Int](repeating: 0, count: candidates.count)
-        let count = loom_typing_plan(rows, candidates.count, caret, typedLength, &order)
-        return order.prefix(count).map { candidates[$0] }
-    }
-
-    public static func adjustedCaret(from caret: Int, applied: [AppliedSubstitution], finalTextLength: Int) -> Int {
-        loom_typing_caret(caret, applied.flatMap { [$0.range.location, $0.range.length, $0.replacementLength] }, applied.count, finalTextLength, 0, 0)
-    }
 }
 
 extension NSRange {
     var checking: LoomCheckingRange { LoomCheckingRange(location: location, length: length) }
-
     init(_ range: LoomCheckingRange) { self.init(location: range.location, length: range.length) }
 }

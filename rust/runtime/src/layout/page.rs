@@ -529,7 +529,7 @@ pub struct PageLayout {
     pub(crate) text_paths: crate::display::TextPaths,
     pub(crate) text_rolls: crate::display::TextRolls,
     pub(crate) uncovered_texts: crate::display::UncoveredTexts,
-    marked: Option<(InstanceId, MarkedText)>,
+    pub(super) marked: Option<(InstanceId, MarkedText)>,
     marked_rects: Vec<Frame>,
     marked_stamp: u32,
     pub(crate) found_marks: crate::display::FoundMarks,
@@ -579,6 +579,7 @@ pub struct PageLayout {
     row_buffers: Option<RowLayoutBuffers>,
     pub(super) targets: Vec<Target>,
     pub(crate) facts: Map<InstanceId, Learned>,
+    pub(super) holds_headers: bool,
     inputs: Map<u32, RowInputs>,
     const_inks: Vec<[Ink; 2]>,
     const_inks_gen: u64,
@@ -812,6 +813,7 @@ impl Default for PageLayout {
             row_buffers: None,
             targets: Vec::new(),
             facts: Map::default(),
+            holds_headers: false,
             inputs: Map::default(),
             const_inks: Vec::new(),
             const_inks_gen: 0,
@@ -2152,6 +2154,7 @@ impl PageLayout {
         if self.facts.len() > fresh.len() + elements.len() {
             self.facts.retain(|id, _| lists.clone().any(|known| known == *id));
         }
+        self.holds_headers = self.facts.values().any(|learned| !learned.facts.sticky.is_empty());
         self.learned = session.revision();
         Ok(())
     }

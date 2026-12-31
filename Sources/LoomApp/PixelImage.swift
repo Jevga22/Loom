@@ -65,3 +65,49 @@ public final class ImageRenderData {
         self.fullSizeIdentity = fullSizeData == nil || !fullSizeComplete ? nil : fullSizeIdentity
     }
 }
+
+public final class LoomImageRequest {
+    private var onCancel: (() -> Void)?
+    private var onPriority: ((Bool) -> Bool)?
+
+    package var tracksViewportPriority: Bool { onPriority != nil }
+
+    package convenience init(priority: @escaping (Bool) -> Bool, cancel: @escaping () -> Void) {
+        self.init(cancel: cancel)
+        onPriority = priority
+    }
+
+    package func setViewportPriority(_ visible: Bool) -> Bool {
+        guard onPriority?(visible) == true else { onPriority = nil; return false }
+        return true
+    }
+
+    public init(cancel: @escaping () -> Void) { onCancel = cancel }
+
+    public func cancel() {
+        let f = onCancel
+        onCancel = nil
+        onPriority = nil
+        f?()
+    }
+
+    deinit { onCancel?() }
+}
+
+public struct LoomImageOptions: Hashable {
+    public var contentMode: String
+    public var topLeft, topRight, bottomLeft, bottomRight, blur: CGFloat
+
+    public init(contentMode: String = "fill", topLeft: CGFloat = 0, topRight: CGFloat = 0, bottomLeft: CGFloat = 0, bottomRight: CGFloat = 0, blur: CGFloat = 0) {
+        self.contentMode = contentMode
+        (self.topLeft, self.topRight, self.bottomLeft, self.bottomRight, self.blur) = (topLeft, topRight, bottomLeft, bottomRight, blur)
+    }
+
+    public init(radius: CGFloat, contentMode: String = "fill", blur: CGFloat = 0) {
+        self.init(contentMode: contentMode, topLeft: radius, topRight: radius, bottomLeft: radius, bottomRight: radius, blur: blur)
+    }
+
+    public var hasCorners: Bool { topLeft > 0 || topRight > 0 || bottomLeft > 0 || bottomRight > 0 }
+
+    package var key: String { "\(contentMode)|\(topLeft),\(topRight),\(bottomLeft),\(bottomRight)|\(blur)" }
+}

@@ -160,3 +160,53 @@ impl Folder {
         fs::rename(self.stage.path(), &self.destination).map_err(|error| format!("{}: {error}", self.destination.display()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Scenario, Variant, data, stress};
+    use crate::protocol::Fields;
+
+    #[test]
+    fn generated_picture_rows_replace_first_frame_updates() {
+        let source = r#"state rows = [["id": 0, "title": "Old"]]
+Text("Rows")"#;
+        let compiled = loom_compiler::compile(source, &loom_compiler::Options {
+            libraries: &loom_compiler::libraries::Libraries::standard(),
+            trust: loom_compiler::Trust::App,
+            prelude: None,
+            resolver: None,
+            source_id: None,
+            lints: false,
+            pixels: false,
+        })
+        .unwrap();
+        let mut base = Scenario::default();
+        let update = crate::json::parse(r#"[{"id":1,"title":"First"},{"id":2,"title":"Second"}]"#).unwrap();
+        base.update.insert("rows".into(), update);
+        let variant = Variant::all().next().unwrap();
+        for (name, count) in [("none", 0), ("one", 1), ("many", data::MANY)] {
+            let mut scenario = variant.scenario(&base, &compiled.document);
+            assert!(scenario.update.is_empty());
+            let generated = data::fill(name, &compiled.document, &mut scenario, data::MANY);
+            assert_eq!(generated, count);
+            let rows = scenario.state["rows"].as_list().unwrap();
+            assert_eq!(rows.len(), count);
+            if let Some(first) = rows.first() {
+                assert_eq!(first.string("title"), Some("First"));
+            }
+        }
+        assert_eq!(base.update["rows"].as_list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn long_picture_text_keeps_ids_links_and_placeholders() {
+        let row = crate::json::parse(r#"{"id":"stable","title":"Hi %@","body":"https://example.com"}"#).unwrap();
+        let stressed = stress(&row, "rows");
+        assert_eq!(stressed.field("id"), row.field("id"));
+        assert_eq!(stressed.field("body"), row.field("body"));
+        let title = stressed.string("title").unwrap();
+        assert!(title.starts_with("Hi %@"));
+        assert!(title.len() > "Hi %@".len());
+        assert_eq!(title.matches("%@").count(), 1);
+    }
+}

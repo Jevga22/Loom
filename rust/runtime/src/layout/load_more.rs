@@ -62,10 +62,20 @@ pub(crate) struct LoadMore {
 }
 
 fn distinct(tokens: &[u64]) -> Vec<u64> {
-    let mut seen = Vec::new();
-    for token in tokens {
-        if !seen.contains(token) {
-            seen.push(*token);
+    if tokens.len() <= 8 {
+        let mut seen = Vec::new();
+        for token in tokens {
+            if !seen.contains(token) {
+                seen.push(*token);
+            }
+        }
+        return seen;
+    }
+    let mut seen_set = crate::hashing::Set::with_capacity_and_hasher(tokens.len(), Default::default());
+    let mut seen = Vec::with_capacity(tokens.len());
+    for &token in tokens {
+        if seen_set.insert(token) {
+            seen.push(token);
         }
     }
     seen
@@ -136,22 +146,55 @@ impl<'a> Offer<'a> {
 impl LoadMore {
     fn settle(&mut self, found: Vec<(InstanceId, InstanceId)>) {
         let mut previous: Vec<Option<Scroll>> = std::mem::take(&mut self.scrolls).into_iter().map(Some).collect();
+        let use_index = found.len() > 8;
+        let mut used_set = use_index.then(|| {
+            crate::hashing::Set::with_capacity_and_hasher(found.len(), Default::default())
+        });
         let mut used: Vec<InstanceId> = Vec::new();
-        for (_, scroll) in &found {
-            if !used.contains(scroll) {
-                used.push(*scroll);
+        for &(_, scroll) in &found {
+            let is_new = used_set
+                .as_mut()
+                .map_or_else(|| !used.contains(&scroll), |set| set.insert(scroll));
+            if is_new {
+                used.push(scroll);
             }
         }
+        let prev_index = (use_index && previous.len() > 8).then(|| {
+            let mut map = crate::hashing::Map::with_capacity_and_hasher(previous.len(), Default::default());
+            for (at, old) in previous.iter().enumerate() {
+                if let Some(old) = old {
+                    map.entry(old.id).or_insert(at);
+                }
+            }
+            map
+        });
         for (index, &id) in used.iter().enumerate() {
-            let kept = previous.iter().position(|old| old.as_ref().is_some_and(|old| old.id == id));
-            let gone = previous.get(index).and_then(Option::as_ref).is_some_and(|old| !used.contains(&old.id));
+            let kept = prev_index.as_ref().map_or_else(
+                || previous.iter().position(|old| old.as_ref().is_some_and(|old| old.id == id)),
+                |map| map.get(&id).copied().filter(|&at| previous[at].is_some()),
+            );
+            let gone = previous.get(index).and_then(Option::as_ref).is_some_and(|old| {
+                used_set
+                    .as_ref()
+                    .map_or_else(|| !used.contains(&old.id), |set| !set.contains(&old.id))
+            });
             let from = kept.or(gone.then_some(index));
             let gate = from.and_then(|at| previous[at].take()).map(|old| old.gate).unwrap_or_default();
             self.scrolls.push(Scroll { id, gate });
         }
         let known = std::mem::take(&mut self.targets);
+        let known_index = (use_index && known.len() > 8).then(|| {
+            let mut map = crate::hashing::Map::with_capacity_and_hasher(known.len(), Default::default());
+            for old in &known {
+                map.entry((old.id, old.scroll)).or_insert(old.token);
+            }
+            map
+        });
         self.targets.extend(found.into_iter().map(|(id, scroll)| {
-            let token = known.iter().find(|old| old.id == id && old.scroll == scroll).and_then(|old| old.token);
+            let token = known_index.as_ref().map_or_else(
+                || known.iter().find(|old| old.id == id && old.scroll == scroll).and_then(|old| old.token),
+                |map| map.get(&(id, scroll)).copied().flatten(),
+            );
             Target { id, scroll, token }
         }));
     }

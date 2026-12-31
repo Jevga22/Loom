@@ -1326,3 +1326,76 @@ fn an_attachment_leaves_a_gap_between_decorated_runs() {
     near(letters[0].1.x, a.x);
     near(letters[1].1.x, b.x);
 }
+
+#[test]
+fn span_marks_split_shift_and_join_across_all_edits() {
+    for start in 0..=8 {
+        for end in start..=8 {
+            for inserted in 0..=4 {
+                let mut spans = Spans::default();
+                spans.set(1..7, Underline::Marked);
+                spans.set(3..5, Underline::Clause);
+                let mut expected = vec![
+                    None,
+                    Some(Underline::Marked),
+                    Some(Underline::Marked),
+                    Some(Underline::Clause),
+                    Some(Underline::Clause),
+                    Some(Underline::Marked),
+                    Some(Underline::Marked),
+                    None,
+                ];
+                expected.splice(start..end, std::iter::repeat_n(None, inserted));
+                spans.edit(start..end, inserted);
+                let actual: Vec<_> = (0..expected.len())
+                    .map(|at| {
+                        spans
+                            .runs()
+                            .iter()
+                            .find(|(range, _)| range.contains(&at))
+                            .map(|(_, value)| *value)
+                    })
+                    .collect();
+                assert_eq!(actual, expected, "{start}..{end} -> {inserted}");
+                let runs = expected.chunk_by(|a, b| a == b).filter(|run| run[0].is_some()).count();
+                assert_eq!(spans.runs().len(), runs);
+            }
+        }
+    }
+}
+
+#[test]
+fn random_spans_equal_a_value_for_each_character() {
+    let mut random = Random(104_729);
+    for round in 0..60 {
+        let mut flags = Spans::<u8>::default();
+        let mut values = vec![0u8; 60];
+        for step in 0..40 {
+            let start = random.below(values.len() + 1);
+            let end = values.len().min(start + random.below(13));
+            let value = random.below(4) as u8;
+            match value {
+                0 => flags.clear(start..end),
+                3 => flags.edit(start..end, 6),
+                _ => flags.set(start..end, value),
+            }
+            let count = if value == 3 { 6 } else { end - start };
+            values.splice(start..end, std::iter::repeat_n(value % 3, count));
+            let actual: Vec<u8> = (0..values.len())
+                .map(|at| {
+                    flags
+                        .runs()
+                        .iter()
+                        .find(|(range, _)| range.contains(&at))
+                        .map_or(0, |(_, value)| *value)
+                })
+                .collect();
+            assert_eq!(actual, values, "round {round} step {step}");
+            let runs = values
+                .chunk_by(|a, b| a == b)
+                .filter(|run| run[0] != 0)
+                .count();
+            assert_eq!(flags.runs().len(), runs, "round {round} step {step}");
+        }
+    }
+}

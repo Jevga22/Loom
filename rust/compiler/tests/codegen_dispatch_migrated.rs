@@ -138,3 +138,17 @@ fn grayscale_and_rendering_mode_reject_other_arguments() {
         assert!(compiled(&format!("Image(\"a\").{modifier}")).is_err(), "{modifier}");
     }
 }
+
+#[test]
+fn a_menu_is_marked_only_when_it_reads_the_pointer() {
+    let has_point = |body: &str| compiled(&format!("state n = 0\nText(\"a\").onMenu {{ let k = n + 1; n = {body} }}"))
+        .unwrap().document.nodes.iter().any(|node| node.prop(PropKey::MenuPoint).is_some());
+    assert!(!has_point("k"));
+    assert!(has_point("k + rootX"));
+}
+
+#[test]
+fn mix_colors_needs_a_fraction() {
+    assert!(compiled("state out = nil\non run { out = mixColors(.background, .text) }\nText(\"\")").is_err());
+    assert!(compiled("Text(str(mixColors(.a, .b)))").is_err());
+}

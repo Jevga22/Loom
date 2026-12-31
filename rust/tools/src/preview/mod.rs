@@ -15,3 +15,4 @@ pub use sheet_layout::{Pixels, SheetLayout};
 pub use swift::{Rect, Size, double_description};
 pub use expansion::{Candidate, Row, candidates, decode_variants, expanded, tile_label};
 pub use variants::{CapturedTile, assemble, reply, variant_reports};
+pub(crate) use variants::inline_png;

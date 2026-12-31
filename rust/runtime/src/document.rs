@@ -325,6 +325,41 @@ impl Document<'_> {
         })
     }
 
+    pub(crate) fn keep_only_rules(&mut self) {
+        let empty = TableRange { start: 0, count: 0 };
+        let blank = Node { kind: crate::layout::tree::Kind::Spacer as u8, locals: 0, properties: empty, children: empty };
+        self.tree = NodeTable { nodes: vec![blank], ..NodeTable::default() };
+        self.root = NodeId(0);
+        self.sources.clear();
+        self.meta = None;
+        self.constants.vectors.clear();
+    }
+
+    pub(crate) fn clear_root(&mut self, keys: &[u16]) {
+        use crate::layout::tree::Kind;
+        if keys.is_empty() {
+            return;
+        }
+        let tree = &mut self.tree;
+        let (mut pending, mut seen) = (vec![self.root], vec![false; tree.nodes.len()]);
+        while let Some(id) = pending.pop() {
+            let at = id.0 as usize;
+            if std::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            let node = &mut tree.nodes[at];
+            let kept: Vec<_> = node.properties.slice(&tree.properties).unwrap_or_default().iter()
+                .filter(|property| !keys.contains(&property.key)).copied().collect();
+            if kept.len() != node.properties.count as usize {
+                node.properties = TableRange { start: tree.properties.len() as u32, count: kept.len() as u32 };
+                tree.properties.extend(kept);
+            }
+            if matches!(Kind::from_code(node.kind), Some(Kind::Conditional | Kind::Bind)) {
+                pending.extend(node.children.slice(&tree.children).unwrap_or_default());
+            }
+        }
+    }
+
     pub fn into_owned(self) -> Document<'static> {
         Document {
             constants: self.constants.into_owned(),
@@ -622,18 +657,17 @@ impl Reader<'_> {
         Ok(p)
     }
 
-    fn program(&mut self, c: &mut Counts) -> Result<Program> {
-        let mut p = self.expression_table(c)?;
+    fn actions(&mut self, p: &mut Program, c: &mut Counts) -> Result<()> {
         c.actions = self.cursor.bounded(self.limits.expressions)?;
         p.actions.reserve_exact(self.room(c.actions));
         for _ in 0..c.actions {
-            let ops = self.ops(&mut p, c, 0)?;
+            let ops = self.ops(p, c, 0)?;
             p.actions.push(Action {
                 ops,
                 exclusive: false,
             });
         }
-        Ok(p)
+        Ok(())
     }
 
     #[inline(always)]
@@ -780,6 +814,10 @@ fn validate_tree(tree: &NodeTable, root: NodeId, limit: usize) -> Result<()> {
     })
 }
 
+pub fn asks_image_sizes(document: &Document) -> bool {
+    !document.program.never_asks_sizes
+}
+
 pub fn has_async_actions(document: &Document) -> bool {
     let program = &document.program;
     program.actions.iter().any(|action| action.exclusive)
@@ -866,19 +904,29 @@ pub fn decode_with_vector_limits(
     decode_body(prefix, limits, false).map(|(document, _)| document)
 }
 
+pub struct Places {
+    pub tables: usize,
+    pub vectors: usize,
+    pub expressions: std::ops::Range<usize>,
+}
+
 pub fn decode_body(
     prefix: BinaryPrefix<'_>,
     limits: VectorLimits,
     negative_vector_budget: bool,
-) -> Result<(Document<'_>, usize)> {
+) -> Result<(Document<'_>, Places)> {
     let mut r = prefix.tables()?;
+    let tables = r.position;
     let (title, slots, functions) = r.read_state()?;
     let mut c = Counts {
         slots: slots.len() as u32,
         functions: functions.len() as u32,
         ..Counts::default()
     };
-    let mut program = r.program(&mut c)?;
+    let start = r.position;
+    let mut program = r.expression_table(&mut c)?;
+    let expressions = start..r.position;
+    r.actions(&mut program, &mut c)?;
     let (tree, root, is_surely_tree) = r.nodes(&c)?;
     let mut handlers = Vec::new();
     if r.version >= 3 {
@@ -965,17 +1013,23 @@ pub fn decode_body(
         sources,
         meta,
     };
-    Ok((document, vector_start))
+    Ok((document, Places { tables, vectors: vector_start, expressions }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn read_program(r: &mut Reader<'_>, c: &mut Counts) -> Result<Program> {
+        let mut p = r.expression_table(c)?;
+        r.actions(&mut p, c)?;
+        Ok(p)
+    }
+
     fn program(code: &[u8]) -> Result<Program> {
         let bytes = [b"LOOM\x0a\0\0\0", code].concat();
         let mut r = Reader::new(&bytes, DecodeProfile::Standard)?;
-        r.program(&mut Counts { slots: 1, ..Counts::default() })
+        read_program(&mut r, &mut Counts { slots: 1, ..Counts::default() })
     }
 
     #[test]
@@ -983,7 +1037,7 @@ mod tests {
         let read = |code: &[u8]| {
             let bytes = [b"LOOM\x0a\0\x01\0\0\x01\x01", code, &[0]].concat();
             let mut r = Reader::new(&bytes, DecodeProfile::Standard).unwrap();
-            r.program(&mut Counts::default()).map(|p| p.instructions.len()).map_err(|e| (e.message, e.offset))
+            read_program(&mut r, &mut Counts::default()).map(|p| p.instructions.len()).map_err(|e| (e.message, e.offset))
         };
         assert_eq!((read(&[3, 0]), read(&[3, 1])), (Ok(1), Err(("string index 1".into(), 13))));
         assert_eq!((read(&[0, 5, 0]), read(&[0, 5, 1])), (Ok(1), Err(("string index 1".into(), 14))));

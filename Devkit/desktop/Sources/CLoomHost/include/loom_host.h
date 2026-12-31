@@ -187,7 +187,6 @@ static inline LoomLottieImage loom_image_load_lottie(const uint8_t *_Nonnull dat
     return loom_image_open_lottie((LoomImageBytes){data, length});
 }
 uint32_t loom_image_create(void);
-uint32_t loom_image_preserve(uint32_t source, uint32_t previous);
 bool loom_image_push(uint32_t id, uint32_t width, uint32_t height, LoomImageBytes rgba);
 static inline bool loom_image_show(uint32_t id, uint32_t width, uint32_t height, const uint8_t *_Nonnull rgba, size_t length) {
     return loom_image_push(id, width, height, (LoomImageBytes){rgba, length});
@@ -322,7 +321,6 @@ typedef enum { LoomPicturePending = 0, LoomPictureAbsent = 1, LoomPictureFailed 
 typedef struct { uint32_t id; uint8_t miss; bool registered; double width, height; uint64_t ticket; bool is_template; bool has_tint; bool is_hosted; bool is_lent; uint32_t fallback_tint, fallback_end, leaving; double leaving_width, leaving_height, arrival; } LoomPageImage;
 static inline LoomPageImage loom_page_image_miss(LoomPictureMiss miss) { return (LoomPageImage){.miss = (uint8_t)miss}; }
 static inline LoomPageImage loom_page_registered(LoomPageImage image) { image.registered = true; return image; }
-static inline LoomPageImage loom_page_artwork(uint32_t id, double width, double height) { return (LoomPageImage){.id = id, .width = width, .height = height, .has_tint = true}; }
 static inline LoomPageImage loom_page_vector(LoomDerivedImage made, double width, double height, bool is_template, bool has_tint, uint32_t tint) {
     if (!made.id) return loom_page_image_miss(LoomPictureFailed);
     return (LoomPageImage){.id = made.id, .width = width, .height = height, .ticket = made.ticket, .is_template = is_template, .has_tint = has_tint, .fallback_tint = tint};
@@ -379,7 +377,7 @@ typedef struct {
     struct { const LoomHostEditRow *_Nonnull data; size_t length; } rows;
     struct { const uint8_t *_Nonnull data; size_t length; } titles;
 } LoomHostEditMenus;
-typedef struct { bool success, guarded; } LoomHostPagePlacement;
+typedef struct { bool success, guarded, played; } LoomHostPagePlacement;
 LoomHostPagePlacement loom_host_page_place(uint64_t handle, float width, float height, float scale, float x, float y, float zoom, double opacity, bool is_flat, uint32_t background,
                          const char *_Nonnull tooltip, double tip_x, double tip_y,
                          uint32_t tip_text, uint32_t tip_fill, uint32_t tip_border, const LoomHostEditMenus *_Nullable edits);
@@ -403,8 +401,6 @@ void loom_host_page_blink(const char *_Nonnull name, uint32_t color, double firs
 bool loom_host_page_dust(const char *_Nonnull name, double width, double height, uint32_t color, double time, double x, double y, double w, double h, double births, uint64_t stream, double from, double until, bool frozen);
 void loom_host_page_presented_scene(const char *_Nonnull name, uint64_t handle, uint64_t root, double x, double y, double left, double top, bool foreground);
 bool loom_host_page_child(const char *_Nonnull name, uint64_t handle, uint32_t background, bool media_only);
-typedef struct { uint32_t instance; uint32_t kind; int64_t value; } LoomMediaEvent;
-LoomMediaEvent loom_host_page_take_media_event(uint64_t handle);
 typedef struct {
     int64_t id;
     uint32_t instance, part;
@@ -519,7 +515,6 @@ void loom_sound_volume(uint32_t id, float volume);
 void loom_sound_stop(uint32_t id);
 bool loom_shortcuts_observe(uint32_t id, void (*_Nonnull heard)(uint32_t id, uint32_t kind, uint32_t code, uint32_t flags));
 void loom_shortcuts_stop(uint32_t id);
-#ifndef _WIN32
 size_t loom_capture_devices(void);
 typedef struct { size_t length; bool changed; } LoomSoundRates;
 LoomSoundRates loom_sound_rates(const char *_Nonnull outputs, const char *_Nonnull known);
@@ -529,7 +524,6 @@ static inline ptrdiff_t loom_microphone_copy(uint32_t id, uint8_t *_Nonnull data
     return length > 0 ? loom_microphone_read(id, (LoomMaskBuffer){data, length}) : 0;
 }
 void loom_microphone_close(uint32_t id);
-#endif
 size_t loom_sound_open(const char *_Nonnull name, const char *_Nonnull data_folders);
 typedef struct { uint8_t *_Nonnull data; size_t length; } LoomFileBuffer;
 bool loom_file_picture_read(LoomFileBuffer buffer);
@@ -677,15 +671,6 @@ void loom_speech_finish(uint32_t id);
 void loom_speech_close(uint32_t id);
 static inline void loom_speech_samples(uint32_t id, const float *_Nonnull data, size_t length) {
     if (length > 0) { loom_speech_write(id, (LoomSpeechSamples){data, length}); }
-}
-typedef struct { uint32_t rate, end; } LoomMicrophone;
-typedef struct { uint32_t count, end; bool moved; } LoomRecorded;
-typedef struct { int16_t *_Nonnull data; size_t length; } LoomMicrophoneSamples;
-LoomMicrophone loom_microphone_open(uint32_t id, const char *_Nonnull endpoint, void (*_Nonnull ready)(uint32_t id));
-LoomRecorded loom_microphone_read(uint32_t id, LoomMicrophoneSamples samples);
-void loom_microphone_close(uint32_t id);
-static inline LoomRecorded loom_microphone_copy(uint32_t id, int16_t *_Nonnull data, size_t length) {
-    return loom_microphone_read(id, (LoomMicrophoneSamples){data, length});
 }
 typedef struct { int32_t x, y, width, height; } LoomWebArea;
 typedef struct { const LoomWebArea *_Nonnull data; size_t length; } LoomWebAreas;

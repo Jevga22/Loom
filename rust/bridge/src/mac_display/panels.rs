@@ -217,7 +217,7 @@ fn panel_contents_are_collected_as_their_own_display_and_retire_with_the_scene()
         r##"
 Scene3D(shadows: false) {
     Panel3D(.texture, width: 2) {
-        Rect().fill("#ee4411").frame(width: 40, height: 40)
+        Rect().fill("#ee4411").frame(width: 40, height: 40).layerEffect("identity", passes: [["blur": 3]])
     }.frame(width: 40, height: 40).material(.unlit)
 }.frame(width: 120, height: 120)
 "##,
@@ -238,6 +238,8 @@ Scene3D(shadows: false) {
                 .any(|(key, _)| !is_root(*key))
         );
         assert!(presenter.panels.pixels > 0);
+        presenter.panels.submit(0, ignore);
+        assert!(LISTED.get());
         presenter.panels.begin(0);
         presenter.panels.submit(0, ignore);
         assert!(presenter.panels.items.is_empty());
@@ -247,18 +249,24 @@ Scene3D(shadows: false) {
 }
 
 #[cfg(test)]
+thread_local! { static LISTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+#[cfg(test)]
 extern "C" fn ignore(
     _: usize,
-    _: u32,
+    event: u32,
     _: u64,
     _: u64,
     _: u32,
-    _: &Style,
+    style: &Style,
     _: *const u8,
     _: usize,
     _: *const u64,
-    _: usize,
+    words: usize,
 ) -> bool {
+    if event == 0 && style.kind == 41 {
+        LISTED.set(words > 0);
+    }
     true
 }
 

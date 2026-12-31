@@ -137,6 +137,11 @@ fn color_keeps_long_mixed_operands_within_the_color_limit() {
     cases.push((format!("{:?}", "a".repeat(64)), "color(token, opacity: 0.5)", Value::Null));
     let joined = format!("\"mix\u{301}{}\"", "a".repeat(65));
     cases.push((joined, "color(token)", Value::Null));
+    let text = "\"text\"".to_owned();
+    cases.push((text.clone(), "mixColors(.background, token, 0.5)", Value::string("mix(background,text,0.5)")));
+    cases.push((text.clone(), "color(mixColors(.background, token, 0.5), opacity: 0.25)", Value::string("mix(background,text,0.5)@0.25")));
+    cases.push((text, r##"mixColors(color(light: "#ffffff", dark: "#000000"), token, 0.25)"##, Value::string("mix(#ffffffff,text,0.25)|mix(#000000ff,text,0.25)")));
+    cases.push(("\"\"".to_owned(), "mixColors(token, .text, 0.5)", Value::Null));
     let hsb = format!("mixhsb({},accent,0.5)", "a".repeat(48));
     cases.push((format!("{hsb:?}"), "color(token)", Value::string(&hsb)));
     let theme = "mix(secondaryBackground,accent,0.5)|mix(secondaryBackground,accent,0.5)";
@@ -286,4 +291,29 @@ fn digest_and_uuid_values_are_exact() {
     for expr in ["sha256(123)", "uuid(123)"] {
         assert_eq!(eval(expr), Value::Null);
     }
+}
+
+fn plan(name: &str, arguments: &[loom_runtime::session::Input<'_>]) -> Value {
+    let bytes = page(include_str!("../../compiler/plans/ChromeLayout.loom")).unwrap();
+    let mut session = Session::open_restricted(&bytes, Trust::Untrusted, &[], &[]).unwrap();
+    session.step(&[Event::Handler(name, arguments)]).unwrap();
+    export(session.values(), session.state()[0]).unwrap()
+}
+
+fn field(value: &Value, name: &str) -> Value {
+    value.as_record().unwrap().get(name).cloned().unwrap_or_default()
+}
+
+#[test]
+fn chrome_layout_plans_the_navigation_bar_and_the_controller() {
+    use loom_runtime::session::Input::{Bool, Double, List, Null, Text};
+    let bar = plan("navigationBar", &[Bool(true), Text("close"), Text("Close"), Bool(true), Text("Profile"), Text("online"), Null]);
+    let back = field(&bar, "back");
+    assert_eq!([field(&back, "kind"), field(&back, "label")], [Value::string("close"), Value::string("Close")]);
+    let plain = plan("navigationBar", &[Bool(false), Text("back"), Text(""), Bool(false), Text("Profile"), Text("online"), List(&[])]);
+    assert_eq!(field(&plain, "title"), Value::string("Profile"));
+    assert_eq!(field(&plain, "actions"), Value::list(Vec::new()));
+    let rect = field(&plan("controller", &[4., 8., 620., 440., 64., 200.].map(Double)), "rect");
+    let rect: Vec<_> = rect.as_list().unwrap().iter().map(|v| v.as_double().unwrap()).collect();
+    assert_eq!(rect, [4., 8., 420., 376.]);
 }

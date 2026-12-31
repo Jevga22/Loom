@@ -1,5 +1,8 @@
 use crate::{desktop_input::{Host, Screen}, pointer::surface};
-use loom_runtime::session::{Event, Input};
+use loom_runtime::{
+    layout::tree::Kind,
+    session::{Event, Input},
+};
 
 const WIDTH: f64 = 216.;
 const SLIDERS: [&str; 2] = ["lineWidth: 3).linear([\"live\": false]).padding(h: 8)", "knob: 16)"];
@@ -81,6 +84,14 @@ fn the_control_width_option_changes_scrub_values_but_not_the_progress() {
             screen.drag_to(on_knob_track(47.25), 20.);
             let told = if live { format!("change {}", progress * 100.) } else { format!("move {preview}") };
             assert_eq!(screen.scrubbed(), [format!("hover {preview}"), told]);
+            if !live {
+                screen.frame();
+                let identity = screen.page.session().instances().iter().find(|node| node.kind == Kind::Slider as u8).unwrap().identity;
+                let shown = screen.page.snapshot().unwrap();
+                let (parts, ..) = shown.display.drawing().unwrap().linear_bar(identity).unwrap();
+                let fill = parts.progress.width() / parts.container.width();
+                assert!((fill - progress).abs() < 0.005, "{uses_control_width} {live}: {fill}");
+            }
 
             screen.up(on_knob_track(47.25), 20.);
             assert_eq!(screen.scrubbed(), ["end null".to_owned(), format!("change {}", progress * 100.), "move null".to_owned()]);

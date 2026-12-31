@@ -30,7 +30,7 @@ final class SoftwarePassesTests: XCTestCase {
     func testLinearLightBlursPremultipliedColorWithoutChangingAlpha() throws {
         let pixels = Data([128, 128, 128, 128, 0, 0, 0, 128])
         func run(_ linear: Bool) throws -> Data {
-            let pass = LoomShaderPass(name: nil, radius: 1, radiusY: 0, args: [], scale: 1, extendsEdges: true, linearLight: linear)
+            let pass = LoomShaderPass(name: nil, radius: 1, radiusY: 0, scale: 1, extendsEdges: true, linearLight: linear)
             return try XCTUnwrap(LoomSoftwarePasses.blurred(pixels, width: 2, height: 1, stride: 8, passes: [pass], size: CGSize(width: 2, height: 1), scale: 1))
         }
         let regular = try run(false), light = try run(true)
@@ -40,20 +40,20 @@ final class SoftwarePassesTests: XCTestCase {
 
     func testWithinExtendsPixelsEvenWithoutBlur() {
         let pixels = Data([0, 0, 0, 0, 128, 64, 0, 128, 255, 255, 255, 255])
-        let pass = LoomShaderPass(name: nil, radius: 0, args: [], scale: 1, within: SIMD4(1, 0, 1, 1))
+        let pass = LoomShaderPass(name: nil, radius: 0, scale: 1, within: SIMD4(1, 0, 1, 1))
         let result = LoomSoftwarePasses.blurred(pixels, width: 3, height: 1, stride: 12, passes: [pass], size: CGSize(width: 3, height: 1), scale: 1)
         XCTAssertEqual(result, Data([128, 64, 0, 128, 128, 64, 0, 128, 128, 64, 0, 128]))
     }
 
     func testBlurPassesRunInOrderAndRejectNamedShaders() {
         let pixels = Data([12, 0, 0, 255, 0, 30, 0, 255])
-        let left = LoomShaderPass(name: nil, radius: 0, args: [], scale: 1, within: SIMD4(0, 0, 1, 1))
-        let right = LoomShaderPass(name: nil, radius: 0, args: [], scale: 1, within: SIMD4(1, 0, 1, 1))
+        let left = LoomShaderPass(name: nil, radius: 0, scale: 1, within: SIMD4(0, 0, 1, 1))
+        let right = LoomShaderPass(name: nil, radius: 0, scale: 1, within: SIMD4(1, 0, 1, 1))
         func run(_ passes: [LoomShaderPass]) -> Data? {
             LoomSoftwarePasses.blurred(pixels, width: 2, height: 1, stride: 8, passes: passes, size: CGSize(width: 2, height: 1), scale: 1)
         }
         XCTAssertEqual(run([left, right]), Data([12, 0, 0, 255, 12, 0, 0, 255]))
         XCTAssertEqual(run([right, left]), Data([0, 30, 0, 255, 0, 30, 0, 255]))
-        XCTAssertNil(run([left, LoomShaderPass(name: "grayscale", radius: 0, args: [], scale: 1)]))
+        XCTAssertNil(run([left, LoomShaderPass(name: "grayscale", radius: 0, scale: 1)]))
     }
 }

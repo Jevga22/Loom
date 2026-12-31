@@ -78,6 +78,7 @@ pub struct Surface {
     pub accessibility: bool,
     pub rests: bool,
     pub host_window_input: bool,
+    pub host_row_tracks: bool,
 }
 
 pub struct HostPlacement {
@@ -321,6 +322,7 @@ impl MediaTime {
 
 #[derive(Default)]
 struct OpenConfig {
+    only_rules: bool,
     deferred: bool,
     scene_only: bool,
     exits: Exits,
@@ -529,6 +531,7 @@ impl<'doc> Page<'doc> {
             environment,
             surface,
             OpenConfig {
+                only_rules: false,
                 scene_only: true,
                 exits: Exits::Hosted,
                 native_loops: cfg!(target_vendor = "apple") && !surface.renders_frames,
@@ -544,6 +547,19 @@ impl<'doc> Page<'doc> {
         )
     }
 
+    pub fn prepare_rules(
+        bytes: &[u8],
+        trust: Trust,
+        initial: &[(SlotId, Input<'_>)],
+        bindings: &[crate::host::NamedBinding<'_, 'doc>],
+        environment: crate::environment::Environment<'doc>,
+        surface: Surface,
+        host: &mut (impl TextHost + AccessHost),
+    ) -> std::result::Result<Box<Self>, OpenError> {
+        let config = OpenConfig { only_rules: true, scene_only: true, exits: Exits::Hosted, deferred: true, ..OpenConfig::default() };
+        Self::open_owned_configured(bytes, trust, initial, None, bindings, environment, surface, config, host)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn open_owned_configured(
         bytes: &[u8],
@@ -557,7 +573,7 @@ impl<'doc> Page<'doc> {
         host: &mut (impl TextHost + AccessHost),
     ) -> std::result::Result<Box<Self>, OpenError> {
         catch_unwind(AssertUnwindSafe(|| {
-            let document = crate::document::cached(bytes, trust).map_err(OpenError::Decode)?;
+            let document = crate::document::cached(bytes, trust, config.only_rules, environment.root_without).map_err(OpenError::Decode)?;
             let session = if trust == Trust::App {
                 Session::create(
                     document,
@@ -915,7 +931,7 @@ impl<'doc> Page<'doc> {
         let mut size = surface.viewport;
         let unbounded = size.width.is_infinite() || size.height.is_infinite();
         self.layout.ensure_by_identity();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hashing::Set::default();
         for &(node, id, [x, y, shown, keep, offset, reveal], elastic, stuck) in previous {
             let e = match id {
                 Some(id) => self.layout.live(InstanceId(id)),
@@ -1166,7 +1182,7 @@ impl<'doc> Page<'doc> {
         let cache = &mut self.layout.host_text_layouts;
         let limit = cache.limit();
         let needed = &mut self.layout.needed_host_texts;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hashing::Set::default();
         let mut visit = |instance: u32| {
             let Some(item) = instances.get(instance as usize) else {
                 return;
@@ -1270,6 +1286,22 @@ impl<'doc> Page<'doc> {
         let row = self.layout.active_row().and_then(|(element, size, offset)| Some((self.layout.instance(element)?, size, offset)));
         let Some((instance, size, offset)) = row else { return Ok(false) };
         self.after_slide(slide, |controls, scene, _| controls.lies_on_row(scene, instance, size, offset, point))
+    }
+
+    pub fn element_point(&mut self, identity: InstanceId, point: Point) -> Result<Option<Point>> {
+        self.ask_of_element(identity, |walk, scene, at| walk.point_inside(&scene.tree, scene.root, at, point))
+    }
+
+    pub fn element_place(&mut self, identity: InstanceId) -> Result<Option<crate::display::Affine>> {
+        let rows: Vec<_> = self.layout.row_flights.iter().map(|row| (self.layout.instance_of(row.element()), row.offset())).collect();
+        self.ask_of_element(identity, |walk, scene, at| walk.place(&scene.tree, scene.root, at, |id| rows.iter().find(|row| row.0 == id).map_or(0., |row| row.1)))
+    }
+
+    fn ask_of_element<T>(&mut self, identity: InstanceId, ask: impl FnOnce(&mut crate::controls::hit::HitWalk, &crate::controls::batch::Scene<'_>, u32) -> Option<T>) -> Result<Option<T>> {
+        self.sync_controls()?;
+        let Some(at) = self.session.instances().iter().position(|item| item.identity == identity) else { return Ok(None) };
+        let view = &mut self.interaction.as_mut().ok_or(Error::PageFault)?.view;
+        view.with_hit_poses(&self.layout, &[], |scene| ask(&mut Default::default(), scene, at as u32)).ok_or(Error::PageFault)
     }
 
     pub fn settling_rows(&self) -> Vec<crate::display::RowSettling> {
@@ -1796,7 +1828,13 @@ impl<'doc> Page<'doc> {
         let due = [
             if self.host_timers { None } else { self.session.next_deadline() },
             self.session.next_frame(self.surface.now),
-            scene.and_then(|s| s.next(self.surface.now, turns)),
+            scene.and_then(|s| {
+                if self.surface.host_row_tracks && self.layout.plays_row_tracks() && !self.layout.has_entrances() && !s.exits.is_leaving() {
+                    wake.map(|delay| crate::display::next_frame(self.surface.now, delay))
+                } else {
+                    s.next(self.surface.now, turns)
+                }
+            }),
             self.tips().and_then(|tips| tips.next_due()),
             self.layout.row_drag.as_ref().and_then(|drag| drag.due()),
             self.interaction.as_ref().and_then(|i| i.controls.step_wake(self.surface.now)).map(|wait| self.surface.now + wait),
@@ -1931,19 +1969,24 @@ impl<'doc> Page<'doc> {
         let Some(control_page) = self.interaction.as_ref().map(|state| &state.view) else {
             return nodes;
         };
-        let mut remap = vec![None; nodes.len()];
+        let Some(first_skip) = nodes.iter().position(|node| control_page.skips_access(node.instance)) else {
+            return nodes;
+        };
+        let mut remap = vec![u32::MAX; nodes.len()];
         let mut visible = Vec::with_capacity(nodes.len());
         for (old, node) in nodes.into_iter().enumerate() {
-            if control_page.skips_access(node.instance) {
-                continue;
+            if old < first_skip {
+                remap[old] = old as u32;
+                visible.push(node);
+            } else if old > first_skip && !control_page.skips_access(node.instance) {
+                remap[old] = visible.len() as u32;
+                visible.push(node);
             }
-            remap[old] = Some(visible.len() as u32);
-            visible.push(node);
         }
         for node in &mut visible {
             node.parent = node
                 .parent
-                .and_then(|parent| remap.get(parent as usize).copied().flatten());
+                .and_then(|parent| remap.get(parent as usize).copied().filter(|&mapped| mapped != u32::MAX));
         }
         visible
     }
@@ -2068,9 +2111,13 @@ impl<'doc> Page<'doc> {
 
     pub fn defer_environment(&mut self, environment: crate::environment::Environment<'doc>) -> Result<()> {
         self.with_session(|session| session.refresh_environment(environment))?;
+        self.invalidate_host_resources();
+        Ok(())
+    }
+
+    pub fn invalidate_host_resources(&mut self) {
         self.pending_environment = true;
         self.host_changed = true;
-        Ok(())
     }
 
     pub fn refresh_environment(
@@ -2352,7 +2399,7 @@ impl<'doc> Page<'doc> {
         surface.renders_frames && surface.now > self.surface.now
             && matches!(last.event, Input::Wheel { phase: Phase::Changed, .. } | Input::Wheel { momentum: Phase::Changed, .. })
             && rules.iter().all(|input| matches!(input.event, Input::WheelRules { .. }
-                | Input::SwipeRules { .. } | Input::HostRests(_) | Input::HostBounces(_)))
+                | Input::SwipeRules { .. } | Input::HostRests(_) | Input::HostBounces(_) | Input::HostTrackpad(_)))
             && self.display.drawing().is_some_and(|scene| {
                 scene.only_repaints() && scene.repaint_due(self.surface.now, surface.now, true)
             })
@@ -5560,6 +5607,7 @@ impl<'doc> Page<'doc> {
                         redraws = true;
                     }
                     if let Change::RowSwipe(gesture) = change {
+                        self.layout.hosts_row_wheel |= surface.host_window_input;
                         let targets = interaction.view.targets();
                         let busy = targets.get(gesture.instance as usize).is_none_or(|t| t.control.busy);
                         let (moved, choice) =
@@ -5645,7 +5693,7 @@ impl<'doc> Page<'doc> {
                     redraws |= scene.let_titles_go(held, time);
                 }
                 redraws |= self.display.show_thumbs(interaction.controls.thumbs(surface.now));
-                let bar_changed = !self.layout.native_loops && bars != interaction.controls.bars;
+                let bar_changed = (!self.layout.native_loops || surface.host_row_tracks) && bars != interaction.controls.bars;
                 redraws |= bar_changed && (bars.shown != interaction.controls.bars.shown
                     || bars.scrolled.map(|b| b.0) != interaction.controls.bars.scrolled.map(|b| b.0));
                 for input in inputs {
@@ -5693,7 +5741,7 @@ impl<'doc> Page<'doc> {
             if let Some(step) = pager_step {
                 changed |= self.apply_pager_step(step, surface, host)?;
             }
-            if !live_scrolls.is_empty() || live_cancelled {
+            if !live_scrolls.is_empty() || live_cancelled || self.has_released_bar() {
                 changed |= Session::project_with(self, |page| &mut page.session, |page| {
                     page.process_live_scrolls(&live_scrolls, live_cancelled, surface, host)
                 })?;
@@ -6109,7 +6157,7 @@ impl<'doc> Page<'doc> {
         self.layout.follow_press(&self.session, surface.now)?;
         self.layout.follow_signs(&self.session, surface.now)?;
         let bars = self.interaction.as_mut().map(|state| &mut state.controls.bars);
-        self.layout.follow_scrollers(&self.session, bars.unwrap_or(&mut Default::default()), surface.now)?;
+        self.layout.follow_scrollers(&self.session, bars.unwrap_or(&mut Default::default()), surface.now, surface.host_row_tracks)?;
         if let Some(state) = &mut self.interaction
             && let Some(scene) = self.display.drawing_mut()
         {

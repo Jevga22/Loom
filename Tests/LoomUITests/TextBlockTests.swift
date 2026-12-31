@@ -11,7 +11,6 @@ final class TextBlockTests: XCTestCase {
             .record(["text": .string("Bob: hi"), "background": .string("#00000020")]),
         ]))
         XCTAssertEqual(rich.runs.map(\.block), [true, false])
-        XCTAssertFalse(rich.runs[0].sameStyle(rich.runs[1]))
     }
 
     func testCloseLineWidthsMergeAndEveryLineIsPadded() {

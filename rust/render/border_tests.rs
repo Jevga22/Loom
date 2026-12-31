@@ -196,23 +196,16 @@ fn sides_dashes_and_trims_preserve_border_coverage() {
 }
 
 #[test]
-#[ignore = "requires Swift BoxEdge shots from rust/render/proof/border at b55b8e119"]
+#[cfg_attr(not(target_os = "linux"), ignore = "Swift's answers were drawn with Vulkan on Linux")]
 fn swift_borders_match_rust() {
     let _guard = media::tests::exclusive();
-    let dir = PathBuf::from(std::env::var_os("LOOM_SWIFT_RENDER_SHOTS").unwrap());
     let mut differences = Vec::new();
     for scale in [1., 1.5, 2.] {
+        let swift = SwiftShots::read("border", scale);
         for (index, candidate) in samples(scale, 30).into_iter().enumerate() {
-            let name = format!("border-{index}-{scale}.png");
-            let expected = image::open(dir.join(&name)).unwrap().into_rgba8();
-            assert_eq!(candidate.dimensions(), expected.dimensions());
-            let count = candidate
-                .pixels()
-                .zip(expected.pixels())
-                .filter(|(a, b)| a != b)
-                .count();
+            let count = swift.differences(index, &candidate);
             if count > 0 {
-                differences.push((name, count))
+                differences.push((index, scale, count))
             }
         }
     }

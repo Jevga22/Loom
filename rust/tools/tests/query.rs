@@ -188,3 +188,15 @@ VStack(spacing: 4) {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn query_finds_text_in_the_documented_recipes() {
+    let recipes = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../Sources/LoomCompiler/Docs/recipes");
+    for name in ["chat", "media", "profile"] {
+        let file = recipes.join(format!("{name}.recipe.loom"));
+        let args = [file.to_str().unwrap(), "kind=text"].map(str::to_owned);
+        let output = query(&args, Fonts::Fixed).unwrap();
+        assert!(json::parse(&output).unwrap().integer("count").unwrap() > 0, "{name}");
+    }
+}

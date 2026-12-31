@@ -1436,6 +1436,7 @@ impl Codegen<'_> {
                 | (K::CodeField, "code")
                 | (_, "binding") => {
                     let value = self.binding_slot(e, loc, Some(scope), Some(binding_advice(Some(kind), label)))?;
+                    self.check_bound(kind, &value, e, scope, loc)?;
                     props.push(Prop::new(PropKey::Binding, value));
                 }
                 (K::Vstack | K::Hstack | K::Zstack, "alignment") => {
@@ -1498,6 +1499,7 @@ impl Codegen<'_> {
         }
         if matches!(e, Ast::Binding(..)) {
             let value = self.binding_slot(e, loc, Some(scope), None)?;
+            self.check_bound(kind, &value, e, scope, loc)?;
             props.push(Prop::new(PropKey::Binding, value));
             return Ok(());
         }
@@ -1613,6 +1615,27 @@ impl Codegen<'_> {
             inner.set_param(parameter, argument.clone(), scope.clone());
         }
         self.views(&body, &inner)
+    }
+
+    fn check_bound(&self, kind: NodeKind, value: &PropValue, e: &Ast, scope: &Scope, loc: Location) -> Result<()> {
+        let PropValue::Binding(slot) = value else { return Ok(()) };
+        if scope.has_params() {
+            return Ok(());
+        }
+        let Some(LoomType::Named(name)) = self.file.state.get(*slot as usize)
+            .and_then(|state| self.file.state_types.get(&state.0)).map(LoomType::unwrapped) else { return Ok(()) };
+        let (expected, wrong): (_, &[&str]) = match kind {
+            NodeKind::Toggle | NodeKind::CheckBox => ("bool", &["string", "int", "double", "number"]),
+            NodeKind::TextField | NodeKind::SearchField | NodeKind::TokenField | NodeKind::CodeField => {
+                ("string", &["bool", "int", "double", "number"])
+            }
+            NodeKind::Slider => ("number", &["bool", "string"]),
+            _ => return Ok(()),
+        };
+        if wrong.contains(&name.as_str()) {
+            return Err(error(format!("expected {expected}, got {name}"), location_of(e).or(Some(loc))));
+        }
+        Ok(())
     }
 
     fn bound_type(&self, props: &[Prop]) -> Option<LoomType> {
@@ -1896,7 +1919,7 @@ fn literal_identity(elements: &[Ast]) -> LoopIdentity {
 fn default_loop_key(identity: &LoopIdentity, item: &str, index: &str, loc: Location) -> Ast {
     let element = || Ast::Ident(item.into(), loc);
     let position = || Ast::Ident(index.into(), loc);
-    let field = |name: &str| Ast::Field(Box::new(element()), name.into(), Some(loc));
+    let field = |name: &str| Ast::Field(Box::new(element()), name.into(), None);
     let coalesce = |a: Ast, b: Ast| Ast::Binary(BinaryOp::Coalesce, Box::new(a), Box::new(b));
     match identity {
         LoopIdentity::Field(name) => field(name),

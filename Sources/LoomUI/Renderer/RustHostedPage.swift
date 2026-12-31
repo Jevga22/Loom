@@ -37,7 +37,6 @@ final class RustHostedPage: ElementBodies, HostTextCache {
     fileprivate let generation: UInt64?
     private var session: LoomRustSession? { appearance != nil && generation == runtime.handle?.id ? runtime : nil }
     private var appearance: Appearance?, colors = Value.null, wallpaper: (mode: LoomWallpaperMode?, phase: Int) = (nil, 0)
-    private var artworkSession = loom_image_session(), artworkSlots: [String: (id: UInt32, seenAt: UInt)] = [:], artworkFrame: UInt = 0
     private var sentTextVersion: UInt64?
     private let retiredLock = NSLock()
     private var retiredHostTexts: [String] = []
@@ -89,10 +88,6 @@ final class RustHostedPage: ElementBodies, HostTextCache {
         hasSwipeNews = swipes.tracks || !swipes.isEmpty
         swipes.closeRows = { [weak self] in self?.closeRows() ?? false }
         swipes.element = { [weak runtime] in runtime?.projectedElement(instance: UInt64(truncatingIfNeeded: $0)) }
-        swipes.place = { [weak self] in
-            var place = self?.observe([.string("swipes"), .int($0)])
-            return CGFloat(place?.double() ?? 0)
-        }
     }
 
     func closeRows() -> Bool {
@@ -110,29 +105,6 @@ final class RustHostedPage: ElementBodies, HostTextCache {
     deinit {
         if holdsTab { RenderWindows.current.show(cursor: .max, held: true) }
         session?.stopPageRows()
-        if artworkSession == loom_image_session() { artworkSlots.values.forEach { loom_image_close($0.id) } }
-    }
-
-    func stableArtworks(_ raw: [String: UInt32]) -> [String: UInt32]? {
-        artworkFrame &+= 1
-        let session = loom_image_session()
-        if artworkSession != session { (artworkSession, artworkSlots) = (session, [:]) }
-        var stable: [String: UInt32] = [:]
-        for (name, source) in raw {
-            let id = loom_image_preserve(source, artworkSlots[name]?.id ?? 0)
-            guard id != 0 else { return nil }
-            artworkSlots[name] = (id, artworkFrame)
-            stable[name] = id
-        }
-        return stable
-    }
-
-    func retireArtworkSlots() {
-        guard artworkFrame >= 120, artworkSession == loom_image_session() else { return }
-        for (name, slot) in artworkSlots where slot.seenAt <= artworkFrame - 120 {
-            loom_image_close(slot.id)
-            artworkSlots[name] = nil
-        }
     }
 
     func remove(_ id: String, through generation: UInt64) {
@@ -330,21 +302,10 @@ final class RustHostedPage: ElementBodies, HostTextCache {
         return readMotion()
     }
 
-    func sendMediaEvents() -> Bool {
-        guard let page, let surface = currentSurface else { return false }
-        var events: [[Value]] = []
-        while true {
-            let next = loom_host_page_take_media_event(page.id), record: Value
-            switch next.kind {
-            case 1: record = LoomMediaPlaybackEvent.loaded(frames: Int(next.value))
-            case 2: record = LoomMediaPlaybackEvent.reached(frame: Int(next.value))
-            case 3: record = LoomMediaPlaybackEvent.looped(frame: Int(next.value))
-            case 4: record = LoomMediaPlaybackEvent.ended(frame: Int(next.value))
-            case 5: record = LoomMediaPlaybackEvent.failed()
-            default: return !events.isEmpty && step(surface, events, [])
-            }
-            events.append([.int(3), .int(Int(next.instance)), .int(36), .list([record])])
-        }
+    func hearMedia() -> Bool {
+        guard let surface = currentSurface, giveGradientSpaces(stepping: true) else { return false }
+        var heard = false
+        return session?.deliver([.int(14)], reply: { heard = $0.byte() == 1 }) != nil && heard && step(surface, [], [])
     }
 
     func send(_ events: [[Value]], at p: CGPoint, modifiers: UInt32, editor: Value? = nil, activation: ((Element) -> Void)? = nil) -> [UInt8]? {
@@ -914,7 +875,6 @@ extension Screen {
         painter.scale = CGFloat(scale)
         let held = hostedPage ?? RustHostedPage(self)
         if scrolling || held.surface?.size != size || runtime.dirty && !followsWheelHover { held.wheelFrames = false }
-        if let stable = held.stableArtworks(painter.artworks) { painter.artworks = stable }
         if runtime.hasGeometryBindings, session.awaitsRows { session.buildMoreRows() }
         hostedPage = held
         held.rowRules = .init(fades: session.hostRules.fadesOffscreenMoves, suppressesMotion: session.hostRules.suppressesRowMotion, isRigid: session.hostRules.rigidRows, backdrop: session.hostRules.moveBackdrop)
@@ -925,7 +885,6 @@ extension Screen {
         guard step() else { return failure("render") }
         guard held.giveGradientSpaces() else { return failure("gradient spaces") }
         (session.engine.hostedSession, session.engine.mediaGeneration) = (runtime, type.imageRevision)
-        held.retireArtworkSlots()
         if held.clearsTokens {
             held.wake { relayout() }
             type.grown += held.takeCalls("cleared").map { ($0, true, $0.scrollOffset.y) }

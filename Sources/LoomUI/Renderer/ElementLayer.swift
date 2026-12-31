@@ -9,8 +9,6 @@ extension Element {
         return made
     }
 
-    var contentPadding: Insets { insetsLayer ? Insets() : style.padding }
-
     public var layerFrame: CGRect { layerFrame(in: frame) }
 
     var clickTurnFrame: CGRect { style.flipsForRightToLeft ? frame : layerFrame }

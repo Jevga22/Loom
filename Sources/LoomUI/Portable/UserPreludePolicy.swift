@@ -143,47 +143,6 @@ extension LoomUserPrelude {
         var isPrewarm: Bool { self != .open }
     }
 
-    static func screenLiterals(in document: Document, valid: (String) -> Bool) -> [String] {
-        document.memoized("userPreludeScreenLiterals") {
-            var seen: Set<String> = []
-            var found: [String] = []
-            func note(_ text: String) {
-                guard found.count < 64, text.utf8.count <= 96, text.utf8.contains(UInt8(ascii: ".")),
-                      valid(text), seen.insert(text).inserted else { return }
-                found.append(text)
-            }
-            func note(_ value: Value, depth: Int = 0) {
-                switch value {
-                case let .string(text):
-                    note(text)
-                case let .list(items) where depth < 4:
-                    for item in items { note(item, depth: depth + 1) }
-                case let .record(record) where depth < 4:
-                    for key in record.keys { note(key) }
-                    for item in record.values { note(item, depth: depth + 1) }
-                default:
-                    break
-                }
-            }
-            for expr in document.exprs {
-                for instr in expr.code {
-                    switch instr {
-                    case let .push(value): note(value)
-                    case let .makeRecord(literal): for key in literal.keys { note(key) }
-                    default: break
-                    }
-                }
-            }
-            for slot in document.state { note(slot.initial) }
-            for node in document.nodes {
-                for prop in node.props {
-                    if case let .constant(value) = prop.value { note(value) }
-                }
-            }
-            return found
-        }
-    }
-
     static func status(_ entry: Entry?, unavailable: Bool, servedKey: @autoclosure () -> String) -> Status {
         guard let entry else { return .waiting(unavailable ? Self.sourcesUnavailableReason : Self.waitingReason) }
         guard entry.servedKey == servedKey() else { return .waiting(Self.changedReason) }

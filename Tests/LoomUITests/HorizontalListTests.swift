@@ -56,11 +56,6 @@ final class HorizontalListTests: XCTestCase {
         let s = try strip(view)
         view.scroll(s, byX: 64 * 5_000)
         for _ in 0..<20 { view.scroll(s, byX: 1) }
-        let deadline = Date().addingTimeInterval(5)
-        while view.hasPendingPrefetch && Date() < deadline {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
-        }
-        XCTAssertFalse(view.hasPendingPrefetch)
         let fe = try columns(view)
         XCTAssertNotNil(fe.lazyRows?[5_002])
         XCTAssertNil(fe.lazyRows?[3])

@@ -61,10 +61,7 @@ public struct LoomComponentContract: Codable, Equatable {
         if let missing = ids.first(where: { !screen.ids.contains($0) }) {
             return "\(name) lost the element id \(missing)"
         }
-        let found = Set(document.nodes.compactMap { node -> String? in
-            guard case let .constant(.string(role))? = node.prop(.accessibilityRole) else { return nil }
-            return role
-        })
+        let found = document.names.roles
         if let missing = roles.first(where: { !found.contains($0) }) {
             return "\(name) lost the accessibility role \(missing)"
         }

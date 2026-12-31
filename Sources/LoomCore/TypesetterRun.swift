@@ -26,8 +26,4 @@ public enum LoomTypesetter {
             self.token = token
         }
     }
-
-    static func lineBreakLength(_ suggested: Int, in string: NSString, at index: Int) -> Int {
-        suggested > 0 ? suggested : string.rangeOfComposedCharacterSequence(at: index).length
-    }
 }

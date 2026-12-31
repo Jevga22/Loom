@@ -7,6 +7,27 @@ public struct LoomRevealIcon {
     let verticalOffset: CGFloat
     let setPlaying: (Bool) -> Void
 
+    static func buttons(_ reply: inout LoomRustReader, _ factory: LoomRevealIconFactory?, _ scale: CGFloat,
+                        _ holders: inout [String: (holder: CALayer, icon: LoomRevealIcon)], _ serial: inout Int) -> [Value]? {
+        guard let make = factory, !reply.isAtEnd, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        for (_, entry) in holders { entry.icon.setPlaying(false) }
+        holders.removeAll(keepingCapacity: true)
+        var icons: [Value] = []
+        while !reply.isAtEnd {
+            guard let id = reply.text(), let red = reply.double(), let green = reply.double(), let blue = reply.double(), let alpha = reply.double(), let side = reply.double(),
+                  let color = CGColor(colorSpace: space, components: [CGFloat(red), CGFloat(green), CGFloat(blue), CGFloat(alpha)]) else { return nil }
+            guard let icon = make(id, color, CGFloat(side), scale) else { icons.append(.null); continue }
+            serial += 1
+            let name = "swipe:\(serial):\(id)", holder = CALayer()
+            icon.layer.frame = CGRect(origin: .zero, size: icon.size)
+            holder.addSublayer(icon.layer)
+            holders[name] = (holder, icon)
+            icon.setPlaying(true)
+            icons.append(.list([.string(name), .double(Double(icon.size.width)), .double(Double(icon.size.height)), .double(Double(icon.verticalOffset)), .bool(false)]))
+        }
+        return icons
+    }
+
     public init(layer: CALayer, size: CGSize, verticalOffset: CGFloat, setPlaying: @escaping (Bool) -> Void) {
         self.layer = layer
         self.size = size

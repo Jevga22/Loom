@@ -692,6 +692,7 @@ pub struct LoomKeptPicture {
 pub struct LoomHostPagePlacement {
     pub success: bool,
     pub guarded: bool,
+    pub played: bool,
 }
 
 #[cfg(feature = "desktop")]
@@ -741,19 +742,20 @@ fn show_rust_page(
     let _child = crate::desktop::media::named_pictures::ChildImages::enter(0);
     page.confirm_shield(protected_surface());
     let shown = draw(&mut page).map_err(|error| page.failed(handle, error)).ok().map(|is_seen| {
-        (page.is_guarded(), is_seen && page.plays(), if is_seen { page.wait(handle, STAGED_AT.get()) } else { f64::INFINITY })
+        let pace = if !is_seen { None } else if page.plays() { Some(1. / 60.) } else { page.next_frame().map(|wait| wait + EARLY) };
+        (page.is_guarded(), pace, if is_seen { page.wait(handle, STAGED_AT.get()) } else { f64::INFINITY })
     });
     RUST_PAGE.set(page);
-    let Some((guarded, plays, wait)) = shown else {
+    let Some((guarded, pace, wait)) = shown else {
         note_rust_page_shield(true);
-        return LoomHostPagePlacement { success: false, guarded: true };
+        return LoomHostPagePlacement { success: false, guarded: true, played: false };
     };
-    let placement = LoomHostPagePlacement { success: true, guarded };
+    let placement = LoomHostPagePlacement { success: true, guarded, played: false };
     note_rust_page_shield(guarded);
-    if plays { frame_log::source(84); }
+    if pace.is_some() { frame_log::source(84); }
     if wait.is_finite() { frame_log::source(85); }
-    if !plays && wait <= SOON && contact::defer_until_refill() { return placement; }
-    let mut pace = if plays { 1. / 60. } else { f64::INFINITY };
+    if pace.is_none() && wait <= SOON && contact::defer_until_refill() { return placement; }
+    let mut pace = pace.unwrap_or(f64::INFINITY);
     if wait > 0. && wait <= SOON { pace = pace.min(wait + EARLY) } else { loom_host_wake(wait) }
     if pace.is_finite() { loom_host_pace(pace) }
     #[cfg(feature = "capture")]
@@ -915,33 +917,6 @@ pub fn loom_host_page_chip(handle: u64, index: u32) -> LoomPresentedChip {
     }
 }
 
-#[cfg(feature = "desktop")]
-#[derive_ReprC]
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct LoomMediaEvent {
-    pub instance: u32,
-    pub kind: u32,
-    pub value: i64,
-}
-
-#[cfg(feature = "desktop")]
-#[ffi_export]
-pub fn loom_host_page_take_media_event(handle: u64) -> LoomMediaEvent {
-    use loom_render::motion::MediaEvent;
-    let Some((instance, event)) = RUST_PAGE.with_borrow_mut(|pages| pages.take_media_event(handle)) else {
-        return LoomMediaEvent::default();
-    };
-    let (kind, value) = match event {
-        MediaEvent::Loaded { frames } => (1, frames as i64),
-        MediaEvent::Reached { frame } => (2, frame as i64),
-        MediaEvent::Looped { frame } => (3, frame as i64),
-        MediaEvent::Ended { frame } => (4, frame as i64),
-        MediaEvent::Failed => (5, 0),
-    };
-    LoomMediaEvent { instance, kind, value }
-}
-
 #[derive_ReprC]
 #[repr(C)]
 pub struct LoomHostEditMenu {
@@ -975,7 +950,13 @@ pub fn loom_host_page_place<'a>(
 ) -> LoomHostPagePlacement {
     let surface = stage::runtime_render::Surface { width, height, scale, effects: glass::loom_glass_supported() };
     frame_log::count(frame_log::Work::Placed);
-    let placement = show_rust_page(handle, |page| page.place(handle, surface, stage::runtime_render::Placing { x, y, zoom, opacity, is_flat, background }));
+    let mut placement = show_rust_page(handle, |page| page.place(handle, surface, stage::runtime_render::Placing { x, y, zoom, opacity, is_flat, background }));
+    if placement.success {
+        for (page, instance, event) in RUST_PAGE.with_borrow_mut(|pages| pages.take_media_events(handle)) {
+            loom_bridge::media_played(page, instance, event);
+            placement.played = true;
+        }
+    }
     if edits.is_some() || !tooltip.to_str().is_empty() { RUST_PAGE.with_borrow_mut(|page| page.cancel_refill()); }
     stage::runtime_render::queue_edit_menus(handle, edits.filter(|_| placement.success), [x, y, zoom], opacity);
     stage::runtime_render::queue_tooltip(handle, placement.success.then(|| tooltip.to_str()).unwrap_or(""),
@@ -1850,13 +1831,24 @@ fn pressed_digits() -> impl Iterator<Item = &'static str> {
     NAMED[39..49].iter().copied().zip(keys).filter(|(_, key)| GetKeyState(*key).0).map(|(digit, _)| digit)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn pressed_digits() -> impl Iterator<Item = &'static str> {
+    NAMED[39..49].iter().copied()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn pressed_digits() -> impl Iterator<Item = &'static str> {
     std::iter::empty()
 }
 
 fn number_key(stroke: &Keystroke, shift_held: bool, mut pressed: impl Iterator<Item = &'static str>, typed: impl Fn(&str, bool) -> String) -> Option<&'static str> {
-    if shift_held || stroke.modifiers.shift || !secondary(stroke.modifiers) {
+    let is_free = if cfg!(target_os = "macos") {
+        let (key, modifiers) = canonical(stroke, shift_held, |_| String::new());
+        (stroke.modifiers.platform || stroke.modifiers.control) && code(key, modifiers).is_none()
+    } else {
+        secondary(stroke.modifiers)
+    };
+    if shift_held || stroke.modifiers.shift || !is_free {
         return None;
     }
     pressed.find(|digit| {
@@ -2787,7 +2779,7 @@ pub(super) fn change_windows(cx: &mut App) {
 
 pub(super) fn open_asked(cx: &mut App) {
     for asked in panes::asked() {
-        let near = if cfg!(target_os = "macos") { None } else { panes::front_display(cx) };
+        let near = panes::front_display(cx);
         let options = match place::floating(asked.id, cx) {
             Some((bounds, kind)) => floating_options(asked.id, bounds, kind),
             None => options(asked.id, asked.title, place::asked_extent(asked.id, asked.width, asked.height), near, cx),
@@ -4708,6 +4700,42 @@ pub(crate) mod tests {
                 .iter()
                 .all(Vec::is_empty)
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn number_row_keys_send_their_digit_and_zoom_signs_stay_on_every_mac_layout() {
+        let digits = "1234567890";
+        for (row, with_command) in [
+            ("1234567890", digits),
+            ("&é\"'(§è!çà", digits),
+            ("&é\"'(-è_çà", "12345-7890"),
+            ("+ěščřžýáíé", "=234567890"),
+            ("+ľščťžýáíé", "=234567890"),
+            ("&\"'(çè)£àé", digits),
+        ] {
+            let layout = |digit: &str, _: bool| {
+                let at = digits.find(digit).unwrap();
+                row.chars().nth(at).unwrap().to_string()
+            };
+            let sent = |key: char, modifiers, shift_held| {
+                let stroke = Keystroke { key: key.into(), key_char: None, modifiers };
+                number_key(&stroke, shift_held, pressed_digits(), layout).or_else(|| {
+                    let (key, modifiers) = canonical(&stroke, shift_held, |_| String::new());
+                    code(key, modifiers).map(|at| NAMED[at as usize])
+                })
+            };
+            let command = Modifiers::command();
+            let keys = |modifiers| row.chars().filter_map(|key| sent(key, modifiers, false)).collect::<String>();
+            assert_eq!(keys(command), with_command, "Command on {row}");
+            assert_eq!(keys(Modifiers::control()), digits, "Control on {row}");
+            assert_eq!(keys(Modifiers::none()), "", "{row}");
+            assert_eq!(keys(Modifiers::alt()), "", "Option on {row}");
+            for (sign, expected) in [('-', "-"), ('=', "="), ('+', "="), ('0', "0"), ('6', "6")] {
+                assert_eq!(sent(sign, command, false), Some(expected), "Command and {sign} on {row}");
+            }
+            assert_eq!(sent('6', command, true), Some("6"), "Command, Shift and 6 on {row}");
+        }
     }
 
     #[cfg(target_os = "macos")]

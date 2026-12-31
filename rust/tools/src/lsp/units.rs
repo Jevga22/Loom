@@ -223,6 +223,55 @@ pub fn name_range(token: &Token) -> Range<usize> {
     start(token)..end(token).max(start(token) + 1)
 }
 
+pub fn items_after_open_bracket(tokens: &[Token]) -> Vec<usize> {
+    let mut open = Vec::new();
+    let mut items = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match &token.kind {
+            TokenKind::Symbol(symbol @ ("(" | "[" | "{")) => open.push((i, *symbol)),
+            TokenKind::Symbol(symbol @ (")" | "]" | "}")) => {
+                let opener = match *symbol {
+                    ")" => "(",
+                    "]" => "[",
+                    _ => "{",
+                };
+                while let Some(&(_, last)) = open.last() {
+                    if last != opener && last == "{" {
+                        break;
+                    }
+                    open.pop();
+                    if last == opener {
+                        break;
+                    }
+                }
+            }
+            TokenKind::Ident(word) if token.loc.column == 1 => {
+                let is_item = match word.as_str() {
+                    "import" => tokens.ident(i + 1).is_some() || tokens.string(i + 1).is_some(),
+                    "async" => tokens.is_ident(i + 1, "func"),
+                    "component" | "enum" | "func" | "let" | "on" | "state" | "type" | "var" => {
+                        tokens.ident(i + 1).is_some()
+                    }
+                    _ => false,
+                };
+                if let Some(&(first, _)) = open.first()
+                    && is_item
+                    && tokens[i + 1].loc.line == token.loc.line
+                {
+                    items.push((first, start(token)))
+                }
+            }
+            _ => {}
+        }
+    }
+    let unclosed = open.first().map(|&(first, _)| first);
+    let items = items.into_iter();
+    items
+        .filter(|&(first, _)| Some(first) == unclosed)
+        .map(|(_, at)| at)
+        .collect()
+}
+
 pub fn tokens(source: &str) -> Vec<Token> {
     Lexer::new(source, 0, 1)
         .tokens()

@@ -102,9 +102,9 @@ class TextEditorLines {
     let storage: NSMutableAttributedString
     var onEdit: ((_ range: NSRange, _ delta: Int, _ characters: Bool, _ attributes: Bool) -> Void)?
     var system = LoomSystem.current
-    private(set) var underlines = TextEditorMarks<TextEditorUnderline>()
-    private(set) var inks = TextEditorMarks<LoomColor>()
     var hasFlags = false
+    private var hasMarks = false
+    private var markBytes = TextEditorPacket(), markCount = 0
     private(set) var editor: LoomBridgeObject?
     var session: UInt64 {
         if editor == nil { editor = try? LoomBridgeObject(loom_editor_open(0, [0], 0)) }
@@ -114,8 +114,8 @@ class TextEditorLines {
     private var isStale = true
     private var changesItself = false
     private var typing = (font: LoomFont.systemFont(ofSize: LoomFont.systemFontSize), plain: LoomFont.systemFont(ofSize: LoomFont.systemFontSize), paragraph: TextEditorParagraphStyle(), caret: CGFloat(1))
-    private typealias Metrics = (used: CGRect, ending: CGRect, height: CGFloat, items: [(at: Int, line: CGRect, glyph: CGPoint)])
-    private var laid: Metrics = (.null, .zero, 0, [])
+    private typealias Metrics = (used: CGRect, ending: CGRect, height: CGFloat, items: [(at: Int, line: CGRect, glyph: CGPoint)], underlines: [(range: NSRange, value: TextEditorUnderline)])
+    private var laid: Metrics = (.null, .zero, 0, [], [])
     private var places: [Place: TextEditorPlaces] = [:]
 
     init(storage: NSMutableAttributedString, width: CGFloat = 0, padding: CGFloat = 0) {
@@ -164,8 +164,7 @@ class TextEditorLines {
 
     private func edited(_ range: NSRange, length: Int) {
         noteEdit(range, length: length)
-        underlines.edit(range, length: length)
-        inks.edit(range, length: length)
+        if hasMarks || markCount > 0 { mark(4) { $0.range(range); $0.count(length) } }
         onEdit?(NSRange(location: range.location, length: length), length - range.length, true, true)
     }
 
@@ -200,17 +199,20 @@ class TextEditorLines {
             editor = try? LoomBridgeObject(loom_editor_open(editor?.id ?? 0, [0], 0))
             edit = (0, 0, storage.length)
         }
-        let known = edit
+        let known = edit, pending = (markBytes, markCount)
         var change = known ?? (0, 0, 0)
-        edit = nil
+        (edit, markBytes, markCount) = (nil, TextEditorPacket(), 0)
         let length = storage.length, end = change.start + change.new
         if change.new > 0, end < length, storage.attribute(.font, at: end, effectiveRange: nil) == nil {
             var run = NSRange()
             _ = storage.attribute(.font, at: end, longestEffectiveRange: &run, in: NSRange(location: end, length: length - end))
             (change.old, change.new) = (change.old + run.length, change.new + run.length)
         }
-        let packet = self.packet(change)
-        guard var reader = ask({ loom_editor_lay($0, packet.bytes, packet.bytes.count) }) else { return edit = known }
+        let packet = self.packet(change, marks: pending)
+        guard var reader = ask({ loom_editor_lay($0, packet.bytes, packet.bytes.count) }) else {
+            (edit, markBytes, markCount) = (known, pending.0, pending.1)
+            return
+        }
         laid.used = (reader.some { $0.rect() } ?? nil) ?? .null
         laid.ending = reader.rect() ?? .zero
         laid.height = CGFloat(reader.double() ?? 0)
@@ -218,9 +220,14 @@ class TextEditorLines {
             guard let at = reader.count(), let line = reader.rect(), let glyph = reader.point() else { return nil }
             return (at, line, glyph)
         } ?? []
+        hasMarks = reader.flag() ?? false
+        laid.underlines = reader.items(minimum: 9) { reader in
+            guard let range = reader.range(), let clause = reader.flag() else { return nil }
+            return (range, clause ? .clause : .marked)
+        } ?? []
     }
 
-    private func packet(_ change: (start: Int, old: Int, new: Int)) -> TextEditorPacket {
+    private func packet(_ change: (start: Int, old: Int, new: Int), marks: (TextEditorPacket, Int)) -> TextEditorPacket {
         let range = NSRange(location: change.start, length: change.new)
         var fonts: [LoomFont] = [], styles: [Style] = [], runs: [(length: Int, style: Int)] = []
         func index<T: Equatable>(_ value: T, in table: inout [T]) -> Int {
@@ -250,9 +257,7 @@ class TextEditorLines {
         packet.list(styles) { packet, style in
             packet.count(style.font)
             packet.number(style.kern)
-            packet.some(style.color?.srgbComponents) { packet, rgba in
-                for index in 0..<4 { packet.number(CGFloat(min(1, max(0, rgba[index])))) }
-            }
+            packet.color(style.color)
             packet.flag(style.underline)
             packet.flag(style.strike)
             packet.paragraph(style.paragraph)
@@ -297,6 +302,8 @@ class TextEditorLines {
                 packet.list(line.turned) { $0.range($1) }
             }
         }
+        packet.count(marks.1)
+        packet.append(marks.0)
         return packet
     }
 
@@ -313,6 +320,7 @@ class TextEditorLines {
     var used: CGRect { metrics.used }
     var lastEmptyLine: CGRect { metrics.ending }
     var typedHeight: CGFloat { metrics.height }
+    var underlines: [(range: NSRange, value: TextEditorUnderline)] { metrics.underlines }
 
     var containerSize: CGSize { CGSize(width: width > 0 ? min(used.width, width) : used.width, height: used.height) }
 
@@ -326,17 +334,14 @@ class TextEditorLines {
         return found
     }
 
-    func frames(_ range: NSRange, upstream: Bool = false, picture: (area: CGRect, scale: CGFloat, underlines: TextEditorMarks<TextEditorUnderline>)? = nil) -> TextEditorPlaces {
+    func frames(_ range: NSRange, upstream: Bool = false, picture: (area: CGRect, scale: CGFloat, showing: NSRange?)? = nil) -> TextEditorPlaces {
         var packet = TextEditorPacket(), found = TextEditorPlaces()
         packet.range(range)
         packet.flag(upstream)
         if let picture {
             packet.rect(picture.area)
             packet.number(picture.scale)
-            packet.list(picture.underlines.runs) { packet, mark in
-                packet.range(mark.range)
-                packet.flag(mark.value == .clause)
-            }
+            packet.some(picture.showing) { $0.range($1) }
         }
         if var reader = ask({ loom_editor_frames($0, packet.bytes, packet.bytes.count) }) {
             found.caret = reader.rect() ?? .zero
@@ -440,12 +445,16 @@ class TextEditorLines {
         }
     }
 
-    func setInk(_ color: LoomColor?, in range: NSRange) {
-        if let color { inks.set(color, in: range) } else { inks.clear(range) }
+    private func mark(_ tag: UInt8, _ write: (inout TextEditorPacket) -> Void = { _ in }) {
+        markBytes.byte(tag)
+        write(&markBytes)
+        markCount += 1
+        invalidate()
     }
 
-    func underline(_ range: NSRange, _ underline: TextEditorUnderline) { underlines.set(underline, in: range) }
-    func clearUnderlines() { underlines = TextEditorMarks() }
+    func setInk(_ color: LoomColor?, in range: NSRange) { mark(3) { $0.range(range); $0.color(color) } }
+    func underline(_ range: NSRange, _ underline: TextEditorUnderline) { mark(underline == .clause ? 2 : 1) { $0.range(range) } }
+    func clearUnderlines() { mark(0) }
     func flagFrames(at origin: CGPoint) -> LoomRustReader? {
         settle()
         return ask { loom_editor_spelling_frames($0, origin.x, origin.y) }

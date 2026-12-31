@@ -172,3 +172,70 @@ fn invalid_image_kernels_leave_every_byte_untouched() {
         assert_eq!(pixels, original);
     }
 }
+
+#[test]
+fn picture_corners_match_the_previous_swift_masks() {
+    let sizes = [(19., 23.), (40., 40.), (23.5, 18.25)];
+    let shapes = [
+        [0., 0., 0., 0.],
+        [1., 1., 1., 1.],
+        [11., 11., 11., 11.],
+        [2., 4., 7., 1.],
+        [0., 0., 4., 8.],
+        [3.5, 0.5, 2.25, 1.25],
+        [0., 0., 20., 20.],
+        [4., 4., 25., 19.],
+        [25., 0., 9., 19.],
+        [8., 10., 25., 30.],
+    ];
+    let colors = [[0, 0, 0, 255], [255; 4], [115, 77, 32, 128]];
+    let mut recorded = 14_695_981_039_346_656_037u64;
+    for scale in [1., 1.25, 1.5, 1.75, 2., 3.] {
+        for (w, h) in sizes {
+            let (width, height) = ((w * scale) as usize, (h * scale) as usize);
+            let page = bitmap(width, height, (64 - width * 4 % 64) % 64);
+            for radii in shapes {
+                let [tl, tr, bl, br] = radii.map(|r| (r * scale) as usize);
+                let overlaps = tl + tr > width || bl + br > width
+                    || tl + bl > height || tr + br > height
+                    || (tl + br).max(tr + bl) > width.max(height);
+                let limit = if radii == [0.; 4] { 0 } else if overlaps { 2 } else { 1 };
+                for color in colors {
+                    let mut source = vec![0; page.bytes_per_row * height];
+                    for row in source.chunks_exact_mut(page.bytes_per_row) {
+                        for pixel in row[..width * 4].chunks_exact_mut(4) {
+                            pixel.copy_from_slice(&color);
+                        }
+                    }
+                    let mut expected = source.clone();
+                    for (corner, radius) in [tl, tr, bl, br].into_iter().enumerate() {
+                        if radius == 0 {
+                            continue;
+                        }
+                        let alpha = disc(corner, radius).unwrap();
+                        let mask: Vec<_> = alpha.iter().flat_map(|&a| [0, 0, 0, a]).collect();
+                        let image = loom_pixels::Image::new(&mask, radius, radius, radius * 4).unwrap();
+                        let pixels = radius as f64;
+                        let side = pixels / scale;
+                        let x = if corner % 2 == 0 { 0. } else { (width as f64 - pixels) / scale };
+                        let y = if corner < 2 { (height as f64 - pixels) / scale } else { 0. };
+                        let rect = [x, y, side, side];
+                        let transform = [scale, 0., 0., -scale, 0., height as f64];
+                        let inverse = [1. / scale, 0., 0., -1. / scale, 0., height as f64 / scale];
+                        let frame = [x * scale, height as f64 - (y + side) * scale, (x + side) * scale, height as f64 - y * scale];
+                        let program = [&[0., 4., 1., 3.][..], &transform, &inverse, &rect, &frame, &[0., 0.]].concat();
+                        draw(&mut expected, &page, &program, &[image], None).unwrap();
+                    }
+                    for &byte in &expected {
+                        recorded = (recorded ^ u64::from(byte)).wrapping_mul(1_099_511_628_211);
+                    }
+                    let mut actual = source;
+                    apply(&page, &[IMAGE, scale, radii[0], radii[1], radii[2], radii[3], 1.], &mut actual).unwrap();
+                    let delta = actual.iter().zip(&expected).map(|(&a, &b)| a.abs_diff(b)).max().unwrap();
+                    assert!(delta <= limit, "{w}x{h} at {scale}, {radii:?}, overlapping={overlaps}: {delta} > {limit}");
+                }
+            }
+        }
+    }
+    assert_eq!(recorded, 0x39d0a41c8caa1b1c, "recorded legacy Swift pictures");
+}

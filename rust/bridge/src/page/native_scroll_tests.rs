@@ -521,6 +521,43 @@ fn a_drag_rubber_bands_only_on_elastic_edges() {
 }
 
 #[test]
+fn direct_fling_travels_as_far_as_the_layer_host() {
+    use super::state_tests::{PointerPage, int, num};
+    use crate::mac_display::{open_with_controls, slide_tests::accept};
+    let source = r#"ScrollView { VStack(spacing: 0) { for i in range(60) key i { Rect().frame(height: 65).fillWidth() } } }.frame(width: 300, height: 400).id("list")"#;
+    let lift = [(-8., 1, 0), (-14., 4, 0), (-19., 4, 0), (-22., 4, 0), (0., 8, 0)];
+    let drift = [(-9., 0, 1), (-6., 0, 4), (-4., 0, 4), (-1., 0, 4), (0., 0, 8)];
+    for (count, tail) in [(0, &drift[..]), (4, &drift[..]), (4, &[][..])] {
+        let mut old = page(source);
+        old.count = count;
+        let direct = PointerPage::at_size(source, 0, [400, 400], old.now, 1 << 25);
+        hosted(direct.0);
+        let display = open_with_controls(true).id;
+        let scroll = named(direct.0, "list") as usize;
+        let offset = || crate::with_page_snapshot(direct.0, |s| s.layout.layout.offset(s.layout.element(scroll).unwrap()).y).unwrap();
+        let show = |time| crate::border::loom_ca_present(display, direct.0, 2., 0, Some(accept), time);
+        show(0.);
+        for (dy, phase, momentum) in lift.into_iter().chain(tail.iter().copied()) {
+            old.advance();
+            show(old.now);
+            old.event(100., dy, phase, momentum, true, old.now);
+            direct.send_at(3, [100., 100.], &[int(0), num(dy), int(phase as usize), int(momentum as usize),
+                vec![2], int(0), vec![1], int(0), num(dy), int(count as usize), num(old.now)], old.now);
+            show(0.);
+        }
+        for _ in 0..360 {
+            old.advance();
+            let next = show(old.now);
+            assert_ne!(next, crate::FAILED);
+            if !old.framing() && next & 4 == 0 { break; }
+        }
+        assert!(old.offset() > 100.);
+        assert!((offset() - old.offset()).abs() <= 1., "count {count} direct {} old {}", offset(), old.offset());
+        assert!(crate::free(display));
+    }
+}
+
+#[test]
 fn a_lift_starts_its_glide_at_the_rate_of_its_row_and_none_without_one() {
     for rate in [Some(90), None] {
         let mut host = list(200);

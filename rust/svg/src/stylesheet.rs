@@ -72,7 +72,7 @@ fn is_paint(value: &str) -> bool {
     let lower = text::lowercased(value);
     matches!(
         lower.as_str(),
-        "none" | "inherit" | "initial" | "context-fill" | "context-stroke"
+        "none" | "inherit" | "initial" | "unset" | "context-fill" | "context-stroke"
     ) || ["url(", "var("].iter().any(|p| text::starts_with(&lower, p))
         || color(value, Some(0)).is_some()
 }
@@ -84,7 +84,10 @@ fn valid_filter_value(name: &str, value: &str) -> bool {
         "color-interpolation-filters" => crate::filters::linear_interpolation(value).is_some(),
         _ => return true,
     };
-    valid || value.eq_ignore_ascii_case("inherit") || value.eq_ignore_ascii_case("initial")
+    valid
+        || value.eq_ignore_ascii_case("inherit")
+        || value.eq_ignore_ascii_case("initial")
+        || value.eq_ignore_ascii_case("unset")
 }
 
 fn is_stroke_linejoin(value: &str) -> bool {

@@ -155,6 +155,8 @@ static ROWS: [Row; 35] = [
     row(OWN, OWN, SCREEN, OVER, PLACED, [SEAT, 0, 0, 0, 0], [0b1110, 0b11]),
 ];
 
+pub(super) static SHADER: Row = row(OWN, OWN, PICTURE, OPAQUE, ALONE, NOTHING, [0; 2]);
+
 pub const ASCII: u64 = {
     let mut bits = 0;
     let mut row = Pipeline::InfoMesh as u64;

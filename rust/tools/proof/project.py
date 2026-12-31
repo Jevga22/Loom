@@ -30,7 +30,7 @@ def messages():
 
 
 def compare(cli, desktop, rust, diff):
-    env = dict(os.environ, LOOM_DESKTOP=str(desktop.resolve()), SWIFT_DETERMINISTIC_HASHING="1")
+    env = dict(os.environ, LOOM_DESKTOP=str(desktop.resolve()), LOOM_TOOLS=str(desktop.resolve()), SWIFT_DETERMINISTIC_HASHING="1")
     data = "".join((m if isinstance(m,str) else json.dumps(m)) + "\n" for m in messages()).encode()
     with tempfile.TemporaryDirectory() as tmp, diff.open("w", encoding="utf-8") as log:
         path = Path(tmp).resolve() / "game"

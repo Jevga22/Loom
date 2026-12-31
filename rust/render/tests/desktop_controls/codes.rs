@@ -308,6 +308,10 @@ fn digits_grow_and_shrink_around_their_own_middle() {
     let poses = [CodeDigitMotion::leaving(2.1 - 2., 1.), CodeDigitMotion::entering(2.1 - 2.)];
     let digits: Vec<_> = sample.digits.iter().map(|digit| (digit.cell, digit.digit, digit.pose)).collect();
     assert_eq!(digits, [(0, 4, poses[0]), (0, 7, poses[1])]);
+    for (pose, [rise, scale, opacity]) in poses.into_iter().zip([[0., 0.32220324444681336, 0.3153568125725388], [1.576784062862694, 1.0244930882278218, 0.6846431874274612]]) {
+        let found = [pose.rise, pose.scale, pose.opacity];
+        assert!(found.iter().zip([rise, scale, opacity]).all(|(a, b)| (a - b).abs() < 1e-9), "{found:?}");
+    }
     assert_eq!(lines.len(), 2);
     for (line, pose) in lines.iter().zip(poses) {
         let middle = [f64::from(line.x) + 4. * pose.scale, f64::from(line.baseline) - 4. * pose.scale];

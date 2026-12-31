@@ -641,6 +641,13 @@ final class SwipeTests: ScreenTestCase {
         XCTAssertEqual(events, ["swipe 0 archive"])
     }
 
+    func testTheNumbersOfThePageMoveBothPlacesOfAViewWithItsSwipedRow() throws {
+        let screen = try open(#"ZStack { Spinner().frame(width: 60, height: 30).padding(leading: 8).scale(1.2) }.frame(height: 60).reveal(leading: [["id": "read", "title": "Read"]]) { }"#)
+        let leaf = try XCTUnwrap(screen.runtime.root?.children.first), resting = (screen.window(leaf).tx, screen.layer(leaf).tx)
+        swipe(screen, screen.size.height / 2, by: 120, settle: true)
+        XCTAssertEqual([screen.window(leaf).tx - resting.0, screen.layer(leaf).tx - resting.1].map { $0.rounded() }, [64, 64])
+    }
+
     func testAFillingOptionSlidesFromTheMomentOfTheClick() throws {
         let screen = try list("trailing: [[\"id\": \"archive\", \"title\": \"Archive\", \"fill\": true]]")
         hold(Desktop.screen, screen) { Desktop.screen = $0 }

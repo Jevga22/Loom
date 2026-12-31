@@ -1,43 +1,48 @@
 use loom_pixels::taps;
+use loom_raster_3d::metal::{self, Command, Format, Load, Slot, Stage};
+use loom_runtime::display::{FillBlur, SceneShader, ShaderArguments, ShaderPass};
+use loom_runtime::hashing::WordHasher;
+use loom_scene_3d::instance_row;
+use std::hash::{Hash, Hasher};
 
-pub const MAX_SIGMA: f32 = 40.;
-pub const UNIFORM: usize = 140;
+const MAX_SIGMA: f32 = 40.;
+const UNIFORM: usize = 140;
 const SMALLEST: f32 = 0.01;
 const TAPS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Pass {
-    pub shader: bool,
-    pub radius: [f32; 2],
-    pub scale: [f32; 2],
-    pub extends: bool,
-    pub linear: bool,
-    pub within: Option<[f32; 4]>,
+struct Pass {
+    shader: bool,
+    radius: [f32; 2],
+    scale: [f32; 2],
+    extends: bool,
+    linear: bool,
+    within: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Blur {
-    pub vertical: bool,
-    pub sigma: f32,
-    pub extends: bool,
-    pub within: Option<[f32; 4]>,
-    pub linear: bool,
+struct Blur {
+    vertical: bool,
+    sigma: f32,
+    extends: bool,
+    within: Option<[f32; 4]>,
+    linear: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind {
+enum Kind {
     Shader(usize),
     Copy,
     Blur(Blur),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Draw {
-    pub kind: Kind,
-    pub size: [usize; 2],
-    pub into_target: bool,
-    pub scale: f64,
-    pub content_scale: f64,
+struct Draw {
+    kind: Kind,
+    size: [usize; 2],
+    into_target: bool,
+    scale: f64,
+    content_scale: f64,
 }
 
 fn larger(first: f32, second: f32) -> f32 {
@@ -65,7 +70,7 @@ impl Pass {
 }
 
 impl Blur {
-    pub fn uniform(&self) -> [f32; UNIFORM] {
+    fn uniform(&self) -> [f32; UNIFORM] {
         let taps = taps(self.sigma);
         let mut out = [0.; UNIFORM];
         out[0] = if self.vertical { 0. } else { 1. };
@@ -95,7 +100,7 @@ pub fn within(rect: [f32; 4], size: [f64; 2]) -> Option<[f32; 4]> {
     (right > left && bottom > top).then_some([left, top, right, bottom])
 }
 
-pub fn plan(passes: &[Pass], target: [usize; 2], size: [f64; 2], scale: f64) -> Vec<Draw> {
+fn plan(passes: &[Pass], target: [usize; 2], size: [f64; 2], scale: f64) -> Vec<Draw> {
     let mut draws = Vec::new();
     let mut current = target;
     let narrow = scale as f32;
@@ -146,9 +151,155 @@ pub fn plan(passes: &[Pass], target: [usize; 2], size: [f64; 2], scale: f64) -> 
     draws
 }
 
+const MAIN: u8 = 0;
+const BLUR: u8 = 1;
+const COPY: u8 = 2;
+const FIRST_PASS: u8 = 3;
+const TARGETS: [Slot; 8] =
+    [Slot::Scene, Slot::Half, Slot::Quarter, Slot::Eighth, Slot::Sixteenth, Slot::Smaller, Slot::Smallest, Slot::Color];
+
+impl From<&FillBlur> for Pass {
+    fn from(blur: &FillBlur) -> Self {
+        Self {
+            shader: false,
+            radius: blur.radius,
+            scale: blur.scale,
+            extends: blur.flags & 1 != 0,
+            linear: blur.flags & 2 != 0,
+            within: (blur.flags & 4 != 0).then_some(blur.within),
+        }
+    }
+}
+
+impl From<&ShaderPass> for Pass {
+    fn from(pass: &ShaderPass) -> Self {
+        pass.blur.as_ref().map_or(Self { shader: true, scale: pass.scale, ..Self::default() }, Self::from)
+    }
+}
+
+struct List<'a> {
+    shader: &'a SceneShader,
+    size: [f64; 2],
+    scale: f64,
+    numbers: Vec<f32>,
+    commands: Vec<Command>,
+    targets: Vec<[usize; 2]>,
+}
+
+impl List<'_> {
+    fn table(&mut self, stage: Stage, rows: &[f32], count: usize) {
+        let (offset, stride) = (self.numbers.len() * 4, rows.len() / count * 4);
+        self.numbers.extend_from_slice(rows);
+        self.commands.push(Command::Buffer { stage, index: 1, offset, stride, count });
+    }
+
+    fn target(&mut self, size: [usize; 2], read: Option<usize>, is_kept: bool) -> usize {
+        let is_free = |at: &usize| Some(*at) != read && !(is_kept && *at == 0);
+        let known = self.targets.iter().enumerate().filter(|(_, target)| **target == size);
+        if let Some(at) = known.map(|(at, _)| at).find(is_free) {
+            return at;
+        }
+        let count = self.targets.len();
+        let at = if count < TARGETS.len() { count } else { (0..count).rfind(is_free).unwrap_or_default() };
+        self.targets.resize(count.max(at + 1), size);
+        self.targets[at] = size;
+        self.commands.push(Command::Target {
+            slot: TARGETS[at],
+            format: Format::Bgra,
+            size,
+            samples: 1,
+            is_passing: false,
+        });
+        at
+    }
+
+    fn open(&mut self, slot: Slot, pipeline: u8, arguments: &ShaderArguments, step: &Draw) {
+        let [width, height] = self.size.map(|side| side as f32);
+        let [wide, high] = step.size.map(|side| side as f32);
+        let offset = self.numbers.len() * 4;
+        self.numbers.extend([width, height, 0., step.scale as f32]);
+        self.numbers.extend_from_slice(arguments.as_flattened());
+        self.numbers.extend([step.content_scale as f32, self.scale as f32, wide, high]);
+        self.commands.push(Command::Pass(metal::Pass::of([Some(slot), None], Load::Cleared)));
+        self.commands.extend([Command::Shader(pipeline), Command::Uniforms { offset }]);
+    }
+
+    fn first(&mut self, is_fill: bool) {
+        let shader = self.shader;
+        if let Some(placed) = &shader.placed {
+            self.strips(placed.count);
+        } else if let Some(instances) = &shader.instances {
+            if !instances.is_empty() {
+                let rows: Vec<f32> = instances.iter().flat_map(|instance| instance_row(instance, None)).collect();
+                self.table(Stage::Vertex, &rows, instances.len());
+            }
+            self.strips(instances.len());
+        } else if !is_fill && shader.name.as_ref() == "scatter" {
+            if let [columns, rows, ..] = shader.starts[..] {
+                self.table(Stage::Vertex, &shader.starts, 1);
+                self.commands.push(Command::Draw { vertices: columns as usize * rows as usize * 6, instances: 1 });
+            }
+        } else {
+            self.strips(1);
+        }
+        self.commands.push(Command::End);
+    }
+
+    fn strips(&mut self, instances: usize) {
+        self.commands.extend((instances > 0).then_some(Command::Strip { instances }));
+    }
+
+    fn key(&self) -> u64 {
+        let mut key = WordHasher::default();
+        self.shader.name.hash(&mut key);
+        self.shader.arguments.as_flattened().iter().for_each(|value| value.to_bits().hash(&mut key));
+        [self.size[0], self.size[1], self.scale].map(f64::to_bits).hash(&mut key);
+        key.finish()
+    }
+}
+
+pub fn list(shader: &SceneShader, is_fill: bool, size: [f64; 2], scale: f64) -> Option<metal::Draw> {
+    let target = size.map(|side| (side * scale).ceil() as usize);
+    let passes: Vec<Pass> = shader.passes.iter().map(Pass::from).chain(shader.blurs.iter().map(Pass::from)).collect();
+    let steps = plan(&passes, target, size, scale);
+    let surface = Command::Surface { size: target, linear: false, is_read: false, keeps: 0 };
+    let mut list = List { shader, size, scale, numbers: Vec::new(), commands: vec![surface], targets: Vec::new() };
+    let is_plain = shader.instances.is_none() && shader.placed.is_none() && shader.textures.iter().all(Option::is_none);
+    let is_kept = is_fill && is_plain && !steps.is_empty();
+    let mut read = (!steps.is_empty()).then(|| list.target(target, None, false));
+    if is_kept {
+        list.commands.push(Command::Kept { slot: TARGETS[0], key: list.key() });
+    }
+    let whole = Draw { kind: Kind::Shader(0), size: target, into_target: read.is_none(), scale, content_scale: scale };
+    list.open(read.map_or(Slot::Screen, |at| TARGETS[at]), MAIN, &shader.arguments, &whole);
+    list.first(is_fill);
+    for step in &steps {
+        let into = (!step.into_target).then(|| list.target(step.size, read, is_kept));
+        let (pipeline, arguments) = match step.kind {
+            Kind::Blur(_) => (BLUR, ShaderArguments::default()),
+            Kind::Copy => (COPY, ShaderArguments::default()),
+            Kind::Shader(at) => {
+                let earlier = passes[..at].iter().filter(|pass| pass.shader).count();
+                (FIRST_PASS + earlier as u8, shader.passes[at].arguments)
+            }
+        };
+        list.open(into.map_or(Slot::Screen, |at| TARGETS[at]), pipeline, &arguments, step);
+        list.commands.push(Command::Shown { index: 0, slot: TARGETS[read?] });
+        if let Kind::Blur(blur) = step.kind {
+            list.table(Stage::Fragment, &blur.uniform(), 1);
+        }
+        list.strips(1);
+        list.commands.push(Command::End);
+        read = into;
+    }
+    metal::Draw::new(list.numbers.iter().flat_map(|value| value.to_le_bytes()).collect(), list.commands).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loom_runtime::display::{ShaderInstance, ShaderPlacement};
+    use std::sync::Arc;
 
     fn blur(radius: [f32; 2], scale: [f32; 2]) -> Pass {
         Pass { radius, scale, ..Pass::default() }
@@ -271,5 +422,165 @@ mod tests {
     #[test]
     fn a_rectangle_is_cut_to_the_picture() {
         assert_eq!(within([12., 0., 24., 60.], [48., 48.]), Some([0.25, 0., 0.75, 1.]));
+    }
+
+    fn scene(name: &str) -> SceneShader {
+        SceneShader {
+            name: name.into(),
+            arguments: std::array::from_fn(|i| [i as f32; 4]),
+            seconds: 7.,
+            moving: false,
+            passes: Vec::new(),
+            blurs: Vec::new(),
+            starts: Vec::new(),
+            columns: 0,
+            textures: [None, None],
+            instances: None,
+            placed: None,
+            glyph_atlas: None,
+        }
+    }
+
+    fn soft(radius: f32, scale: f32) -> FillBlur {
+        FillBlur { radius: [radius; 2], scale: [scale; 2], flags: 0, within: [0.; 4] }
+    }
+
+    fn step(name: Option<&str>, blur: Option<FillBlur>, scale: f32) -> ShaderPass {
+        ShaderPass { name: name.map(Arc::from), arguments: [[9.; 4]; 8], scale: [scale; 2], pointer: None, blur }
+    }
+
+    fn numbers(list: &metal::Draw, offset: usize, count: usize) -> Vec<f32> {
+        let bytes = &list.bytes()[offset..offset + count * 4];
+        bytes.chunks_exact(4).map(|value| f32::from_le_bytes(value.try_into().unwrap())).collect()
+    }
+
+    fn opened(slot: Slot, pipeline: u8, offset: usize) -> [Command; 3] {
+        let pass = metal::Pass::of([Some(slot), None], Load::Cleared);
+        [Command::Pass(pass), Command::Shader(pipeline), Command::Uniforms { offset }]
+    }
+
+    fn placed(slot: Slot, size: [usize; 2]) -> Command {
+        Command::Target { slot, format: Format::Bgra, size, samples: 1, is_passing: false }
+    }
+
+    fn surface(size: [usize; 2]) -> Command {
+        Command::Surface { size, linear: false, is_read: false, keeps: 0 }
+    }
+
+    #[test]
+    fn a_shader_without_passes_is_one_strip_on_the_screen() {
+        let list = list(&scene("aurora"), true, [50.2, 30.], 2.).unwrap();
+        let [pass, shader, uniforms] = opened(Slot::Screen, MAIN, 0);
+        let expected = [surface([101, 60]), pass, shader, uniforms, Command::Strip { instances: 1 }, Command::End];
+        assert_eq!(list.commands(), expected);
+        assert_eq!(numbers(&list, 0, 4), [50.2, 30., 0., 2.]);
+        assert_eq!(numbers(&list, 16, 32), scene("aurora").arguments.as_flattened());
+        assert_eq!(numbers(&list, 144, 4), [2., 2., 101., 60.]);
+        assert_eq!(list.bytes().len(), 160);
+    }
+
+    #[test]
+    fn passes_read_one_another_and_the_last_one_reaches_the_screen() {
+        let mut shader = scene("blob");
+        shader.passes =
+            vec![step(None, Some(soft(2., 1.)), 1.), step(Some("bevel"), None, 0.5), step(Some("shine"), None, 1.)];
+        let list = list(&shader, true, [100., 60.], 1.).unwrap();
+        let key = list.commands().iter().find_map(|command| match command {
+            Command::Kept { slot: Slot::Scene, key } => Some(*key),
+            _ => None,
+        });
+        let strip = [Command::Strip { instances: 1 }, Command::End];
+        let blur = |offset| Command::Buffer { stage: Stage::Fragment, index: 1, offset, stride: UNIFORM * 4, count: 1 };
+        let read = |slot| Command::Shown { index: 0, slot };
+        let mut expected = vec![surface([100, 60]), placed(Slot::Scene, [100, 60])];
+        expected.push(Command::Kept { slot: Slot::Scene, key: key.unwrap() });
+        expected.extend(opened(Slot::Scene, MAIN, 0).into_iter().chain(strip));
+        expected.push(placed(Slot::Half, [100, 60]));
+        expected.extend(opened(Slot::Half, BLUR, 160).into_iter().chain([read(Slot::Scene), blur(320)]).chain(strip));
+        expected.push(placed(Slot::Quarter, [100, 60]));
+        expected
+            .extend(opened(Slot::Quarter, BLUR, 880).into_iter().chain([read(Slot::Half), blur(1040)]).chain(strip));
+        expected.push(placed(Slot::Eighth, [50, 30]));
+        expected.extend(opened(Slot::Eighth, FIRST_PASS, 1600).into_iter().chain([read(Slot::Quarter)]).chain(strip));
+        expected
+            .extend(opened(Slot::Screen, FIRST_PASS + 1, 1760).into_iter().chain([read(Slot::Eighth)]).chain(strip));
+        assert_eq!(list.commands(), expected);
+        assert_eq!(numbers(&list, 1600, 8), [100., 60., 0., 0.5, 9., 9., 9., 9.]);
+        assert_eq!(numbers(&list, 1600 + 144, 4), [1., 1., 50., 30.]);
+        assert_eq!(numbers(&list, 176, 32), [0.; 32]);
+        assert_eq!(numbers(&list, 320, UNIFORM), Blur { sigma: 2., ..Blur::default() }.uniform());
+    }
+
+    #[test]
+    fn only_a_fill_without_inputs_keeps_its_first_picture() {
+        let key = |shader: &SceneShader, is_fill, size| {
+            list(shader, is_fill, [size, 60.], 1.).unwrap().commands().iter().find_map(|command| match command {
+                Command::Kept { key, .. } => Some(*key),
+                _ => None,
+            })
+        };
+        let mut shader = scene("blob");
+        shader.passes = vec![step(None, Some(soft(2., 1.)), 1.)];
+        let first = key(&shader, true, 100.);
+        assert!(first.is_some());
+        shader.passes = vec![step(None, Some(soft(8., 1.)), 1.)];
+        assert_eq!(key(&shader, true, 100.), first);
+        assert_ne!(key(&shader, true, 101.), first);
+        shader.arguments[3][1] = 0.5;
+        assert_ne!(key(&shader, true, 100.), first);
+        assert_eq!(key(&shader, false, 100.), None);
+        shader.placed = Some(ShaderPlacement { name: "rain".into(), count: 3 });
+        assert_eq!(key(&shader, true, 100.), None);
+        assert_eq!(key(&scene("blob"), true, 100.), None);
+    }
+
+    #[test]
+    fn instances_and_placed_quads_are_drawn_as_many_strips() {
+        let mut shader = scene("quad");
+        let values = [1., 2., 3., 4., 5., 180., 7., 8., 9., 10., 11.];
+        shader.instances = Some([ShaderInstance { key: None, values, cell: 6, glyph: None }; 1].into());
+        let drawn = list(&shader, true, [10., 10.], 1.).unwrap();
+        let rows = Command::Buffer { stage: Stage::Vertex, index: 1, offset: 160, stride: 80, count: 1 };
+        assert_eq!(drawn.commands()[4..], [rows, Command::Strip { instances: 1 }, Command::End]);
+        let turn = 180. * std::f32::consts::PI / 180.;
+        let row = [1., 2., 3., 4., 5., turn, 1., 6., 0., 0., 1., 1., 8., 9., 10., 11., 0., 0., 0., 0.];
+        assert_eq!(numbers(&drawn, 160, 20), row);
+        shader.instances = Some([].into());
+        assert_eq!(list(&shader, true, [10., 10.], 1.).unwrap().commands()[4..], [Command::End]);
+        shader.instances = None;
+        shader.placed = Some(ShaderPlacement { name: "rain".into(), count: 30 });
+        let drawn = list(&shader, true, [10., 10.], 1.).unwrap();
+        assert_eq!(drawn.commands()[4..], [Command::Strip { instances: 30 }, Command::End]);
+        assert_eq!(drawn.bytes().len(), 160);
+    }
+
+    #[test]
+    fn scattered_blocks_are_two_triangles_each() {
+        let mut shader = scene("scatter");
+        shader.starts = vec![50., 25., 2., 0.];
+        let drawn = list(&shader, false, [100., 50.], 1.).unwrap();
+        let grid = Command::Buffer { stage: Stage::Vertex, index: 1, offset: 160, stride: 16, count: 1 };
+        assert_eq!(drawn.commands()[4..], [grid, Command::Draw { vertices: 7500, instances: 1 }, Command::End]);
+        assert_eq!(numbers(&drawn, 160, 4), [50., 25., 2., 0.]);
+    }
+
+    #[test]
+    fn a_chain_longer_than_its_targets_draws_over_one_that_nothing_reads() {
+        let mut shader = scene("blob");
+        shader.passes = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2].map(|scale| step(Some("tint"), None, scale)).into();
+        let drawn = list(&shader, true, [100., 100.], 1.).unwrap();
+        let targets = drawn.commands().iter().filter_map(|command| match command {
+            Command::Target { slot, size, .. } => Some((*slot, size[0])),
+            _ => None,
+        });
+        let own = TARGETS.into_iter().zip([100, 90, 80, 70, 60, 50, 40, 30]);
+        assert_eq!(targets.collect::<Vec<_>>(), own.chain([(Slot::Smallest, 20)]).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_shader_without_a_side_or_beyond_the_longest_one_has_no_list() {
+        for size in [[0., 10.], [10., -1.], [f64::NAN, 10.], [16_385., 10.]] {
+            assert!(list(&scene("aurora"), true, size, 1.).is_none(), "{size:?}");
+        }
     }
 }

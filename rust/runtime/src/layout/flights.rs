@@ -342,6 +342,7 @@ impl PageLayout {
             .chain(&self.flights.pressed)
             .chain(self.flights.gestures.iter().flatten())
             .chain(&self.flights.pressed_host)
+            .chain(self.marked.as_ref().map(|(id, _)| id))
             .chain(&spoken)
         {
             let mut e = self.live(id).unwrap_or(NIL);

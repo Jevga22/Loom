@@ -5,6 +5,7 @@ pub mod assistive;
 pub mod awake;
 pub mod caption;
 pub mod clipboard;
+pub mod devices;
 pub mod fault;
 #[cfg(feature = "device-loss")]
 pub mod graphics;

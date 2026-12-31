@@ -21,7 +21,7 @@ private final class EmojiSource: LoomImageSource {
     }
 }
 
-private final class TestInlineMedia: LoomInlineMedia {
+private final class TestInlineMedia: LoomInlineMedia, LoomHostedContent {
     let layer = CALayer()
     let id: String
     let tint: CGColor

@@ -3,10 +3,15 @@
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 
-enum { mostPipelines = 64, mostPrograms = 32, strip = 8, mostSlots = 19, mostPlaces = 8, mostDrawables = 3, screenSlot = 0, noSlot = 0xff, longestSide = 16384 };
+enum { mostPipelines = 64, mostPrograms = 32, strip = 8, mostSlots = 19, mostPlaces = 8, mostDrawables = 3, screenSlot = 0, noSlot = 0xff, longestSide = 16384, mostCopied = 4096 };
 
 typedef struct { NSUInteger formats[3], samples, records[9], pictures[2], stepped; } PipelineRow;
 typedef struct { size_t size, count; } Records;
+
+static size_t lengthOf(uint64_t word) {
+    static const uint8_t lengths[] = {0, 1, 2, 5, 1, 1, 1, 2, 2, 2, 2, 1, 1, 2, 2, 2, 1, 1, 2};
+    return (word & 0xff) < sizeof lengths ? lengths[word & 0xff] : 0;
+}
 
 static id<MTLDevice> gpu;
 static id<MTLCommandQueue> queue;
@@ -228,21 +233,114 @@ static BOOL isSide(size_t side) { return side > 0 && side <= longestSide; }
 
 static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebufferOnly && !(target.usage & MTLTextureUsageShaderRead); }
 
-@implementation LoomSceneLayer {
-    id<MTLTexture> _targets[mostSlots];
+@implementation LoomShaderList {
+@public
+    NSData *_words, *_numbers;
+    id<MTLBuffer> _buffer;
+}
+
+- (instancetype)initWithWords:(const uint64_t *)words count:(size_t)count bytes:(const uint8_t *)bytes length:(size_t)length {
+    if (!count || (*words & 0xff) != 1) return nil;
+    if ((self = [super init])) {
+        _words = [NSData dataWithBytes:words length:count * sizeof *words];
+        _numbers = [NSData dataWithBytes:bytes length:length];
+    }
+    return self;
+}
+
+- (NSInteger)width { return *(const uint64_t *)_words.bytes >> 32 & 0xffff; }
+- (NSInteger)height { return *(const uint64_t *)_words.bytes >> 48; }
+
+- (NSUInteger)hash {
+    uint64_t hash = 0xcbf29ce484222325;
+    for (NSData *part in @[_words, _numbers]) {
+        const uint32_t *word = part.bytes;
+        for (NSUInteger i = 0; i < part.length / 4; i++) hash = (hash ^ word[i]) * 0x100000001b3;
+    }
+    return hash;
+}
+
+- (BOOL)isEqual:(id)other {
+    if (![other isKindOfClass:LoomShaderList.class]) return NO;
+    LoomShaderList *list = other;
+    return [_words isEqualToData:list->_words] && [_numbers isEqualToData:list->_numbers];
+}
+
+- (LoomShaderList *)listWithCells:(const float *)cells count:(NSInteger)count {
+    const uint64_t *word = _words.bytes, *end = word + _words.length / 8;
+    while (word < end && (*word & 0xffff) != 0x0108) word += lengthOf(*word) ?: end - word;
+    if (word >= end || word[1] != (uint64_t)count || (*word >> 16 & 0xffff) != sizeof(float[20])) return nil;
+    NSMutableData *numbers = [_numbers mutableCopy];
+    float (*row)[20] = numbers.mutableBytes + (*word >> 32);
+    for (NSInteger i = 0; i < count; i++, cells += 8) {
+        float *place = row[i], wide = cells[4], high = cells[5], x = cells[6], y = cells[7];
+        if (!place[2] && !place[3]) {
+            place[0] += x;
+            place[1] += y;
+            place[2] = wide;
+            place[3] = high;
+        }
+        memcpy(place + 8, cells, sizeof(float[4]));
+        memcpy(place + 16, (float[4]){x - wide / 2, y - high / 2, wide, high}, sizeof(float[4]));
+    }
+    LoomShaderList *list = [LoomShaderList new];
+    list->_words = _words;
+    list->_numbers = numbers;
+    return list;
+}
+
+- (id<MTLBuffer>)bufferOn:(id<MTLDevice>)device {
+    @synchronized(self) {
+        if (!_buffer) _buffer = [device newBufferWithBytes:_numbers.bytes length:_numbers.length options:MTLResourceStorageModeShared];
+        return _buffer;
+    }
+}
+
+@end
+
+@interface LoomSceneRun () {
+@public
+    id<LoomTargetPool> _pool;
+    NSMutableArray<id<MTLTexture>> *_taken;
+    id<MTLTexture> _targets[mostSlots], _kept;
     id<MTLRenderCommandEncoder> _pass;
+    NSMutableDictionary<NSNumber *, LoomSceneProgram *> *_programs;
+    __weak LoomSceneLayer *_layer;
+    BOOL _isWatched;
+    CFTimeInterval _keeps, _restsAt;
+    LoomShaderList *_list;
+    NSArray<id<MTLRenderPipelineState>> *_shaders;
+    NSArray<id<MTLTexture>> *_inputs;
+    NSArray<id<MTLSamplerState>> *_samplers;
+    id<MTLRenderPipelineState> _keptShader;
+    uint64_t _key;
+    float _time;
+    BOOL _isStill;
+    id<MTLTexture> _next;
+}
+- (NSUInteger)targetCount;
+- (BOOL)carryOut:(const uint64_t *)word until:(const uint64_t *)end numbers:(nullable id<MTLBuffer>)numbers store:(nullable LoomSceneStore *)store in:(id<MTLCommandBuffer>)frame;
+- (void)clear;
+- (void)rest;
+@end
+
+@interface LoomSceneLayer ()
+- (void)surface:(MTLPixelFormat)format width:(size_t)width height:(size_t)height isRead:(BOOL)isRead;
+- (nullable id<MTLTexture>)screen;
+@end
+
+@implementation LoomSceneLayer {
+    LoomSceneRun *_run;
     id<CAMetalDrawable> _drawable;
     int _flying;
-    BOOL _isAwaited, _isWatched, _hasShown, _hasGivenBack, _isAsking, _isStill;
-    CFTimeInterval _keeps, _restsAt, _fullSince;
+    BOOL _isAwaited, _hasShown, _hasGivenBack, _isAsking, _isStill;
+    CFTimeInterval _fullSince;
     NSHashTable<id<CAMetalDrawable>> *_lent;
     __weak id<CAMetalDrawable> _presented;
     NSUInteger _turn;
     NSData *_words;
     id<MTLBuffer> _numbers;
     LoomSceneStore *_store;
-    NSMutableDictionary<NSNumber *, LoomSceneProgram *> *_programs;
-    id<MTLTexture> _still;
 }
 
 + (CFTimeInterval)coveredDelay { return coveredDelay; }
@@ -305,6 +403,8 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
 
 - (instancetype)init {
     if ((self = [super init])) {
+        _run = [LoomSceneRun new];
+        _run->_layer = self;
         self.device = gpu;
         self.opaque = NO;
         self.anchorPoint = CGPointZero;
@@ -346,13 +446,9 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
 
 - (void)giveBack:(NSUInteger)turn {
     if (turn != _turn || !_hasShown) return;
-    [self clear];
+    [_run clear];
     self.drawableSize = CGSizeMake(1, 1);
     _hasGivenBack = YES;
-}
-
-- (void)clear {
-    for (int i = 0; i < mostSlots; i++) _targets[i] = nil;
 }
 
 + (NSArray<CALayer *> *)stillsUnder:(NSArray<CALayer *> *)roots {
@@ -377,13 +473,11 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
     if (!frame) return nil;
     const uint64_t *words = _words.bytes;
     _isStill = YES;
-    BOOL isWhole = [self carryOut:words until:words + _words.length / 8 numbers:_numbers store:_store in:frame] && !_pass;
-    [_pass endEncoding];
-    id<MTLTexture> picture = _still;
-    _pass = nil;
-    _still = nil;
+    BOOL isWhole = [_run carryOut:words until:words + _words.length / 8 numbers:_numbers store:_store in:frame];
+    id<MTLTexture> picture = _run->_targets[screenSlot];
+    _run->_targets[screenSlot] = nil;
     _isStill = NO;
-    if (!_isWatched) [self clear];
+    if (!_run->_isWatched) [_run clear];
     if (!isWhole || !picture) return nil;
     size_t width = picture.width, height = picture.height, row = (width * 4 + 255) & ~(size_t)255;
     id<MTLBuffer> pixels = [gpu newBufferWithLength:row * height options:MTLResourceStorageModeShared];
@@ -416,11 +510,7 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
     return still;
 }
 
-- (NSUInteger)targetCount {
-    NSUInteger count = 0;
-    for (int i = 0; i < mostSlots; i++) count += _targets[i] != nil;
-    return count;
-}
+- (NSUInteger)targetCount { return _run.targetCount; }
 
 - (id<CAMetalDrawable>)nextDrawable {
     id<CAMetalDrawable> next = [super nextDrawable];
@@ -461,10 +551,10 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
 - (BOOL)draw:(const uint64_t *)words count:(size_t)count bytes:(const uint8_t *)bytes length:(size_t)length store:(LoomSceneStore *)store {
     @autoreleasepool {
         id<MTLBuffer> numbers = length ? [gpu newBufferWithBytes:bytes length:length options:MTLResourceStorageModeShared] : nil;
-        NSMutableDictionary<NSNumber *, LoomSceneProgram *> *held = _programs;
-        _programs = nil;
+        NSMutableDictionary<NSNumber *, LoomSceneProgram *> *held = _run->_programs;
+        _run->_programs = nil;
         if (![self show:words count:count numbers:numbers store:store]) {
-            _programs = held;
+            _run->_programs = held;
             return NO;
         }
         _words = [NSData dataWithBytes:words length:count * sizeof *words];
@@ -476,10 +566,9 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
 
 - (BOOL)show:(const uint64_t *)words count:(size_t)count numbers:(id<MTLBuffer>)numbers store:(LoomSceneStore *)store {
     id<MTLCommandBuffer> frame = [queue commandBuffer];
-    BOOL isWhole = frame && numbers && [self carryOut:words until:words + count numbers:numbers store:store in:frame] && !_pass;
-    [_pass endEncoding];
+    BOOL isWhole = frame && numbers && [_run carryOut:words until:words + count numbers:numbers store:store in:frame];
     id<CAMetalDrawable> drawable = _drawable;
-    _pass = nil;
+    _run->_targets[screenSlot] = nil;
     _drawable = nil;
     if (!isWhole || !drawable) return NO;
     _flying++;
@@ -496,8 +585,7 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
     }
     _presented = drawable;
     _hasShown = YES;
-    _restsAt = CACurrentMediaTime() + _keeps;
-    if (!_isWatched) [self watch];
+    [_run rest];
     _hasGivenBack = NO;
     if (_isCovered) [self rest];
     return YES;
@@ -511,6 +599,61 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
     if (self.owner.sceneChanged) self.owner.sceneChanged();
 }
 
+- (void)surface:(MTLPixelFormat)format width:(size_t)width height:(size_t)height isRead:(BOOL)isRead {
+    if (_isStill) {
+        MTLTextureDescriptor *plan = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:width height:height mipmapped:NO];
+        plan.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        plan.storageMode = MTLStorageModePrivate;
+        _run->_targets[screenSlot] = [gpu newTextureWithDescriptor:plan];
+        return;
+    }
+    if (self.pixelFormat != format || !_hasShown) {
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        self.pixelFormat = format;
+        self.colorspace = space;
+        CGColorSpaceRelease(space);
+    }
+    if (self.framebufferOnly != !isRead) self.framebufferOnly = !isRead;
+    if (!CGSizeEqualToSize(self.drawableSize, CGSizeMake(width, height))) self.drawableSize = CGSizeMake(width, height);
+}
+
+- (id<MTLTexture>)screen {
+    if (!_drawable && !_isStill) _drawable = [self nextDrawable];
+    return _drawable.texture;
+}
+
+@end
+
+@implementation LoomSceneRun
+
+- (instancetype)initWithPool:(id<LoomTargetPool>)pool {
+    if ((self = [super init])) {
+        _pool = pool;
+        _taken = [NSMutableArray new];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_kept && _pool) [_pool give:@[_kept]];
+}
+
+- (NSUInteger)targetCount {
+    NSUInteger count = 0;
+    for (int i = 0; i < mostSlots; i++) count += _targets[i] != nil;
+    return count;
+}
+
+- (void)clear {
+    for (int i = 0; i < mostSlots; i++) _targets[i] = nil;
+    _next = nil;
+}
+
+- (void)rest {
+    _restsAt = CACurrentMediaTime() + _keeps;
+    if (!_isWatched) [self watch];
+}
+
 - (void)watch {
     CFTimeInterval left = _restsAt - CACurrentMediaTime();
     _isWatched = left > 0.01;
@@ -518,17 +661,57 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
         [self clear];
         return;
     }
-    __weak LoomSceneLayer *layer = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [layer watch]; });
+    __weak LoomSceneRun *run = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [run watch]; });
 }
 
-- (BOOL)place:(NSUInteger)slot format:(uint64_t)format width:(size_t)width height:(size_t)height samples:(NSUInteger)samples isPassing:(BOOL)isPassing {
+- (BOOL)draw:(LoomShaderList *)list time:(float)time isStill:(BOOL)isStill shaders:(NSArray<id<MTLRenderPipelineState>> *)shaders
+      inputs:(NSArray<id<MTLTexture>> *)inputs samplers:(NSArray<id<MTLSamplerState>> *)samplers into:(id<MTLTexture>)target
+          in:(id<MTLCommandBuffer>)frame {
+    if (!shaders.count || inputs.count != 3 || samplers.count != 2) return NO;
+    @synchronized(self) {
+        _list = list;
+        _time = time;
+        _isStill = isStill;
+        _shaders = shaders;
+        _inputs = inputs;
+        _samplers = samplers;
+        _targets[screenSlot] = target;
+        const uint64_t *words = list->_words.bytes;
+        BOOL isWhole = [self carryOut:words until:words + list->_words.length / 8 numbers:nil store:nil in:frame];
+        id<MTLTexture> kept = isWhole && isStill ? _next : nil;
+        if (_kept && _kept != kept && ![_taken containsObject:_kept]) [_taken addObject:_kept];
+        [_taken removeObject:kept];
+        [self clear];
+        _kept = kept;
+        _list = nil;
+        _shaders = nil;
+        _inputs = nil;
+        _samplers = nil;
+        id<LoomTargetPool> pool = _pool;
+        NSArray<id<MTLTexture>> *taken = [_taken copy];
+        [_taken removeAllObjects];
+        if (!isWhole) [pool give:taken];
+        else if (taken.count) [frame addCompletedHandler:^(id<MTLCommandBuffer> _) { [pool give:taken]; }];
+        return isWhole;
+    }
+}
+
+- (BOOL)place:(NSUInteger)slot format:(uint64_t)format width:(size_t)width height:(size_t)height samples:(NSUInteger)samples isPassing:(BOOL)isPassing on:(id<MTLDevice>)device {
     if (slot == screenSlot || slot >= mostSlots || !isSide(width) || !isSide(height) || (samples != 1 && samples != 4)) return NO;
     if (format != MTLPixelFormatR8Unorm && format != MTLPixelFormatRGBA8Unorm && format != MTLPixelFormatBGRA8Unorm
         && format != MTLPixelFormatBGRA8Unorm_sRGB && format != MTLPixelFormatDepth32Float) return NO;
     MTLTextureUsage usage = isPassing ? MTLTextureUsageRenderTarget : MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     id<MTLTexture> old = _targets[slot];
     if (old && old.width == width && old.height == height && old.pixelFormat == format && old.sampleCount == samples && old.usage == usage) return YES;
+    if (_pool) {
+        if (format != MTLPixelFormatBGRA8Unorm || samples > 1 || isPassing) return NO;
+        BOOL isKept = _kept && self.targetCount == 1 && _kept.width == width && _kept.height == height;
+        id<MTLTexture> target = isKept ? _kept : [_pool targetWithWidth:width height:height device:device];
+        if (target && !isKept) [_taken addObject:target];
+        _targets[slot] = target;
+        return target != nil;
+    }
     MTLTextureDescriptor *plan = [MTLTextureDescriptor new];
     plan.textureType = samples > 1 ? MTLTextureType2DMultisample : MTLTextureType2D;
     plan.pixelFormat = (MTLPixelFormat)format;
@@ -538,58 +721,57 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
     plan.usage = usage;
     plan.storageMode = MTLStorageModePrivate;
     if (@available(macOS 11.0, *)) {
-        if (isPassing && [gpu supportsFamily:MTLGPUFamilyApple1]) plan.storageMode = MTLStorageModeMemoryless;
+        if (isPassing && [device supportsFamily:MTLGPUFamilyApple1]) plan.storageMode = MTLStorageModeMemoryless;
     }
-    _targets[slot] = [gpu newTextureWithDescriptor:plan];
+    _targets[slot] = [device newTextureWithDescriptor:plan];
     return _targets[slot] != nil;
 }
 
 - (id<MTLTexture>)target:(NSUInteger)slot {
-    if (slot != screenSlot) return slot < mostSlots ? _targets[slot] : nil;
-    if (_isStill) return _still;
-    if (!_drawable) _drawable = [self nextDrawable];
-    return _drawable.texture;
+    if (slot >= mostSlots) return nil;
+    if (slot == screenSlot && !_targets[slot]) _targets[slot] = [_layer screen];
+    return _targets[slot];
 }
 
 - (BOOL)carryOut:(const uint64_t *)word until:(const uint64_t *)end numbers:(id<MTLBuffer>)numbers store:(LoomSceneStore *)store in:(id<MTLCommandBuffer>)frame {
-    static const uint8_t sizes[] = {0, 1, 2, 5, 1, 1, 1, 2, 2, 2, 2, 1, 1, 2, 2, 2};
+    BOOL isWhole = [self follow:word until:end numbers:numbers store:store in:frame] && !_pass;
+    [_pass endEncoding];
+    _pass = nil;
+    return isWhole;
+}
+
+- (BOOL)follow:(const uint64_t *)word until:(const uint64_t *)end numbers:(id<MTLBuffer>)numbers store:(LoomSceneStore *)store in:(id<MTLCommandBuffer>)frame {
+    const uint8_t *bytes = _list ? _list->_numbers.bytes : NULL;
+    size_t length = _list ? _list->_numbers.length : numbers.length, width = 0, height = 0;
     id<MTLTexture> shown[4] = {nil};
     const PipelineRow *row = NULL;
     LoomSceneMesh *mesh = nil;
-    BOOL isSet = NO;
+    BOOL isSet = NO, isShader = NO, isKept = NO;
     Records bound[2][mostPlaces] = {0};
     uint32_t pictures[2] = {0};
-    for (NSUInteger kind = 0; word < end; word += sizes[kind]) {
-        kind = *word & 0xff;
-        if (!kind || kind >= sizeof sizes || end - word < sizes[kind] || (kind > 3) != (_pass != nil)) return NO;
-        uint64_t head = *word, more = sizes[kind] > 1 ? word[1] : 0;
+    for (ptrdiff_t step = 0; word < end; word += step) {
+        NSUInteger kind = *word & 0xff;
+        step = lengthOf(*word);
+        if (!step || end - word < step) return NO;
+        if (isKept) {
+            isKept = kind != 4;
+            continue;
+        }
+        if ((kind > 3 && kind != 18) != (_pass != nil)) return NO;
+        uint64_t head = *word, more = step > 1 ? word[1] : 0;
         NSUInteger a = head >> 8 & 0xff, b = head >> 16 & 0xff, c = head >> 24 & 0xff, high = head >> 32;
         NSUInteger x = high & 0xffff, y = high >> 16;
         if (kind >= 10 && kind <= 12 && a >= mostPlaces) return NO;
         switch (kind) {
-            case 1: {
+            case 1:
                 if (!isSide(x) || !isSide(y)) return NO;
-                MTLPixelFormat format = a ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
-                if (_isStill) {
-                    MTLTextureDescriptor *plan = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:x height:y mipmapped:NO];
-                    plan.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-                    plan.storageMode = MTLStorageModePrivate;
-                    _still = [gpu newTextureWithDescriptor:plan];
-                    break;
-                }
-                if (self.pixelFormat != format || !_hasShown) {
-                    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-                    self.pixelFormat = format;
-                    self.colorspace = space;
-                    CGColorSpaceRelease(space);
-                }
-                if (self.framebufferOnly != !b) self.framebufferOnly = !b;
-                if (!CGSizeEqualToSize(self.drawableSize, CGSizeMake(x, y))) self.drawableSize = CGSizeMake(x, y);
+                [_layer surface:a ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm width:x height:y isRead:b != 0];
+                width = x;
+                height = y;
                 _keeps = c * 0.1;
                 break;
-            }
             case 2:
-                if (![self place:a format:more width:x height:y samples:b isPassing:c != 0]) return NO;
+                if (![self place:a format:more width:x height:y samples:b isPassing:c != 0 on:frame.device]) return NO;
                 break;
             case 3: {
                 NSUInteger slots[4] = {a, b, high & 0xff, c};
@@ -633,9 +815,13 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
                 }
                 _pass = [frame renderCommandEncoderWithDescriptor:plan];
                 [_pass setFrontFacingWinding:MTLWindingCounterClockwise];
+                if (_list && a == screenSlot) {
+                    if (like.width < width || like.height < height) return NO;
+                    [_pass setViewport:(MTLViewport){0, 0, width, height, 0, 1}];
+                }
                 row = NULL;
                 mesh = nil;
-                isSet = NO;
+                isSet = isShader = NO;
                 memset(bound, 0, sizeof bound);
                 memset(pictures, 0, sizeof pictures);
                 break;
@@ -666,16 +852,23 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
                 isSet = YES;
                 break;
             case 7: {
-                size_t width = more >> 32 & 0xffff, height = more >> 48;
+                size_t wide = more >> 32 & 0xffff, high = more >> 48;
                 id<MTLTexture> like = shown[0] ?: shown[1] ?: shown[2];
-                if (!width || !height || x + width > like.width || y + height > like.height) return NO;
-                [_pass setScissorRect:(MTLScissorRect){x, y, width, height}];
+                if (!wide || !high || x + wide > like.width || y + high > like.height) return NO;
+                [_pass setScissorRect:(MTLScissorRect){x, y, wide, high}];
                 break;
             }
             case 8: {
                 NSUInteger index = a & 15, stage = a >> 4 & 1, stride = head >> 16 & 0xffff;
-                if (index >= mostPlaces || !stride || !more || high > numbers.length || (high & 15) || more > (numbers.length - high) / stride) return NO;
+                if (index >= mostPlaces || !stride || !more || high > length || (high & 15) || more > (length - high) / stride) return NO;
                 bound[stage][index] = (Records){stride, more};
+                if (_list && stride * more <= mostCopied) {
+                    if (stage) [_pass setFragmentBytes:bytes + high length:stride * more atIndex:index];
+                    else [_pass setVertexBytes:bytes + high length:stride * more atIndex:index];
+                    break;
+                }
+                if (_list) numbers = [_list bufferOn:frame.device];
+                if (!numbers) return NO;
                 if (stage) {
                     [_pass setFragmentBuffer:numbers offset:high atIndex:index];
                 } else {
@@ -691,7 +884,7 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
                 bound[0][0] = (Records){mesh->corner, 0};
                 break;
             case 10: case 11: {
-                id<MTLTexture> picture = kind == 10 ? [store pictureOf:more decoded:b != 0] : b < mostSlots ? (b ? _targets[b] : _isStill ? _still : _drawable.texture) : nil;
+                id<MTLTexture> picture = kind == 10 ? [store pictureOf:more decoded:b != 0] : b < mostSlots ? _targets[b] : nil;
                 if (!picture || picture.sampleCount > 1 || !(picture.usage & MTLTextureUsageShaderRead)) return NO;
                 for (int i = 0; i < 4; i++) if (picture == shown[i]) return NO;
                 [_pass setFragmentTexture:picture atIndex:a];
@@ -705,9 +898,40 @@ static BOOL isPassing(id<MTLTexture> target) { return target && !target.framebuf
                 pictures[1] |= 1u << a;
                 break;
             }
+            case 16:
+                if (a >= _shaders.count) return NO;
+                [_pass setRenderPipelineState:_shaders[a]];
+                [_pass setVertexTexture:_inputs[0] atIndex:0];
+                for (NSUInteger i = 0; i < 4; i++) [_pass setFragmentTexture:_inputs[i % 3] atIndex:i];
+                for (NSUInteger i = 0; i < 2; i++) [_pass setFragmentSamplerState:_samplers[i] atIndex:i];
+                isShader = YES;
+                break;
+            case 17: {
+                float block[40];
+                if (!isShader || high > length || length - high < sizeof block) return NO;
+                memcpy(block, bytes + high, sizeof block);
+                block[2] = _time;
+                [_pass setVertexBytes:block length:sizeof block atIndex:0];
+                [_pass setFragmentBytes:block length:sizeof block atIndex:0];
+                isSet = YES;
+                break;
+            }
+            case 18:
+                if (!_list || a >= mostSlots || !_targets[a]) return NO;
+                isKept = _isStill && _kept == _targets[a] && _key == more && _keptShader == _shaders[0];
+                _reuses += isKept;
+                _next = _targets[a];
+                _keptShader = _shaders[0];
+                _key = more;
+                break;
             default: {
                 BOOL isStrip = kind == 13 && a;
-                if (!row || !isSet || !high || !more || more > 1 << 24) return NO;
+                if (!(row || isShader) || !isSet || !high || !more || more > 1 << 24) return NO;
+                if (isShader) {
+                    if (kind != 13 || (isStrip ? high != 4 : high % 3) || (bound[0][1].count && more > bound[0][1].count)) return NO;
+                    [_pass drawPrimitives:isStrip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:high instanceCount:more];
+                    break;
+                }
                 if ((row->stepped == strip) != isStrip || (isStrip ? high != 4 : high % 3)) return NO;
                 for (int i = 0; i < 9; i++) if (row->records[i] && row->records[i] != bound[i > 3][i > 3 ? i - 4 : i].size) return NO;
                 for (int i = 0; i < 2; i++) if (row->pictures[i] & ~pictures[i]) return NO;

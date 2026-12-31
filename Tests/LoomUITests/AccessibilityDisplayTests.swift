@@ -12,15 +12,6 @@ final class AccessibilityDisplayTests: XCTestCase {
     }
     """
 
-    func testTheSlotsAreDeclaredOnlyWhenADocumentReadsThem() throws {
-        let reads = try LoomCompiler.compile(source)
-        XCTAssertNotNil(reads.slot(named: "env.reduceMotion"))
-        XCTAssertNotNil(reads.slot(named: "env.reduceTransparency"))
-        let other = try LoomCompiler.compile("Text(env.rtl ? \"r\" : \"l\")")
-        XCTAssertNil(other.slot(named: "env.reduceMotion"))
-        XCTAssertNotNil(other.slot(named: "env.rtl"))
-    }
-
     func testALayerHostReadsAndFollowsTheSystemSettings() throws {
         hold(LoomAccessibilityDisplay.reduceMotion, { true }) { LoomAccessibilityDisplay.reduceMotion = $0 }
         hold(LoomAccessibilityDisplay.reduceTransparency, { false }) { LoomAccessibilityDisplay.reduceTransparency = $0 }

@@ -27,7 +27,7 @@ pub(crate) const NAMES: &[&str] = &[
 pub(crate) const FORM: &str = "// loom check: allow <check>: <reason>";
 const MARKER: &str = "loom check:";
 
-pub(super) struct Exemption {
+pub(crate) struct Exemption {
     line: u32,
     column: u32,
     name: String,
@@ -41,7 +41,7 @@ impl Exemption {
     }
 }
 
-pub(super) fn scan(text: &str) -> Vec<Exemption> {
+pub(crate) fn scan(text: &str) -> Vec<Exemption> {
     if !text.contains(MARKER) {
         return Vec::new();
     }

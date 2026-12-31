@@ -211,7 +211,7 @@ impl WordMap {
     }
 }
 
-fn without_spaces(text: &str) -> bool {
+pub(super) fn without_spaces(text: &str) -> bool {
     text.chars().any(|ch| {
         matches!(ch as u32,
             0x0e00..=0x0eff | 0x1000..=0x109f | 0x1780..=0x17ff | 0x3040..=0x30ff |

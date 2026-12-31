@@ -23,6 +23,8 @@ mod bodies;
 mod characters;
 #[path = "scene_games/damaged.rs"]
 mod damaged;
+#[path = "scene_games/documents.rs"]
+mod documents;
 #[path = "scene_games/flight.rs"]
 mod flight;
 #[path = "scene_games/grid.rs"]

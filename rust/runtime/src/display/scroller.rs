@@ -68,6 +68,7 @@ impl ScrollerFade {
 pub(crate) struct Scrollers {
     pub(crate) style: Option<Indicator>,
     pub(crate) insets: [f64; 2],
+    hosted: bool,
     now: f64,
     shown: [Option<Shown>; 2],
 }
@@ -85,20 +86,28 @@ impl Shown {
 
 impl Scrollers {
     pub fn shows(&self) -> bool {
-        self.shown.iter().flatten().any(|bar| bar.strength(self.now) > 0.)
+        !self.hosted && self.shown.iter().flatten().any(|bar| bar.strength(self.now) > 0.)
     }
 }
 
 impl PageLayout {
+    pub fn native_scroller(&self, element: u32, frame: Frame) -> Option<(Shell, super::Rgba, Option<[f64; 2]>)> {
+        if !self.scrollers.hosted { return None; }
+        let bar = self.shown_scroller(element)?;
+        let (shell, color, _) = self.scroller(bar, frame)?;
+        let (hold, fade) = bar.timing();
+        Some((shell, color, bar.left.map(|at| [at + hold, fade])))
+    }
     pub(crate) fn scroller_scale(&self) -> f64 {
         if self.native_loops { self.layout.scale.max(1.) } else { 0. }
     }
 
-    pub(crate) fn follow_scrollers(&mut self, session: &Session<'_>, bars: &mut Bars, time: f64) -> Result<()> {
+    pub(crate) fn follow_scrollers(&mut self, session: &Session<'_>, bars: &mut Bars, time: f64, direct: bool) -> Result<()> {
         self.scrollers.now = time;
+        self.scrollers.hosted = self.native_loops && direct;
         let faded = bars.scrolled.filter(|&(id, _)| bars.shown != Some(id));
         let mut shown = [None; 2];
-        if !self.native_loops {
+        if !self.native_loops || direct {
             let asked = [bars.shown.map(|id| (id, None)), faded.map(|(id, at)| (id, Some(at)))];
             for (shown, (id, left)) in shown.iter_mut().zip(asked).filter_map(|(shown, asked)| Some((shown, asked?))) {
                 let Some(element) = self.live(id).filter(|&e| matches!(self.layout.tree.n(e).kind, Kind::Scroll | Kind::TokenField)) else { continue };
@@ -111,7 +120,7 @@ impl PageLayout {
                 *shown = self.scroller_insets(session, element)?.map(|insets| Shown { insets, ..bar });
             }
         }
-        self.passes += u64::from(shown != self.scrollers.shown);
+        self.passes += u64::from(!self.scrollers.hosted && shown != self.scrollers.shown);
         self.scrollers.shown = shown;
         Ok(())
     }
@@ -119,7 +128,7 @@ impl PageLayout {
     fn scroller_insets(&self, session: &Session<'_>, e: u32) -> Result<Option<[f64; 2]>> {
         let item = session.instances().get(self.instance_of(e) as usize);
         let props = item.and_then(|item| item.properties.slice(session.properties())).unwrap_or_default();
-        let mut found = [0.0; 2];
+        let mut found = self.scrollers.insets;
         for prop in props {
             match prop.key {
                 key::INDICATORS if prop.value != Value::Null && !session.values().truth(prop.value)? => return Ok(None),
@@ -138,13 +147,13 @@ impl PageLayout {
         self.shown_scroller(element).map_or(0., |s| s.strength(self.scrollers.now))
     }
 
-    pub(super) fn put_scroller(&self, e: u32, frame: Frame, pen: &mut Pen<'_>) {
-        let Some(shown) = self.shown_scroller(e) else { return };
+    fn scroller(&self, shown: Shown, frame: Frame) -> Option<(Shell, super::Rgba, Option<ScrollerFade>)> {
+        let e = shown.element;
         let (position, _, chrome) = scroll_position(&self.layout.tree, e);
         let holds_tokens = self.layout.tree.n(e).kind == Kind::TokenField;
         let margin = if holds_tokens { Scroller::TOKENS_MARGIN } else { 0.0 };
         let insets = shown.style.map_or(shown.insets, |style| style.insets(shown.insets, chrome));
-        let Some(bar) = Scroller::over(&position, insets, margin) else { return };
+        let bar = Scroller::over(&position, insets, margin)?;
         let age = shown.left.map(|left| self.scrollers.now - left);
         let expanded = age.is_none();
         let width = match (holds_tokens, expanded) {
@@ -166,8 +175,8 @@ impl PageLayout {
             width,
             height,
         };
-        let mut color = if let Some(style) = shown.style {
-            style.color.unwrap_or_else(|| {
+        let color = if self.native_loops || shown.style.is_some() {
+            shown.style.and_then(|s| s.color).unwrap_or_else(|| {
                 let mut color = self.theme.color(Ink::NONE, "secondary");
                 color[3] = 0.6;
                 color
@@ -177,14 +186,22 @@ impl PageLayout {
             color[3] *= SHADE;
             color
         };
-        if let Some(age) = age {
+        let clock = age.map(|age| {
             let (hold, fade) = shown.timing();
-            let clock = ScrollerFade { bar, offset: position.value, scale: self.scroller_scale(), color, age, hold, fade };
+            ScrollerFade { bar, offset: position.value, scale: self.scroller_scale(), color, age, hold, fade }
+        });
+        Some((Shell { frame: knob, radii: [radius; 4], smooth: false }, color, clock))
+    }
+
+    pub(super) fn put_scroller(&self, e: u32, frame: Frame, pen: &mut Pen<'_>) {
+        if self.scrollers.hosted { return; }
+        let Some((shell, mut color, clock)) = self.shown_scroller(e).and_then(|s| self.scroller(s, frame)) else { return };
+        if let Some(clock) = clock {
             let (sample, wait) = clock.sample(0.);
             if !wait.is_finite() { return; }
             pen.fade(clock, wait);
             color = sample;
         }
-        pen.put(Step::Fill { shell: Shell { frame: knob, radii: [radius; 4], smooth: false }, color });
+        pen.put(Step::Fill { shell, color });
     }
 }

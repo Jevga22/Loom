@@ -51,6 +51,30 @@ fn keyed_splice<'a>(session: &Session<'_>, slot: Input<'_>, field: Input<'_>, ch
     Some(ops)
 }
 
+fn hear_media(live: &mut LivePage, now: f64, wall: Option<f64>, hosted: bool, tracing: bool) -> loom_runtime::values::Result<bool> {
+    use loom_motion::MediaEvent;
+    const ON_CHANGE: u16 = 36;
+    let played = std::mem::take(&mut live.played);
+    if played.is_empty() { return Ok(false); }
+    let count = |n: usize| Input::Int(n as i64);
+    let records: Vec<_> = played.iter().map(|&(_, event)| match event {
+        MediaEvent::Loaded { frames } => vec![("event", Input::Text("load")), ("frames", count(frames))],
+        MediaEvent::Reached { frame } => vec![("event", Input::Text("frame")), ("frame", count(frame))],
+        MediaEvent::Looped { frame } => vec![("event", Input::Text("loop")), ("frame", count(frame))],
+        MediaEvent::Ended { frame } => vec![("event", Input::Text("end")), ("frame", count(frame))],
+        MediaEvent::Failed => vec![("event", Input::Text("failed"))],
+    }).collect();
+    let values: Vec<_> = records.iter().map(|record| [Input::Record(record)]).collect();
+    let events = played.iter().zip(&values)
+        .map(|(&(instance, _), arguments)| Event::ActivateWith { instance, property: ON_CHANGE, arguments })
+        .collect();
+    live.page.with_session(|s| {
+        s.set_wall(now, wall);
+        s.step_at(now, events, hosted, tracing, false)
+    })?;
+    Ok(true)
+}
+
 fn row_heights(hints: &[Input<'_>]) -> Option<Vec<(u32, Vec<f64>)>> {
     hints.iter().map(|&entry| {
         let &[node, Input::List(values)] = list(entry)? else { return None };
@@ -344,17 +368,7 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
             let mut placement = None;
             let mut positions = None;
             let mut record = None;
-            let (request, profile) = match request {
-                [req @ .., Input::Text("profile")] if matches!(req.first(), Some(Input::Text("send"))) => (req, true),
-                _ => (request, false),
-            };
-            #[cfg(feature = "language-server")]
-            let probe = profile.then(loom_runtime::probe::Probe::start);
             match *request {
-                #[cfg(feature = "language-server")]
-                [Input::Text("openingProfile")] => {
-                    return Some(std::mem::take(&mut live.metrics.hosted.as_mut()?.opening_profile));
-                }
                 [Input::Text("present"), generation, revision, Input::Bool(success)] => {
                     let generation = integer::<u64>(generation)?;
                     let revision = integer(revision)?;
@@ -496,6 +510,11 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     if command == "pointerDown" { prefix.count(0)?; }
                     restore_missed = !missed.is_empty();
                     live.page.miss_layers(missed);
+                    let (parts, sample) = match *parts {
+                        [Input::Int(3), .., x, y, Input::Int(count), timestamp] if parts.len() == 14 && live.display_link =>
+                            (&parts[..10], Some(([number(x)?, number(y)?], count, number(timestamp)?))),
+                        _ => (parts, None),
+                    };
                     let mut policy = None;
                     let mut fired = false;
                     let mut event = match *parts {
@@ -575,7 +594,18 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     let mut inputs = [TimedInput { time: surface.now, event }; 5];
                     let jumps = matches!(event, Control::ClickPress { .. } | Control::BarPress { .. })
                         && modifiers & loom_runtime::controls::keyboard::OPTION != 0;
+                    let wheel;
                     let first = match event {
+                        Control::Wheel { dx, dy, phase, momentum, precise: true, .. }
+                            if (phase.flags().0 | momentum.flags().0) != 0 && sample.is_some() => {
+                            let (unaccelerated, scroll_count, timestamp) = sample?;
+                            wheel = loom_motion::ScrollEvent {
+                                accelerated: [dx, dy], unaccelerated, timestamp, scroll_count,
+                                phase: loom_motion::Phase(phase.flags().0),
+                                momentum_phase: loom_motion::Phase(momentum.flags().0),
+                            };
+                            Some(Control::HostTrackpad(&wheel))
+                        }
                         Control::Wheel { phase, momentum, .. } if live.display_link => {
                             use loom_runtime::controls::wheel::Phase;
                             Some(Control::HostBounces(phase != Phase::None || momentum != Phase::None))
@@ -659,7 +689,7 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                         || snapshot.moves_on && !matches!(event, Control::Hover { .. });
                     let handled = match event {
                         Control::Wheel { .. } => changes.iter().any(|change| matches!(change, Change::Consumed)
-                            || live.display_link && matches!(change, Change::Scroll { .. })),
+                            || live.display_link && matches!(change, Change::Scroll { .. } | Change::RowSwipe(_) | Change::SwipeDrag { .. })),
                         Control::Pinch { .. } => changes.iter().any(|change| matches!(change, Change::Pinch { .. } | Change::LeavePinch { .. })),
                         Control::DragMove { .. } | Control::DragEnd { .. } => changes.iter().any(|change| matches!(change, Change::Drag { .. } | Change::LeaveDragged(_))),
                         Control::BarPress { .. } => changes.iter().any(|change| matches!(change, Change::Consumed)),
@@ -910,6 +940,14 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     if let Some(settings) = pins { pins::render(live, surface, settings, &mut layers)?; }
                 }
                 [Input::Text("theme"), colors, backdrop] => theme(live, colors, backdrop)?,
+                [Input::Text("mediaChanged"), Input::Null] => {
+                    if let Some(host) = &mut live.metrics.hosted {
+                        host.pictures.clear();
+                        host.controls.clear();
+                    }
+                    live.page.invalidate_host_resources();
+                    return Some(vec![1]);
+                }
                 [Input::Text("mediaChanged"), Input::List(names)] => {
                     super::media_slots::changed(&mut live.page, names)?;
                     return Some(vec![1]);
@@ -1116,6 +1154,11 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                                 super::effects::sync(&mut live.page);
                             }
                         }
+                    } else if let [Input::Int(14)] = list(input)? {
+                        verdict = Some(hear_media(live, now, wall, hosted, tracing).map_err(|error| limit_reason(error, false, reason)).ok()?);
+                        if live.page.begin_idle_effects(before) {
+                            super::effects::sync(&mut live.page);
+                        }
                     } else {
                     let (input, asked) = match list(input)? {
                         [event @ .., Input::Int(11), _, _, Input::Text(_), Input::List(_)] if !event.is_empty() => {
@@ -1254,13 +1297,6 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     }
                 }
                 _ => return None,
-            }
-            if profile {
-                let mut out = frame::Writer(Vec::new());
-                #[cfg(feature = "language-server")]
-                if let Some(probe) = probe { out.profile(probe)?; }
-                prefix.count(out.0.len())?;
-                prefix.put(&out.0)?;
             }
             let mut reply = outcome(live, before, prefix)?;
             let session = live.page.session();

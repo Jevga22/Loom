@@ -162,6 +162,7 @@ pub struct Host {
     pub manifests: Vec<Value>,
     pub strings: std::collections::HashMap<String, String>,
     pub hints: Hints,
+    pub theme: Option<loom_compiler::ThemeVocabulary>,
 }
 
 impl Default for Host {
@@ -175,6 +176,7 @@ impl Default for Host {
             manifests: Vec::new(),
             strings: Default::default(),
             hints: Hints::default(),
+            theme: None,
         }
     }
 }

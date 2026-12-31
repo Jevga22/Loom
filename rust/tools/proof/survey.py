@@ -8,7 +8,7 @@ import tempfile
 
 
 def compare(cli, desktop, rust, diff):
-    env = dict(os.environ, LOOM_DESKTOP=str(desktop.resolve()))
+    env = dict(os.environ, LOOM_DESKTOP=str(desktop.resolve()), LOOM_TOOLS=str(desktop.resolve()))
     programs = [[sys.executable, "-B", cli.resolve()], [rust.resolve(), "drive"]]
     equal = same = total = 0
     with tempfile.TemporaryDirectory() as tmp, diff.open("w") as log:

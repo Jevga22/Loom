@@ -397,6 +397,35 @@ fn a_wrong_list_never_leaves() {
 }
 
 #[test]
+fn a_shader_needs_its_uniforms_and_no_more_instances_than_it_has() {
+    let screen = Command::Pass(Pass::of([Some(Slot::Screen), None], Load::Cleared));
+    let rows = |count| Command::Buffer { stage: Stage::Vertex, index: 1, offset: 160, stride: 80, count };
+    let draw = |surface, body: &[Command]| {
+        let commands = [&[surface, screen], body, &[Command::End]].concat();
+        Draw::new(vec![0; 320], commands).is_ok()
+    };
+    let plain = Command::Surface { size: [40, 50], linear: false, is_read: false, keeps: 0 };
+    let linear = Command::Surface { size: [40, 50], linear: true, is_read: false, keeps: 0 };
+    let (shader, uniforms) = (Command::Shader(0), Command::Uniforms { offset: 0 });
+    let strip = |instances| Command::Strip { instances };
+    assert!(draw(plain, &[shader, uniforms, strip(3)]));
+    assert!(draw(plain, &[shader, uniforms, rows(2), strip(2)]));
+    assert!(draw(plain, &[shader, uniforms, Command::Draw { vertices: 600, instances: 1 }]));
+    for body in [
+        vec![shader, strip(1)],
+        vec![uniforms, strip(1)],
+        vec![shader, uniforms, rows(2), strip(3)],
+        vec![shader, uniforms, strip(0)],
+        vec![shader, Command::Uniforms { offset: 176 }, strip(1)],
+        vec![shader, Command::Uniforms { offset: 8 }, strip(1)],
+        vec![shader, uniforms, Command::Kept { slot: Slot::Scene, key: 1 }],
+    ] {
+        assert!(!draw(plain, &body), "{body:?}");
+    }
+    assert!(!draw(linear, &[shader, uniforms, strip(1)]));
+}
+
+#[test]
 fn words_carry_every_number_of_a_command() {
     let pass = Pass {
         resolve: Some(Slot::Screen),
@@ -431,6 +460,9 @@ fn words_carry_every_number_of_a_command() {
         (Command::Sampler { index: 2, sampler: Sampler::SHADOW }, vec![12 | 2 << 8 | (5 | 1 << 4 | 1 << 8) << 16]),
         (Command::Draw { vertices: 3, instances: 2 }, vec![13 | 3 << 32, 2]),
         (Command::Indexed { count: 36, instances: 5 }, vec![14 | 36 << 32, 5]),
+        (Command::Shader(4), vec![16 | 4 << 8]),
+        (Command::Uniforms { offset: 320 }, vec![17 | 320 << 32]),
+        (Command::Kept { slot: Slot::Scene, key: 77 }, vec![18 | 4 << 8, 77]),
     ];
     for (command, expected) in list {
         assert_eq!(words(&[command]), expected, "{command:?}");

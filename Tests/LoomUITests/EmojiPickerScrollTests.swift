@@ -79,19 +79,11 @@ final class EmojiPickerScrollTests: LoomUITestCase {
         return out
     }
 
-    private func finishPrefetch(_ view: LoomView) {
-        let deadline = Date(timeIntervalSinceNow: 10)
-        while view.hasPendingPrefetch, Date() < deadline { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005)) }
-        XCTAssertFalse(view.hasPendingPrefetch)
-    }
-
     @MainActor func testCoveredGridScrollMovesTheLayerWithoutWalkingUnchangedCells() throws {
         let (view, _) = try host(grid, items: cells(400, headersEvery: 40))
         let scroll = try XCTUnwrap(view.firstScroll())
         view.scroll(scroll, by: 79)
-        finishPrefetch(view)
         view.scroll(scroll, by: 1)
-        finishPrefetch(view)
         let renders = view.renderer.renders
         let walked = view.renderCounters.walked
         view.scroll(scroll, by: 2)

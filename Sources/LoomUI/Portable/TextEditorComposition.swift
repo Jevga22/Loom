@@ -122,8 +122,13 @@ extension LoomTextEditor {
         if ownedStorageEdits == 0 { refreshExternalEdit() }
         if charactersChanged || attributes { alignParagraphs(around: range) }
         report()
-        guard charactersChanged, isContinuousSpellCheckingEnabled || isGrammarCheckingEnabled || lines.hasFlags || length == 0 else { return }
-        textChecking.recordEdit(range: range, delta: delta, textLength: length, in: self)
+        guard charactersChanged else { return }
+        let checks = isContinuousSpellCheckingEnabled || isGrammarCheckingEnabled || lines.hasFlags
+        if checks {
+            lines.hasFlags = loom_checking_record(lines.session, false, true, range.checking, delta, length)
+        } else if length == 0, let id = lines.editor?.id {
+            lines.hasFlags = loom_checking_record(id, false, false, range.checking, delta, 0)
+        }
     }
 
     private func followEdit(_ range: NSRange, delta: Int) {

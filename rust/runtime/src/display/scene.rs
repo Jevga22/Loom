@@ -405,6 +405,7 @@ pub struct Scene {
     toggle_positions: Map<InstanceId, super::toggle::Position>,
     held_switch: Option<(InstanceId, Option<(bool, f64)>)>,
     chosen_switches: Vec<(InstanceId, bool)>,
+    has_other_switches: bool,
     clocks: Remembered<ShaderPlayback>,
     named_clocks: Map<Arc<str>, ShaderClock>,
     emissions: Remembered<super::sparks::Emission>,
@@ -680,6 +681,8 @@ impl Scene {
         if self.held_switch == held && chosen.clone().eq(self.chosen_switches.iter().copied()) {
             return false;
         }
+        let only_drags = self.held_switch.map(|held| held.0) == held.map(|held| held.0) && chosen.clone().eq(self.chosen_switches.iter().copied());
+        self.has_other_switches |= !only_drags;
         self.held_switch = held;
         self.chosen_switches.clear();
         self.chosen_switches.extend(chosen);
@@ -702,6 +705,18 @@ impl Scene {
 
     pub fn voice_playback(&self, id: InstanceId) -> Option<super::VoicePlayback> {
         self.voices.get(id)?.playback()
+    }
+
+    fn keep_switches(&mut self) {
+        let kept = &self.kept_ranges;
+        self.toggle_positions.retain(|_, position| {
+            if std::mem::take(&mut position.drawn) {
+                return true;
+            }
+            let range = kept.iter().find(|range| (range.before..range.before + range.count).contains(&position.command));
+            position.command = range.map_or(0, |range| position.command - range.before + range.first);
+            range.is_some()
+        });
     }
 
     pub(crate) fn cancel_switch(&mut self) {
@@ -1567,7 +1582,9 @@ impl Pen<'_> {
         let preview = held.and_then(|held| held.1);
         let chosen = self.into.chosen_switches.iter().find(|chosen| chosen.0 == id);
         let on = preview.map(|preview| preview.0).or_else(|| chosen.map(|chosen| chosen.1)).unwrap_or(value);
+        let command = self.into.commands.len() as u32;
         let position = self.into.toggle_positions.entry(id).or_insert_with(|| super::toggle::Position::new(on));
+        position.command = command;
         let offset = preview.map_or(0.0, |preview| preview.1);
         let pressed = held.is_some() && !disabled;
         let cancelled = std::mem::take(&mut position.cancelled);
@@ -1848,6 +1865,10 @@ impl PageLayout {
         let allow_keep = !into.skip_keep;
         #[cfg(not(test))]
         let allow_keep = true;
+        into.keep_switches();
+        if self.answers.is_due && !into.toggle_positions.is_empty() {
+            self.forget_answers();
+        }
         into.turn_over(allow_keep && same && !was_overflow);
         into.native_loops = self.native_loops;
         into.raises_thumbs = self.raises_thumbs;
@@ -1892,7 +1913,7 @@ impl PageLayout {
             && self.tabs.element().is_none()
             && !self.tilts.aims();
         into.records = quiet;
-        into.keeps = quiet && same && !was_overflow;
+        into.keeps = quiet && same && !was_overflow && !std::mem::take(&mut into.has_other_switches);
         into.renumbered = renumbered;
         if !into.keeps {
             into.last.seen.clear();
@@ -1907,7 +1928,6 @@ impl PageLayout {
         into.swaps.begin();
         keep_drawn(&mut into.sprites, |item| &mut item.drawn);
         keep_drawn(&mut into.checkmarks, |p| &mut p.drawn);
-        keep_drawn(&mut into.toggle_positions, |p| &mut p.drawn);
         keep_drawn(&mut into.dusts, |fade| &mut fade.drawn);
         if let Some(stage) = stage {
             into.dust_clock.advance(stage.time, stage.active);
@@ -2007,7 +2027,7 @@ impl PageLayout {
         self.on_path(e, frame, self.turn_of(e, frame))
     }
 
-    pub(super) fn turn_of(&self, e: u32, frame: Frame) -> Option<Affine> {
+    pub fn turn_of(&self, e: u32, frame: Frame) -> Option<Affine> {
         let turn = self.turn(e);
         (turn != Turn::STILL).then(|| self.turned(e, turn, frame))
     }
@@ -2065,6 +2085,14 @@ impl PageLayout {
             | Kind::RadialProgress => (Ink::NONE, None),
             _ => shown(paint.background),
         }
+    }
+
+    fn moves_switch(&self, e: u32, on: bool, into: &Scene) -> bool {
+        let id = self.identity(e);
+        into.changing_width
+            || into.held_switch.is_some_and(|held| held.0 == id)
+            || into.chosen_switches.iter().any(|chosen| chosen.0 == id)
+            || !self.movers.loops().is_some_and(|time| into.toggle_positions.get(&id).is_some_and(|position| position.rests(on, time)))
     }
 
     fn swaps_sides(&self, e: u32) -> bool {
@@ -3857,7 +3885,7 @@ impl Traversal<'_> {
             kind,
             Kind::Scroll | Kind::HScroll | Kind::Scene3D | Kind::Spinner | Kind::PieChart
                 | Kind::Progress | Kind::Slider | Kind::StepSlider | Kind::InfiniteProgress
-                | Kind::RadialProgress | Kind::Toggle | Kind::Segments | Kind::ColorPicker
+                | Kind::RadialProgress | Kind::Segments | Kind::ColorPicker
                 | Kind::TimePicker | Kind::KeyEntry | Kind::VoiceBlob | Kind::GlassWave
                 | Kind::FireTimer | Kind::Particles | Kind::Chart | Kind::ChartPreview
                 | Kind::ChartLegend | Kind::CodeField | Kind::TextField | Kind::SearchField
@@ -3876,7 +3904,7 @@ impl Traversal<'_> {
             || !self.watched.is_empty() && self.swaps_children(e)
             || named_match
             || transparent && self.matching.named(e)
-            || effects.is_some_and(|fx| fx.is_impure() || self.shows_back(e, fx));
+            || effects.is_some_and(|fx| fx.is_impure() || self.shows_back(e, fx) || fx.toggle().is_some_and(|toggle| self.moves_switch(e, toggle.on, into)));
         into.breaks += usize::from(impure);
         let displacement = effects.is_some_and(|fx| fx.bends_below);
         let leaf = leaf && effects.is_none_or(|fx| fx.physics().is_none()) || displacement && !into.native_loops;
@@ -5280,23 +5308,18 @@ impl Traversal<'_> {
         } else {
             scope
         };
-        let sticks = rows && self.has_headers(e);
-        let pin = if sticks {
-            self.pinned_views_inline(e)
-        } else {
-            None
-        };
+        let held = if scope.presenting() { self.held_headers(e) } else { None };
         let below_rare;
         let below;
-        let inner = if let Some((views, _)) = pin.as_ref() {
-            below_rare = ScopeRare { pinned: views.as_slice(), ..scope.rare_or_empty() };
+        let inner = if let Some(held) = &held {
+            below_rare = ScopeRare { pinned: &held.views, ..scope.rare_or_empty() };
             below = Scope { rare: Some(&below_rare), ..*scope };
             &below
         } else {
             scope
         };
         let pages = if scope.presenting() && kind == Kind::HScroll { self.layout.tree.attached_slides(e) } else { None };
-        into.breaks += usize::from(sticks || pages.is_some());
+        into.breaks += usize::from(held.is_some() || pages.is_some());
         let has_tabs = self.tabs.element().is_some();
         if has_tabs && self.tabs.element() != Some(e) {
             self.mark_inside(e, scope.origin, into);
@@ -5380,11 +5403,9 @@ impl Traversal<'_> {
         if let Some(tab) = picked.filter(|&tab| self.hosts_tab(e, tab)) {
             self.show_picked_tab(e, tab, inner, into);
         }
-        if let Some((views, dy)) = pin {
+        for (child, dy) in held.iter().flat_map(|held| held.placed()) {
             let origin = [scope.origin[0], scope.origin[1] + dy + self.movers.updates.scrolled.slide[1]];
-            for &child in views.as_slice() {
-                self.compose(child, &Scope { origin, ..*scope }, into);
-            }
+            self.compose(child, &Scope { origin, ink: self.inherited_ink(child, e, scope.ink), ..*scope }, into);
         }
         if rows && into.rolling.is_some_and(|(moving, _)| moving == e)
             && let Some((range, _)) = &mut into.coverage && range.start == start

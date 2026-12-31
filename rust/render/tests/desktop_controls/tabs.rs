@@ -226,6 +226,11 @@ fn the_marker_rests_under_the_selected_tab() {
     assert_eq!(flat(&chosen(BAR, 9, false, false), wide()).marker(1.), slot(3));
     assert_eq!(flat(&chosen(BAR, -1, false, false), wide()).marker(1.), slot(0));
     assert_eq!(flat(BAR, mirrored()).marker(1.), slot(3));
+    let screen = flat(BAR, wide());
+    let layout = screen.page.snapshot().unwrap().layout;
+    let at = |id: &str| layout.tab_item(screen.element(id)).map(|[x, _]| x);
+    assert_eq!(["a", "b", "c", "d"].map(|name| at(&format!("tabs.item.{name}"))), [4., 102., 200., 298.].map(Some));
+    assert_eq!(at("tabs.items"), None);
 }
 
 #[test]
@@ -315,6 +320,7 @@ fn a_click_previews_then_selects() {
     let mut screen = flat(BAR, mirrored());
     screen.tap_tab(0);
     assert_eq!(screen.told_log(), "p3a;s3;p-1a;");
+    assert_eq!(screen.marker(2.), slot(0));
 }
 
 #[test]
@@ -353,6 +359,7 @@ fn the_pressed_tab_grows_and_the_marker_rises() {
     assert_eq!(shut(&screen.marks().unwrap()), [1., 0.]);
     let full = screen.drawn_tab(1., "b");
     assert!(near(full.x, grown.x, 1e-9) && near(full.height, grown.height, 1e-9), "{full:?}");
+    assert_eq!(screen.drawn_tab(1., "c"), slot(2));
     assert!(!screen.asks());
     screen.up(item(1), 34.);
     assert_eq!(screen.marker(2.), slot(1));
@@ -362,9 +369,32 @@ fn the_pressed_tab_grows_and_the_marker_rises() {
 }
 
 #[test]
-fn reduced_motion_neither_grows_nor_rises() {
-    let mut screen = flat(BAR, still());
+fn the_marker_keeps_gliding_to_a_pressed_tab_across_a_render() {
+    let mut screen = flat(BAR, wide());
+    let middle = |frame: Frame| frame.x + frame.width / 2.;
+    let goal = middle(slot(2));
+    let mut last = middle(screen.marker(0.));
     screen.down(item(2), 34.);
+    for (time, render, lift) in [(0.05, false, false), (0.1, true, false), (0.15, false, true)] {
+        if render {
+            screen.set("log", Input::Text(""));
+        }
+        if lift {
+            screen.up(item(2), 34.);
+        }
+        let now = middle(screen.marker(time));
+        assert!(now > last && now < goal, "{time}: {now} after {last}");
+        last = now;
+    }
+    assert_eq!(screen.marker(2.), slot(2));
+}
+
+#[test]
+fn reduced_motion_neither_grows_nor_rises() {
+    let mut screen = flat(&pictured(), still());
+    screen.down(item(2), 34.);
+    assert_eq!(screen.drawn_tab(0.1, "c"), slot(2));
+    assert_eq!(screen.drawn_tab(1., "c"), slot(2));
     assert_eq!(screen.marker(1.), slot(2));
     assert_eq!(shut(&screen.marks().unwrap()), [0., 0.]);
     screen.up(item(2), 34.);
@@ -536,6 +566,14 @@ fn a_short_hold_or_a_fixed_order_selects() {
     quick.drag_to(item(2), 34.);
     quick.up(item(2), 34.);
     assert_eq!(quick.told_log(), "p0a;p2;s2d;p-1a;");
+    for (hold, told) in [(0.1, "p0a;p3;s3d;p-1a;"), (0.3, "p0a;p-1;m03;")] {
+        let mut screen = movable(0, wide());
+        screen.down(item(0), 34.);
+        screen.frame_at(hold);
+        screen.drag_to(item(3), 34.);
+        screen.up(item(3), 34.);
+        assert_eq!(screen.told_log(), told, "{hold}");
+    }
     let mut fixed = flat(BAR, wide());
     fixed.lift_tab(0, item(2), 34.);
     fixed.up(item(2), 34.);
@@ -546,8 +584,9 @@ fn a_short_hold_or_a_fixed_order_selects() {
 fn a_reorder_ends_far_outside_or_by_escape_without_a_move() {
     let grabs = |screen: &Screen| screen.page.snapshot().unwrap().layout.holds_tab();
     let far = 10. + 48. + 21.;
-    let ends: [(&str, fn(&mut Screen, f64)); 3] = [
+    let ends: [(&str, fn(&mut Screen, f64)); 4] = [
         ("", |screen, far| screen.drop_tab(item(2), far)),
+        ("", |screen, _| screen.drop_tab(item(2), -70.)),
         ("", |screen, _| screen.escape()),
         ("m02;", |screen, far| screen.drop_tab(item(2), far - 2.)),
     ];

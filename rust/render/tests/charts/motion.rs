@@ -131,6 +131,7 @@ state visible = ["y0", "y1"]
 on narrow() {{ range = [0.0, 0.5] }}
 on widen() {{ range = [0.0, 1.0] }}
 on trim() {{ range = [0.0, 0.99995] }}
+on raise() {{ series[1].values = [90.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0] }}
 VStack(spacing: 0) {{
     Chart(type: .line, series: series, x: days{binds}).height(250).fillWidth()
     ChartPreview(type: .line, series: series, x: days{binds}).height(48).fillWidth()
@@ -984,4 +985,166 @@ fn the_plot_fades_in_over_the_loading_picture_and_keeps_the_picked_series() {
             assert_eq!(fades(&charts), None);
         }
     }
+}
+
+type Drawn = ([f64; 2], Option<[f64; 2]>, Vec<String>, Vec<Vec<[f64; 2]>>);
+
+fn drawn(charts: &Charts) -> Drawn {
+    let shown = look(charts);
+    let right = plot(charts, 0).vertical.into_iter().filter(|tick| tick.2).map(|tick| tick.1).collect();
+    let paths = charts.part(0, |source, _, frame| {
+        let chart = source.stroke_chart(frame, 2., false).unwrap().unwrap();
+        chart.strokes.iter().map(|(_, points)| points.iter().map(|p| [p.x, p.y]).collect()).collect()
+    });
+    (shown.left, shown.right, right, paths)
+}
+
+#[test]
+fn changing_only_the_right_axis_replots_the_second_series_at_once() {
+    let screen = |dual: bool| {
+        let source = format!(
+            r##"state dual = {dual}
+state series = [["id": "a", "values": [0.0, 500.0, 1000.0]], ["id": "b", "values": [0.0, 100.0, 50.0]]]
+on flip() {{ dual = !dual }}
+VStack {{ Chart(type: .line, series: series, x: [1.0, 2.0, 3.0], dualAxis: dual).height(250).fillWidth() }}"##
+        );
+        let surface = Surface { viewport: Size { width: 400., height: 340. }, grid: Grid { backing: 2., ..Grid::default() }, ..Surface::default() };
+        Charts::open_on(surface, &source)
+    };
+    for dual in [false, true] {
+        let mut current = screen(dual);
+        let (before, expected) = (drawn(&current), drawn(&screen(!dual)));
+        assert_eq!(before.0, expected.0, "{dual}");
+        assert_ne!(before.1, expected.1, "{dual}");
+        assert_ne!(before.3.last(), expected.3.last(), "{dual}");
+        change_range_at_next_frame(&mut current, "flip");
+        let changed = drawn(&current);
+        assert_eq!((changed.1, changed.2, changed.3), (expected.1, expected.2, expected.3), "{dual}");
+        assert!(!moves(&current), "{dual}");
+    }
+}
+
+#[test]
+fn changed_values_are_drawn_at_once_within_the_same_scale() {
+    let mut charts = chart_with_bound_range();
+    let before = drawn(&charts).3;
+    change_range_at_next_frame(&mut charts, "raise");
+    assert_ne!(drawn(&charts).3, before);
+    assert!(!moves(&charts));
+}
+
+#[test]
+fn the_tooltip_of_a_chart_stands_on_device_pixels() {
+    for (scale, x) in [(1., 60.), (1.25, 60.8), (1.5, 91. / 1.5), (2., 60.5)] {
+        let mut charts = chart_with_bound_range();
+        charts.surface.grid.backing = scale;
+        charts.hover(53., 120.);
+        charts.wait(1.);
+        let left = charts.part(0, |source, _, frame| {
+            let chart = source.stroke_chart(frame, scale, false).unwrap().unwrap();
+            chart.overlay.unwrap().tooltip.unwrap().plan(frame.width, scale, |label, _| super::width(label)).x
+        });
+        assert!((left - x).abs() < 1e-9, "{scale}: {left}");
+    }
+}
+
+fn share() -> Charts {
+    let values = (1..=10).map(|value| format!("{value}.0")).collect::<Vec<_>>().join(", ");
+    let days = (0..10).map(|day| format!("{}.0", 1_704_067_200 + day * 86_400)).collect::<Vec<_>>().join(", ");
+    Charts::open(400., 250., &format!(
+        r#"state days = [{days}]
+state series = [["id": "y0", "name": "Joined", "values": [{values}]], ["id": "y1", "name": "Left", "values": [{values}]]]
+state loading = false
+state title = ""
+on load() {{ loading = true }}
+on ready() {{ loading = false }}
+on rename() {{ title = "Views" }}
+Chart(type: .percent, series: series, x: days, zoomToPie: true, loading: loading, title: title).height(250).fillWidth()"#
+    ))
+}
+
+type Face = (bool, Vec<f64>);
+
+fn faces(charts: &Charts) -> (Face, Option<(Option<Face>, f64)>, bool) {
+    charts.part(0, |source, shown, frame| {
+        let face = |source: &ChartSource<'_>| {
+            let chart = source.stroke_chart(frame, 1., false).unwrap().unwrap();
+            (source.shows_pie(), chart.sectors.iter().map(|sector| sector.slice.fraction).collect())
+        };
+        let element = shown.display.drawing().unwrap().commands.iter()
+            .find(|command| matches!(command.step, Step::Control { .. }))
+            .unwrap().element;
+        let leaving = match shown.layout.chart_placeholder(element).2 {
+            Some(progress) => Some((None, progress)),
+            None => source.previous(shown.layout, element).map(|(old, progress)| (Some(face(&old)), progress)),
+        };
+        (face(source), leaving, source.zoomed_to_pie())
+    })
+}
+
+#[test]
+fn a_chart_fades_into_its_pie_and_back() {
+    let mut charts = share();
+    assert_eq!(faces(&charts).1, None);
+    charts.click(at(200., 100.));
+    assert!(faces(&charts).2);
+    charts.wait(1.);
+    charts.wait(0.1);
+    let (current, leaving, _) = faces(&charts);
+    let (old, progress) = leaving.unwrap();
+    assert!(!old.unwrap().0 && current.0 && progress > 0. && progress < 1., "{progress}");
+    charts.wait(0.9);
+    let (pie, leaving, _) = faces(&charts);
+    assert!(leaving.is_none() && !pie.1.is_empty());
+    charts.click(at(24., 20.));
+    assert!(!faces(&charts).2);
+    charts.wait(1.);
+    let (current, leaving, _) = faces(&charts);
+    assert_eq!(leaving.unwrap().0, Some(pie));
+    assert!(current.1.is_empty());
+}
+
+#[test]
+fn the_chart_under_a_fade_takes_the_clicks() {
+    let mut charts = share();
+    charts.click(at(200., 100.));
+    charts.wait(1.);
+    charts.wait(0.1);
+    charts.click(at(24., 20.));
+    assert!(!faces(&charts).2);
+}
+
+#[test]
+fn a_chart_fades_in_once_its_data_is_there_and_not_for_a_new_title_or_a_load() {
+    let mut charts = share();
+    charts.surface.now = 1.;
+    charts.page.step(&[Event::Handler("rename", &[])], &[], charts.surface, &mut Room).unwrap();
+    assert_eq!(faces(&charts).1, None);
+    charts.surface.now = 2.;
+    charts.page.step(&[Event::Handler("load", &[])], &[], charts.surface, &mut Room).unwrap();
+    let shown = charts.page.snapshot().unwrap();
+    let element = shown.layout.element(0).unwrap();
+    let (loading, _, reveal) = shown.layout.chart_placeholder(element);
+    assert_eq!((loading, reveal), (true, None));
+    charts.surface.now = 3.;
+    charts.page.step(&[Event::Handler("ready", &[])], &[], charts.surface, &mut Room).unwrap();
+    charts.wait(0.1);
+    assert!(matches!(faces(&charts).1, Some((None, _))));
+    charts.wait(0.2);
+    assert_eq!(faces(&charts).1, None);
+}
+
+#[test]
+fn still_charts_and_reduced_motion_open_a_pie_at_once() {
+    let mut still = Charts::open(400., 250., r#"Chart(type: .percent, series: [["values": [1, 2]], ["values": [2, 1]]], x: [1, 2], zoomToPie: true, animated: false).height(250).fillWidth()"#);
+    still.click(at(200., 100.));
+    still.wait(1.);
+    assert_eq!(faces(&still).1, None);
+    let mut reduced = share();
+    reduced.surface.reduces_motion = true;
+    reduced.wait(0.);
+    reduced.click(at(200., 100.));
+    reduced.wait(1.);
+    let (_, leaving, zoomed) = faces(&reduced);
+    assert!(zoomed && leaving.is_none());
 }

@@ -144,3 +144,12 @@ fn a_typed_secret_never_leaves_in_a_reading_and_only_the_recited_tree_marks_it()
     }
     assert!(crate::free(id));
 }
+
+#[test]
+fn a_row_named_by_its_switch_does_not_repeat_the_title_beside_it() {
+    let view = r#"HStack { Rect().frame(width: 40, height: 20).accessibility("Loop Stickers", role: "switch", value: on) Text("Loop Stickers") Text("Slow") }.frame(width: 300, height: 40).onTap { on = !on }"#;
+    let mut screen = Pointer::load(source(&format!("VStack {{ {view} }}")), Trust::App, 320., 480.);
+    let nodes = screen.page.spoken_nodes(&Reading(false)).unwrap();
+    let read: Vec<_> = nodes.into_iter().map(|node| (node.label, node.value, node.on)).collect();
+    assert_eq!(read, [("Loop Stickers".to_owned(), Some("Slow".to_owned()), Some(true))]);
+}

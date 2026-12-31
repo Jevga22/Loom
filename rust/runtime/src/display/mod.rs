@@ -185,7 +185,7 @@ pub(crate) use scene::EffectTable;
 pub use shader::{
     EffectFrames,
     SceneShader, ShaderArguments, ShaderGlyphAtlas, ShaderInstance, ShaderPass, ShaderPlacement, ShaderTexture, TextureFilter, TextureSource, TextureWrap,
-    effect_reach, read_textures, scatter_dimensions, scatter_limit,
+    effect_reach, read_textures,
 };
 pub use space::GradientSpace;
 pub(crate) use space::{GradientSpaces, Source as GradientSource};

@@ -218,3 +218,43 @@ fn a_chart_that_stands_without_its_controls_tells_only_its_kind_and_all_names() 
         assert_eq!((&*row.label, row.value.as_deref().unwrap()), wanted);
     }
 }
+
+const MEMBERS: &str = r##"state days = [1704067200.0, 1704153600.0, 1704240000.0, 1704326400.0]
+state series = [["id": "y0", "name": "Joined", "values": [10.0, 50.0, 20.0, 30.0]], ["id": "y1", "name": "Left", "values": [20.0, 40.0, 10.0, 30.0]]]
+state range = [0.2, 0.8]
+state visible = []
+VStack(spacing: 0) {
+    Chart(type: .KIND, series: series, x: days, range: $range, visible: $visibleMORE).fillWidth().frame(height: 250)
+    ChartPreview(type: .KIND, series: series, x: days, range: $range, visible: $visible).fillWidth().frame(height: 48)
+    ChartLegend(series: series, visible: $visible).fillWidth()
+}"##;
+
+fn members(kind: &str, more: &str) -> Charts {
+    Charts::open(400., 380., &MEMBERS.replace("KIND", kind).replace("MORE", more))
+}
+
+#[test]
+fn a_chart_its_preview_and_its_legend_are_read_in_order_and_take_no_press() {
+    let charts = members("line", r#", title: "Members""#);
+    let shown = charts.page.snapshot().unwrap();
+    let read: Vec<_> = shown.access.iter().map(|node| (node.role, node.label.as_str(), node.value.as_deref().unwrap())).collect();
+    assert_eq!(read, [(Role::Image, "Members", "line, 2 series"), (Role::Slider, "Chart range", "20%–80%"), (Role::Group, "Chart series", "Joined, Left")]);
+    let names: Vec<Vec<String>> = shown.access.iter()
+        .map(|node| offered_actions(shown.session, shown.layout, node.instance).unwrap().into_iter().map(|action| action.name).collect())
+        .collect();
+    assert_eq!(names, [vec![], PERIODS.map(str::to_owned).to_vec(), vec!["Joined".to_owned(), "Left".to_owned()]]);
+    for node in shown.access {
+        assert!(!allowed(shown.session, node).unwrap().has(Allowed::PRESS));
+    }
+}
+
+#[test]
+fn a_chart_action_from_before_a_zoom_is_ignored() {
+    let mut charts = members("percent", ", zoomToPie: true");
+    let (revision, row) = (charts.page.snapshot().unwrap().revision, charts.row(Role::Slider) as u32);
+    charts.click(at(200., 100.));
+    let value = charts.said(Role::Slider);
+    let taken = charts.page.accessibility_action(revision, row, AccessAction::Chart(0), Tap::default(), &mut Room).unwrap();
+    assert!(!taken);
+    assert_eq!(charts.said(Role::Slider), value);
+}

@@ -69,23 +69,18 @@ final class MeshGradientTests: XCTestCase {
         return SIMD3(min(out.x, 1), min(out.y, 1), min(out.z, 1))
     }
 
-    private func hex(_ value: Int) -> Value {
-        .string(String(format: "#%06X", value))
-    }
-
     func testMeshGradientMatchesTheCallBackgroundShader() throws {
         guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let width = 48, height = 36
         var worst = 0
         for set in Self.colorSets {
             let colors = set.map(Self.rgb)
-            for seconds: Float in [0, 0.5, 1, 2, 9.3] {
-                let phase = (0.5 * seconds).truncatingRemainder(dividingBy: 8)
-                for blurred in [false, true] {
-                    let adjust: Value = blurred ? .list([.double(0.9), .double(1.1), .double(0.2)]) : .list([.double(1), .double(1), .double(0)])
-                    let args: [Value] = set.map(hex) + [.double(0), adjust, .list([.double(-0.1), .double(-0.1), .double(1.2), .double(1.2)])]
-                    let image = try XCTUnwrap(LoomShaders.renderImage("meshGradient", content: nil, size: CGSize(width: width, height: height), scale: 1, args: args, time: Double(0.5 * seconds)))
-                    let pixels = bytes(image)
+            for blurred in [false, true] {
+                let names = set.map { String(format: "\"#%06X\"", $0) }.joined(separator: ", "), adjust = blurred ? "[0.9, 1.1, 0.2]" : "[1, 1, 0]"
+                let page = try ShadedPage("MetalView(\"meshGradient\", \(names), 0, \(adjust), [-0.1, -0.1, 1.2, 1.2])", width: CGFloat(width), height: CGFloat(height))
+                for seconds: Float in [0, 0.5, 1, 2, 9.3] {
+                    let phase = (0.5 * seconds).truncatingRemainder(dividingBy: 8)
+                    let pixels = bytes(try page.state.picture(time: 0.5 * seconds))
                     for y in stride(from: 0, to: height, by: 5) {
                         for x in stride(from: 0, to: width, by: 5) {
                             let uv = SIMD2<Float>(((Float(x) + 0.5) / Float(width) + 0.1) / 1.2, 1 - ((Float(y) + 0.5) / Float(height) + 0.1) / 1.2)
@@ -104,15 +99,15 @@ final class MeshGradientTests: XCTestCase {
 
     func testBlobMaskIsTwoTranslucentWavyDiscs() throws {
         guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
-        let image = try XCTUnwrap(LoomShaders.renderImage("blob", content: nil, size: CGSize(width: 170, height: 170), scale: 1, args: [.string("#FFFFFF"), .list([.int(7)])], time: 1.3))
-        let pixels = bytes(image)
+        let page = try ShadedPage(##"MetalView("blob", "#FFFFFF", [7])"##, width: 170, height: 170)
+        let pixels = bytes(try page.state.picture(time: 1.3))
         func alpha(_ x: Int, _ y: Int) -> Int { Int(pixels[(y * 170 + x) * 4 + 3]) }
         XCTAssertEqual(alpha(85, 85), Int((0.5775 * 255).rounded()), accuracy: 2, "both blobs cover the centre at 0.35 each")
         XCTAssertEqual(alpha(85 + 73, 85), Int((0.35 * 255).rounded()), accuracy: 2, "only the outer blob reaches 73 pt")
         XCTAssertEqual(alpha(85 + 82, 85), 0, "nothing past 0.45 + the wave amplitude")
-        let other = bytes(try XCTUnwrap(LoomShaders.renderImage("blob", content: nil, size: CGSize(width: 170, height: 170), scale: 1, args: [.string("#FFFFFF"), .list([.int(7)])], time: 2.6)))
+        let other = bytes(try page.state.picture(time: 2.6))
         XCTAssertNotEqual(pixels, other, "the outline waves over time")
-        let again = bytes(try XCTUnwrap(LoomShaders.renderImage("blob", content: nil, size: CGSize(width: 170, height: 170), scale: 1, args: [.string("#FFFFFF"), .list([.int(7)])], time: 1.3)))
+        let again = bytes(try page.state.picture(time: 1.3))
         XCTAssertEqual(pixels, again, "the same seed and time draw the same frame")
     }
 
@@ -144,8 +139,8 @@ final class MeshGradientTests: XCTestCase {
         for _ in 0..<30 { clock.advance() }
         var phase = shader.shaderTime
         XCTAssertEqual(phase, 0.5 * clock.time, accuracy: 0.02, "the phase advances half a step a second")
-        let first = shader.args
-        let target = LoomShaderState.pack(Self.colorSets[2].map(hex) + [0, [1, 1, 0], [-0.1, -0.1, 1.2, 1.2]], theme: view.theme)
+        let first = shader.list
+        var early: LoomShaderList?
         view.runtime.set("index", .int(2))
         var telegram = phase
         var acceleration: [Double] = []
@@ -154,15 +149,14 @@ final class MeshGradientTests: XCTestCase {
             let progress = min(1, Double(frame + 1) / 60)
             acceleration.append(1 - LoomCurve(kind: .timing("easeInOut"), duration: 1, delay: 0).progress(at: progress))
             telegram += (0.5 / 30) * (1 + 0.5 * acceleration.last!)
-            if frame == 4 {
-                let shown = shader.args
-                let k = Float(LoomCurve(kind: .timing("easeInOut"), duration: 0.3, delay: 0).progress(at: 5.0 / 30))
-                XCTAssertEqual(shown[0], first[0] + (target[0] - first[0]) * k, accuracy: 0.02, "colours cross-fade on the element's curve")
-            }
+            if frame == 4 { early = shader.list }
         }
         phase = shader.shaderTime
         XCTAssertEqual(phase, telegram, accuracy: 0.02, "a state change boosts the phase like CallBackgroundLayer's phaseAcceleration")
-        XCTAssertEqual(shader.args, target)
+        XCTAssertFalse([first, shader.list].contains(early), "the colours were on their way")
+        let names = Self.colorSets[2].map { String(format: "\"#%06X\"", $0) }.joined(separator: ", ")
+        let target = try ShadedPage("MetalView(\"meshGradient\", \(names), 0, [1, 1, 0], [-0.1, -0.1, 1.2, 1.2])", width: 40, height: 30, scale: view.renderer.scale)
+        XCTAssertEqual(shader.list, target.state.list)
     }
 
     @MainActor private func windowed(_ document: Document, width: CGFloat, height: CGFloat, fps: Int) throws -> (LoomView, LoomTestAnimationClock, NSWindow) {

@@ -49,7 +49,6 @@ final class RowSwipes {
     var perform: (Int32, Element, [Value]) -> Void = { _, _, _ in }
     var closeRows: (() -> Bool)?
     var element: (Int) -> Element? = { _ in nil }
-    var place: (Int) -> CGFloat = { _ in 0 }
     var reducesMotion: () -> Bool = { false }
     var allows: ((CGFloat) -> Bool)?
     var needsHorizontalStart = false
@@ -88,10 +87,7 @@ final class RowSwipes {
         return shown.lazy.flatMap(\.icons).compactMap { $0 }.first { $0.name == name }?.picture
     }
 
-    func offset(_ e: Element) -> CGFloat {
-        guard !isEmpty else { return 0 }
-        return shown.first { element($0.instance) === e }.map { place($0.instance) } ?? 0
-    }
+    func holds(_ e: Element) -> Bool { !isEmpty && elements.contains { e === $0 || e.isDescendant(of: $0) } }
 
     func beginView(_ e: Element, by dx: CGFloat) { view = (e, dx) }
     func move(by dx: CGFloat) { view?.distance += dx }

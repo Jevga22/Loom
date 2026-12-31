@@ -189,9 +189,11 @@ impl<'a> Builder<'a> {
             s.color = Some(color);
         }
         if let Some(raw) = p.get(Name::Fill) {
-            if keyword(raw) == "initial" {
+            let value = keyword(raw);
+            if value == "initial" {
                 s.fill = Style::default().fill;
             } else if !is_inherit(raw)
+                && value != "unset"
                 && let Some(fill) = self.paint(raw, s.color)
             {
                 s.fill = fill;
@@ -209,9 +211,11 @@ impl<'a> Builder<'a> {
             s.clip_even_odd = rule;
         }
         if let Some(raw) = p.get(Name::Stroke) {
-            if keyword(raw) == "initial" {
+            let value = keyword(raw);
+            if value == "initial" {
                 s.stroke = Style::default().stroke;
             } else if !is_inherit(raw)
+                && value != "unset"
                 && let Some(stroke) = self.paint(raw, s.color)
             {
                 s.stroke = stroke;

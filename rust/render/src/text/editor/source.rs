@@ -248,6 +248,12 @@ impl Text {
         (start, contents, end)
     }
 
+    pub fn typed_range(&self, caret: usize) -> Option<Range<usize>> {
+        let caret = caret.min(self.units.len());
+        let start = self.paragraph(caret.saturating_sub(1)).0;
+        (caret > start).then_some(start..caret)
+    }
+
     pub(super) fn break_length(&self, end: usize) -> usize {
         let Some(&last) = end.checked_sub(1).and_then(|last| self.units.get(last)) else {
             return 0;
@@ -262,4 +268,86 @@ impl Text {
 
 pub(super) fn breaks_line(unit: u16) -> bool {
     matches!(unit, 0x0a..=0x0d | 0x85 | 0x2028 | 0x2029)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spans<T> {
+    runs: Vec<(Range<usize>, T)>,
+}
+
+impl<T> Default for Spans<T> {
+    fn default() -> Self {
+        Self { runs: Vec::new() }
+    }
+}
+
+impl<T> Spans<T> {
+    pub fn runs(&self) -> &[(Range<usize>, T)] {
+        &self.runs
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    pub fn clear_all(&mut self) {
+        self.runs.clear();
+    }
+}
+
+impl<T: Clone + PartialEq> Spans<T> {
+    pub fn set(&mut self, range: Range<usize>, value: T) {
+        if range.is_empty() {
+            return;
+        }
+        self.clear(range.clone());
+        let at = self.runs.partition_point(|(run, _)| run.start <= range.start);
+        self.insert((range, value), at);
+    }
+
+    pub fn clear(&mut self, range: Range<usize>) {
+        self.edit(range.clone(), range.len());
+    }
+
+    pub fn edit(&mut self, range: Range<usize>, inserted: usize) {
+        if self.runs.is_empty() || range.is_empty() && inserted == 0 {
+            return;
+        }
+        let first = self.runs.partition_point(|(run, _)| run.end <= range.start);
+        let end = self.runs.partition_point(|(run, _)| run.start < range.end);
+        let mut split = Vec::new();
+        for (run, value) in &self.runs[first..end] {
+            if run.start < range.start {
+                split.push((run.start..range.start, value.clone()));
+            }
+            if run.end > range.end {
+                split.push((range.end..run.end, value.clone()));
+            }
+        }
+        self.runs.splice(first..end, split);
+        if inserted == range.len() {
+            return;
+        }
+        let right = self.runs.partition_point(|(run, _)| run.start < range.end);
+        let removed = range.len();
+        for (run, _) in &mut self.runs[right..] {
+            run.start = (run.start - removed).saturating_add(inserted);
+            run.end = (run.end - removed).saturating_add(inserted);
+        }
+        if inserted == 0 && right < self.runs.len() {
+            let adjacent = self.runs.remove(right);
+            self.insert(adjacent, right);
+        }
+    }
+
+    fn insert(&mut self, mut run: (Range<usize>, T), mut index: usize) {
+        if index < self.runs.len() && self.runs[index].1 == run.1 && run.0.end == self.runs[index].0.start {
+            run.0.end = self.runs.remove(index).0.end;
+        }
+        if index > 0 && self.runs[index - 1].1 == run.1 && self.runs[index - 1].0.end == run.0.start {
+            index -= 1;
+            run.0.start = self.runs.remove(index).0.start;
+        }
+        self.runs.insert(index, run);
+    }
 }

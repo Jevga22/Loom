@@ -82,40 +82,33 @@ final class ShaderFastPathTests: XCTestCase {
         """##, trust: .app)
         defer { window.close() }
         let state = try shader(view, "metal")
-        let source = try XCTUnwrap(state.passSource)
-        XCTAssertEqual(source.draws, 1)
+        XCTAssertEqual(state.run.reuses, 0)
         let draws = state.draws
         for radius in [2.0, 3.0, 4.0] {
             set(view, "radius", .double(radius))
         }
         XCTAssertEqual(state.draws, draws + 3, "every pass change redraws the view")
-        XCTAssertEqual(source.draws, 1, "the source shader's inputs didn't change, so its image is reused")
-        XCTAssertEqual(source.reuses, 3)
+        XCTAssertEqual(state.run.reuses, 3, "the source shader's inputs didn't change, so its image is reused")
         set(view, "top", .string("#00FF00"))
         let deadline = Date().addingTimeInterval(1)
-        while source.draws < 2, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-        XCTAssertEqual(source.draws, 2, "a changed argument draws the source again")
+        while state.draws < draws + 4, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(state.draws, draws + 4)
+        XCTAssertEqual(state.run.reuses, 3, "a changed argument draws the source again")
     }
 
     @MainActor func testChangingOnlyTheBackingScaleRedrawsTheFillAndItsPassSource() throws {
         guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("gradient") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
-        let (view, window) = try host(##"""
-        MetalView("gradient", "#FF0000", "#0000FF", passes: [["blur": 2]]).frame(width: 32, height: 32).id("metal")
-        """##, trust: .app)
-        defer { window.close() }
-        let state = try shader(view, "metal")
-        let owner = try XCTUnwrap(state.owner)
-        let source = try XCTUnwrap(state.passSource)
-        let draws = state.draws
-        let scale: CGFloat = owner.contentsScale == 1 ? 2 : 1
-        owner.contentsScale = scale
+        let page = try ShadedPage(##"MetalView("gradient", "#FF0000", "#0000FF", passes: [["blur": 2]])"##, width: 32, height: 32)
+        let state = page.state, draws = state.draws
+        page.host.scale = 2
+        page.host.updateNow()
+        XCTAssertEqual(state.draws, draws + 1)
+        XCTAssertEqual(state.run.reuses, 0)
+        XCTAssertEqual(state.frameLayer.contentsScale, 2)
+        XCTAssertEqual(state.list?.width, 64)
         state.refresh()
         XCTAssertEqual(state.draws, draws + 1)
-        XCTAssertEqual(source.draws, 2)
-        XCTAssertEqual(state.frameLayer.contentsScale, scale)
-        state.refresh()
-        XCTAssertEqual(state.draws, draws + 1)
-        XCTAssertEqual(source.draws, 2)
+        XCTAssertEqual(state.run.reuses, 0)
     }
 
     @MainActor func testMotionBesideAMetalViewTakesTheMotionPath() throws {
@@ -153,18 +146,20 @@ final class ShaderFastPathTests: XCTestCase {
         let state = try shader(view, "metal")
         let renders = view.renderer.renders
         let measures = view.layoutEngine.measureCount
+        func fresh(_ tint: String) throws -> LoomShaderList? {
+            try ShadedPage("MetalView(\"quad\", \"\(tint)\", instances: [[\"x\": 9, \"y\": 4, \"width\": 4, \"height\": 4]])", width: 16, height: 16, scale: view.renderer.scale).state.list
+        }
         var draws = state.draws
         set(view, "x", .int(9))
         XCTAssertEqual(view.renderer.renders, renders)
         XCTAssertEqual(view.layoutEngine.measureCount, measures)
         XCTAssertEqual(state.draws, draws + 1)
-        XCTAssertEqual(state.instances?.first?.values.first, 9)
+        XCTAssertEqual(state.list, try fresh("#FF0000"))
         draws = state.draws
         set(view, "tint", .string("#0000FF"))
         XCTAssertEqual(view.renderer.renders, renders)
         XCTAssertEqual(state.draws, draws + 1)
-        XCTAssertEqual(state.args[2], 1)
-        XCTAssertEqual(state.args[0], 0)
+        XCTAssertEqual(state.list, try fresh("#0000FF"))
         set(view, "label", .string("b"))
         XCTAssertEqual(state.draws, draws + 1, "an unrelated change doesn't redraw the MetalView")
         let full = view.renderer.renders
@@ -295,7 +290,8 @@ final class ShaderFastPathTests: XCTestCase {
         let deadline = Date().addingTimeInterval(1)
         while state.draws == draws && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
         XCTAssertEqual(state.draws, draws + 1, "the skipped frame is drawn once an image is free")
-        XCTAssertEqual(state.instances?.first?.values.first, 50)
+        let fresh = try ShadedPage(##"MetalView("quad", "#FF0000", instances: [["x": 50, "y": 4, "width": 4, "height": 4]])"##, width: 16, height: 16, scale: view.renderer.scale)
+        XCTAssertEqual(state.list, fresh.state.list)
     }
 
     @MainActor func testAFillingMetalViewLeavesItsUnusedSourceLayerAlone() throws {

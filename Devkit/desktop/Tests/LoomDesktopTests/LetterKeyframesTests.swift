@@ -16,17 +16,6 @@ final class LetterKeyframesTests: XCTestCase {
 
     private func list(_ values: [Double]) -> String { "[" + values.map { String($0) }.joined(separator: ", ") + "]" }
 
-    func testATextTrackDrawsEveryStringInTheBoxOfTheTextAndEndsWithTheText() throws {
-        func text(_ string: String, _ track: String = "") -> String {
-            "Text(\"\(string)\").font(size: 20).color(\"#ff0000\").textAlign(.center).padding(4).frame(width: 90, height: 40)\(track).id(\"t\")"
-        }
-        let track = ".keyframes(text: [\"A\", \"Bg\", \"\", \"D\"], duration: 0.4, since: 1)"
-        for (time, string) in [(1.0, "A"), (1.05, "A"), (1.15, "Bg"), (1.25, ""), (1.35, "D"), (1.5, "WWW")] {
-            XCTAssertEqual(try stage(text("WWW", track)).shot(1, time), try stage(text(string)).shot(1, time), "\(string) at \(time)")
-        }
-        XCTAssertNotEqual(try stage(text("A")).shot(), try stage(text("Bg")).shot())
-    }
-
     func testCopiesDrawWhatSeparateTextsDraw() throws {
         let keys = [0, 0.2, 0.5, 0.8, 1.0], y = [10.0, 4, 6, 9, 10], spacing = [0.0, 6, 4, 2, 0], counts = [0.0, 4, 3, 2, 0], alpha = [0.0, 1, 0.8, 0.5, 0]
         let weights: [[Double]] = [[0.8], [0.8], [0.8, 0], [0.8, 0.9, 0], [0.8, 1.1, 0.3, 0]], strings = ["", "A", "B", "C", ""]

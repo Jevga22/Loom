@@ -320,10 +320,6 @@ public struct LoomRun: Hashable, @unchecked Sendable {
         return bytes
     }
 
-    func sameStyle(_ o: LoomRun) -> Bool {
-        flags == o.flags && sizeRaw == o.sizeRaw && rgbaColor == o.rgbaColor && LoomRun.sameRare(rare, o.rare)
-    }
-
     public static func == (a: LoomRun, b: LoomRun) -> Bool {
         a._location == b._location && a._length == b._length && a.flags == b.flags && a.sizeRaw == b.sizeRaw && a.rgbaColor == b.rgbaColor && LoomRun.sameRare(a.rare, b.rare)
     }

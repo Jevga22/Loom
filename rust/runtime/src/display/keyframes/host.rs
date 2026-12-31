@@ -488,4 +488,41 @@ mod tests {
         assert_eq!(begin(&[("delay", Input::Double(0.1))]), (0.1, None));
         assert_eq!(begin(&[("since", Input::Int(12))]), (0., Some(12.)));
     }
+
+    #[test]
+    fn a_record_of_the_host_clamps_its_times_and_reads_the_phase() {
+        use Input::{Double, Int, List, Text};
+        let read = |extra: &[(&'static str, Input<'static>)]| {
+            let mut fields = vec![("scale", List(&[Int(1), Int(2)]))];
+            fields.extend_from_slice(extra);
+            with_plan(Input::Record(&fields), |_, plan| (plan.options.offset, plan.options.is_global, plan.settle)).unwrap()
+        };
+        assert_eq!(read(&[("offset", Double(-3.))]).0, 0.);
+        assert_eq!(read(&[("offset", Double(1e9))]).0, 3600.);
+        assert!(read(&[("phase", Text("global"))]).1);
+        assert!(!read(&[("phase", Text("global")), ("since", Double(42.))]).1);
+        assert!(!read(&[("phase", Text("local"))]).1);
+        assert_eq!(read(&[("settle", Double(-1.))]).2, 0.);
+        assert_eq!(read(&[("settle", Double(1e9))]).2, 60.);
+        with_plan(Input::Record(&[("blur", List(&[Int(0), Int(3)]))]), |_, plan| {
+            assert_eq!(plan.numbers, [("blur", vec![0., 3.])]);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_record_of_the_host_drops_bad_matrix_and_mask_frames() {
+        use Input::{Int, List};
+        let wide = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1].map(Int);
+        let fields = [
+            ("matrix", List(&[List(&wide), List(&[Int(1), Int(0), Int(0), Int(1), Int(5), Int(0)]), List(&[Int(1)])])),
+            ("maskRect", List(&[List(&[Int(0), Int(0), Int(10), Int(10)]), List(&[Int(0), Int(5), Int(10), Int(10)])])),
+            ("duration", Int(1)),
+        ];
+        with_plan(Input::Record(&fields), |_, plan| {
+            let counts: Vec<_> = plan.lists.iter().map(|(name, rows)| (*name, rows.len())).collect();
+            assert_eq!(counts, [("matrix", 2), ("maskRect", 2)]);
+        })
+        .unwrap();
+    }
 }

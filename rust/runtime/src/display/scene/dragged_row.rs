@@ -2,7 +2,21 @@ use super::{Affine, Effect, Frame, Kind, NIL, PageLayout, Pen, Scene, Scope, She
 use crate::display::motion::FRAME;
 use crate::display::theme::Rgba;
 use crate::layout::style::flag;
-use crate::page::row_drag::{RowCanvas, ShownDrag};
+use crate::page::row_drag::{RowCanvas, ShownDrag, Slide};
+use crate::display::{LoopPart, finite::Tracks};
+
+impl Slide {
+    fn play(self, pen: &mut Pen<'_>) {
+        let mut tracks = Tracks::default();
+        for (path, offset) in [(5, self.from.x), (6, self.from.y)] {
+            if offset != 0. {
+                tracks.scalar(path, self.start, self.curve.duration, 1., |t| offset * (1. - self.curve.progress(t)));
+            }
+        }
+        pen.play(tracks.play(LoopPart::Turn), [0.; 2]);
+        pen.open(Effect::Transform(Affine::moved(0., 0.)));
+    }
+}
 
 struct Plate {
     color: Rgba,
@@ -70,7 +84,7 @@ impl PageLayout {
 
 impl Traversal<'_> {
     pub(super) fn begin_rows(&mut self, e: u32, scope: &Scope<'_>, into: &mut Scene) -> bool {
-        let Some(&drag) = self.row_drag.as_deref().and_then(|drag| drag.shown()) else { return false };
+        let Some((row, &drag)) = self.row_drag.as_deref().and_then(|row| Some((row, row.shown()?))) else { return false };
         if e == drag.container
             && let Some((_, color)) = self.plate(&drag).and_then(|plate| plate.gap)
         {
@@ -81,6 +95,7 @@ impl Traversal<'_> {
             if let Some(card) = self.rounded_card(e) {
                 pen.open(Effect::Clip(Shell { frame: moved(card.frame, scope.origin), ..card }));
             }
+            if row.hosted && let Some(slide) = row.gap.filter(|s| s.moves(drag.time())) { slide.play(&mut pen); }
             pen.put(Step::Fill { shell: Shell { frame, radii: [0.; 4], smooth: false }, color });
             pen.close(level);
         }
@@ -153,9 +168,17 @@ impl Traversal<'_> {
             parent.open(Effect::Viewport(shell));
         }
         pen.open(Effect::Transform(local));
+        if row.hosted && let Some(slide) = row.settling.filter(|s| s.moves(drag.time())) { slide.play(&mut pen); }
         pen.open(square(slot));
         if let Some(card) = card {
             let frame = moved(card.frame, [origin[0] + drag.corners.x, origin[1] + drag.corners.y]);
+            if row.hosted && let Some(slide) = row.corners.filter(|s| s.moves(drag.time())) {
+                let cut = Tracks::cut(slide.start, slide.curve.duration, |t| {
+                    let left = 1. - slide.curve.progress(t);
+                    [frame.x + slide.from.x * left, frame.y + slide.from.y * left, frame.width, frame.height]
+                });
+                pen.play(cut, [0.; 2]);
+            }
             pen.open(Effect::Clip(Shell { frame, ..card }));
         }
         if let Some(Plate { color, .. }) = plate {

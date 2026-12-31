@@ -3,34 +3,20 @@ import LoomCore
 final class LoomKeyframeMirror {
     let id: String
     weak var target: LoomKeyframeTarget?
-    let flipped: Bool
-    let holdsLastFrame: Bool
-    let completesWhenCut: Bool
+    let flipped, holdsLastFrame, completesWhenCut: Bool
     var applied: LoomKeyframes?
     var completion: (() -> Void)?
 
     init(id: String, target: LoomKeyframeTarget, flipped: Bool, holdsLastFrame: Bool, completesWhenCut: Bool, completion: (() -> Void)?) {
-        self.id = id
-        self.target = target
-        self.flipped = flipped
-        self.holdsLastFrame = holdsLastFrame
-        self.completesWhenCut = completesWhenCut
-        self.completion = completion
+        (self.id, self.target, self.completion) = (id, target, completion)
+        (self.flipped, self.holdsLastFrame, self.completesWhenCut) = (flipped, holdsLastFrame, completesWhenCut)
     }
 }
 
 enum LoomKeyframeMirrorRegistry {
-    static func mirror(
-        in mirrors: inout [LoomKeyframeMirror],
-        id: String,
-        target: LoomKeyframeTarget,
-        flipped: Bool,
-        holdsLastFrame: Bool,
-        completesWhenCut: Bool,
-        completion: (() -> Void)?,
-        resolve: (String) -> LoomKeyframes?,
-        maxDuration: Double, maxRepeats: Float, maxBlur: Double
-    ) -> Bool {
+    static func mirror(in mirrors: inout [LoomKeyframeMirror], id: String, target: LoomKeyframeTarget, flipped: Bool,
+                       holdsLastFrame: Bool, completesWhenCut: Bool, completion: (() -> Void)?, resolve: (String) -> LoomKeyframes?,
+                       maxDuration: Double, maxRepeats: Float, maxBlur: Double) -> Bool {
         stop(in: &mirrors, onto: target)
         let mirror = LoomKeyframeMirror(id: id, target: target, flipped: flipped, holdsLastFrame: holdsLastFrame, completesWhenCut: completesWhenCut, completion: completion)
         mirrors.append(mirror)
@@ -46,45 +32,46 @@ enum LoomKeyframeMirrorRegistry {
         }
     }
 
-    static func forgetAll(in mirrors: inout [LoomKeyframeMirror]) {
-        mirrors.removeAll()
-    }
+    static func forgetAll(in mirrors: inout [LoomKeyframeMirror]) { mirrors.removeAll() }
 
-    static func sync(
-        in mirrors: inout [LoomKeyframeMirror],
-        resolve: (String) -> LoomKeyframes?,
-        maxDuration: Double, maxRepeats: Float, maxBlur: Double
-    ) {
+    static func sync(in mirrors: inout [LoomKeyframeMirror], resolve: (String) -> LoomKeyframes?, maxDuration: Double, maxRepeats: Float, maxBlur: Double) {
         mirrors.removeAll { $0.target == nil }
         for mirror in mirrors {
             sync(mirror, resolve: resolve, maxDuration: maxDuration, maxRepeats: maxRepeats, maxBlur: maxBlur)
         }
     }
 
-    static func sync(
-        _ mirror: LoomKeyframeMirror,
-        resolve: (String) -> LoomKeyframes?,
-        maxDuration: Double, maxRepeats: Float, maxBlur: Double
-    ) {
+    static func sync(_ mirror: LoomKeyframeMirror, resolve: (String) -> LoomKeyframes?, maxDuration: Double, maxRepeats: Float, maxBlur: Double) {
         guard let target = mirror.target else { return }
         let frames = resolve(mirror.id)
         guard frames != mirror.applied else { return }
         mirror.applied = frames
-        guard let frames else {
-            target.removeKeyframes()
-            return
-        }
+        guard let frames else { return target.removeKeyframes() }
         let completion = mirror.completion
         mirror.completion = nil
-        let options = LoomKeyframeMirrorOptions(
-            flipped: mirror.flipped,
-            maximumDuration: maxDuration,
-            maximumRepeats: maxRepeats,
-            maximumBlur: maxBlur,
-            holdsLastFrame: mirror.holdsLastFrame,
-            completesWhenCut: mirror.completesWhenCut
-        )
+        let options = LoomKeyframeMirrorOptions(flipped: mirror.flipped, maximumDuration: maxDuration, maximumRepeats: maxRepeats,
+                                                maximumBlur: maxBlur, holdsLastFrame: mirror.holdsLastFrame, completesWhenCut: mirror.completesWhenCut)
         target.applyKeyframes(frames, options, completion: completion)
+    }
+}
+
+public extension LoomPageView {
+    @discardableResult
+    func playKeyframes(of id: String, onto target: LoomKeyframeTarget, flipped: Bool = true, holdsLastFrame: Bool = false, completesWhenCut: Bool = false, completion: (() -> Void)? = nil) -> Bool {
+        let view = self as? LoomView
+        var track = view?.keyframes(of: id)
+        #if os(macOS) && !LOOM_PORTABLE
+        if let direct = self as? LoomMacPageView {
+            direct.updateNow()
+            guard !id.isEmpty, var reply = direct.session.handle?.observe([.string("keyframes"), .string(id)]), let value = reply.value() else { return false }
+            track = LoomKeyframes.parse(value)
+        }
+        #endif
+        guard let frames = track else { return false }
+        let limits = LoomLimits.of(view?.trust ?? .app)
+        target.applyKeyframes(frames, .init(flipped: flipped, maximumDuration: limits.duration, maximumRepeats: limits.repeats, maximumBlur: Double(limits.blur),
+                                            holdsLastFrame: holdsLastFrame, completesWhenCut: completesWhenCut), completion: completion)
+        return true
     }
 }
 

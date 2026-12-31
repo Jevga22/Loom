@@ -78,57 +78,6 @@ final class CallSoundTests: XCTestCase {
     #endif
 
     #if os(Windows)
-    private final class FakeMicDevice {
-        private let lock = NSLock()
-        private var parts: [[Int16]] = []
-        private var id: UInt32 = 0
-        private(set) var openCount = 0
-        private(set) var closeCount = 0
-        let opened = LoomMicrophone(rate: 48_000, end: 0)
-        var onOpen: (() -> Void)?
-        var onRead: (() -> Void)?
-        var onClose: (() -> Void)?
-
-        var line: MicrophoneLine {
-            MicrophoneLine(
-                open: { [self] id, _ in
-                    let callback: (() -> Void)? = lock.withLock {
-                        self.id = id
-                        openCount += 1
-                        return onOpen
-                    }
-                    callback?()
-                    return opened
-                },
-                read: { [self] _, samples in
-                    let (result, callback): (LoomRecorded, (() -> Void)?) = lock.withLock {
-                        guard !parts.isEmpty else { return (LoomRecorded(count: 0, end: 0, moved: false), nil) }
-                        let part = parts.removeFirst()
-                        samples.replaceSubrange(0 ..< part.count, with: part)
-                        return (LoomRecorded(count: UInt32(part.count), end: 0, moved: false), onRead)
-                    }
-                    callback?()
-                    return result
-                },
-                close: { [self] _ in
-                    let callback: (() -> Void)? = lock.withLock {
-                        closeCount += 1
-                        return onClose
-                    }
-                    callback?()
-                }
-            )
-        }
-
-        func send(_ samples: [Int16]) {
-            let current = lock.withLock {
-                parts.append(samples)
-                return id
-            }
-            HostMicrophone.ready(current)
-        }
-    }
-
     func testWindowsPlatformInstallsWindowsCallSound() {
         let saved = Platform.current
         defer { Platform.install(saved) }
@@ -139,38 +88,11 @@ final class CallSoundTests: XCTestCase {
 
     func testWindowsCallSoundDeliversLoopbackAndHostMicrophoneAndRespectsMute() throws {
         let loopback = FakeLoopbackHost()
-        let mic = FakeMicDevice()
-        let micOpened = expectation(description: "microphone opened")
-        let micRead = expectation(description: "microphone sample read")
-        let micClosed = expectation(description: "microphone closed on mute")
+        let devices = HeadlessCaptureDevices(microphones: [HeadlessMicrophoneInput(uniqueID: "mic")])
         let loopbackClosed = expectation(description: "loopback closed on stop")
-        var didOpen = false
-        var didRead = false
-        var didCloseMic = false
         var didCloseLoopback = false
         let hookLock = NSLock()
 
-        mic.onOpen = {
-            hookLock.withLock {
-                guard !didOpen else { return }
-                didOpen = true
-                micOpened.fulfill()
-            }
-        }
-        mic.onRead = {
-            hookLock.withLock {
-                guard !didRead else { return }
-                didRead = true
-                micRead.fulfill()
-            }
-        }
-        mic.onClose = {
-            hookLock.withLock {
-                guard !didCloseMic else { return }
-                didCloseMic = true
-                micClosed.fulfill()
-            }
-        }
         loopback.source.onClose = {
             hookLock.withLock {
                 guard !didCloseLoopback else { return }
@@ -179,8 +101,7 @@ final class CallSoundTests: XCTestCase {
             }
         }
 
-        let micHost = HostMicrophone(line: mic.line)
-        let platform = WindowsPlatform(FakeOwner(), microphone: micHost, callSound: loopback)
+        let platform = WindowsPlatform(FakeOwner(), devices: devices, callSound: loopback)
         let queue = DispatchQueue(label: "callsound.delivery")
         let stateLock = NSLock()
         var allowMic = true
@@ -212,27 +133,27 @@ final class CallSoundTests: XCTestCase {
 
         let remoteChunk = [Float](repeating: 0.25, count: 960)
         loopback.source.push(remoteChunk)
-        wait(for: [micOpened], timeout: 5)
-
-        let micChunk = [Int16](repeating: 12_000, count: 480)
-        mic.send(micChunk)
-        wait(for: [micRead], timeout: 5)
-
-        let deadline = Date(timeIntervalSinceNow: 5)
-        while !stateLock.withLock({ fulfilledBoth }), Date() < deadline {
-            loopback.source.push(remoteChunk)
-            Thread.sleep(forTimeInterval: 0.005)
+        func pushUntil(_ done: () -> Bool) {
+            let deadline = Date(timeIntervalSinceNow: 5)
+            while !done(), Date() < deadline {
+                devices.opened.first?.playTone(seconds: 0.01, amplitude: 12_000)
+                loopback.source.push(remoteChunk)
+                Thread.sleep(forTimeInterval: 0.005)
+            }
         }
+        pushUntil { stateLock.withLock { fulfilledBoth } }
         wait(for: [bothArrived], timeout: 5)
+        let microphone = try XCTUnwrap(devices.opened.first)
 
         stateLock.withLock { allowMic = false }
         loopback.source.push(remoteChunk)
-        wait(for: [mutedArrived, micClosed], timeout: 5)
+        wait(for: [mutedArrived], timeout: 5)
+        pushUntil { microphone.isStopped }
+        XCTAssertTrue(microphone.isStopped)
 
         tap.stop()
         wait(for: [loopbackClosed], timeout: 5)
-        XCTAssertEqual(mic.openCount, 1)
-        XCTAssertGreaterThanOrEqual(mic.closeCount, 1)
+        XCTAssertEqual(devices.opened.count, 1)
         XCTAssertGreaterThanOrEqual(loopback.source.closeCount, 1)
     }
 

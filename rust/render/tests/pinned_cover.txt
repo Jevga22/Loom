@@ -154,3 +154,64 @@ ScrollView { List(spacing: 0) {
 wheel 150 150 0 -90 |
 down 50 10 |
 up 50 10 | list
+
+# header over raised rows
+state log = ""
+ScrollView { List(spacing: 0) {
+    for i in range(0, 20) key i {
+        if i == 0 { Rect().fillWidth().frame(height: 30).onTap { log = log + " head" }.sticky() } else { Rect().fillWidth().frame(height: 40).zIndex(i % 3).onTap { log = log + " \(i)" } }
+    }
+} }.frame(width: 200, height: 200)
+---
+wheel 150 150 0 -90 |
+down 50 10 |
+up 50 10 | head
+down 50 35 |
+up 50 35 | 3
+
+# painted header over raised rows
+state log = ""
+ScrollView { List(spacing: 0) {
+    for i in range(0, 20) key i {
+        if i == 0 { ZStack {}.fillWidth().frame(height: 30).background(.red).sticky() } else { Rect().fillWidth().frame(height: 40).zIndex(i % 3).onTap { log = log + " \(i)" } }
+    }
+} }.frame(width: 200, height: 200)
+---
+wheel 150 150 0 -90 |
+down 50 10 |
+up 50 10 |
+down 50 35 |
+up 50 35 | 3
+
+# fixed header over the view after its loop
+state log = ""
+ScrollView { List(spacing: 0) {
+    for i in range(0, 3) key i {
+        if i == 0 { Rect().fillWidth().frame(height: 30).onTap { log = log + " head" }.sticky("fixed") } else { Rect().fillWidth().frame(height: 40).onTap { log = log + " \(i)" } }
+    }
+    Rect().fillWidth().frame(height: 900).onTap { log = log + " below" }
+} }.frame(width: 200, height: 200)
+---
+wheel 150 150 0 -300 |
+down 50 10 |
+up 50 10 | head
+down 50 35 |
+up 50 35 | below
+
+# second of two loops
+state log = ""
+ScrollView { List(spacing: 0) {
+    for i in range(0, 3) key i {
+        if i == 0 { Rect().fillWidth().frame(height: 30).onTap { log = log + " first" }.sticky("fixed") } else { Rect().fillWidth().frame(height: 40) }
+    }
+    for i in range(0, 20) key i {
+        if i == 0 { Rect().fillWidth().frame(height: 30).onTap { log = log + " second" }.sticky() } else { Rect().fillWidth().frame(height: 40) }
+    }
+} }.frame(width: 200, height: 200)
+---
+wheel 150 150 0 -90 |
+down 50 10 |
+up 50 10 | first
+wheel 150 150 0 -90 |
+down 50 10 |
+up 50 10 | second

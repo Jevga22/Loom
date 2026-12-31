@@ -1,6 +1,7 @@
 mod desktop;
 use crate::builtins::color::{Adjustment, Blend, Color};
 use crate::hashing::Map;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -80,9 +81,9 @@ impl Ink {
 pub struct Theme {
     pub dark: bool,
     pub compact: Option<crate::controls::segments::Compact>,
-    tokens: Map<String, Rgba>,
-    names: HashMap<String, Ink>,
-    colors: HashMap<[u64; 4], Ink>,
+    tokens: Map<Cow<'static, str>, Rgba>,
+    names: Map<Box<str>, Ink>,
+    colors: Map<[u64; 4], Ink>,
     palette: Vec<Rgba>,
     clear_ink: Option<Ink>,
     generation: u64,
@@ -215,20 +216,25 @@ pub(super) fn shaded(c: Rgba, factor: f64) -> Rgba {
 
 impl Theme {
     pub fn standard(dark: bool) -> Self {
-        let mut tokens: Map<String, Rgba> = STANDARD
-            .iter()
-            .map(|&(name, day, night)| (name.into(), unpacked(if dark { night } else { day })))
-            .collect();
-        tokens.insert("clear".into(), [0.0; 4]);
+        let mut tokens = Map::with_capacity_and_hasher(
+            STANDARD.len() + SYSTEM.len() + 1,
+            Default::default(),
+        );
+        tokens.extend(
+            STANDARD
+                .iter()
+                .map(|&(name, day, night)| (Cow::Borrowed(name), unpacked(if dark { night } else { day }))),
+        );
+        tokens.insert(Cow::Borrowed("clear"), [0.0; 4]);
         for (name, base) in SYSTEM {
-            tokens.insert(name.into(), tokens[base]);
+            tokens.insert(Cow::Borrowed(name), tokens[base]);
         }
         Self {
             dark,
             compact: None,
             tokens,
-            names: HashMap::new(),
-            colors: HashMap::new(),
+            names: Map::default(),
+            colors: Map::default(),
             palette: Vec::new(),
             clear_ink: None,
             generation: THEMES.fetch_add(1, Ordering::Relaxed),
@@ -239,9 +245,9 @@ impl Theme {
         Self {
             dark,
             compact: None,
-            tokens: tokens.into_iter().collect(),
-            names: HashMap::new(),
-            colors: HashMap::new(),
+            tokens: tokens.into_iter().map(|(name, rgba)| (Cow::Owned(name), rgba)).collect(),
+            names: Map::default(),
+            colors: Map::default(),
             palette: Vec::new(),
             clear_ink: None,
             generation: THEMES.fetch_add(1, Ordering::Relaxed),
@@ -250,26 +256,35 @@ impl Theme {
 
     pub(crate) fn with_palette(mut self, tokens: &HashMap<String, Rgba>) -> Self {
         self.tokens
-            .extend(tokens.iter().map(|(name, rgba)| (name.clone(), *rgba)));
+            .extend(tokens.iter().map(|(name, rgba)| (Cow::Owned(name.clone()), *rgba)));
         self.generation = THEMES.fetch_add(1, Ordering::Relaxed);
         self
     }
 
     pub(crate) fn with_tokens(&self, tokens: &[(String, String)]) -> Self {
-        let mut theme = self.clone();
+        let mut next = self.tokens.clone();
+        next.reserve(tokens.len());
         for (name, color) in tokens {
             if let Some(rgba) = Color::parse(color).and_then(|color| self.resolved(&color, 0)) {
-                theme.tokens.insert(name.clone(), rgba);
+                next.insert(Cow::Owned(name.clone()), rgba);
             }
         }
         if let Some(track) = self.tokens.get("track")
-            && theme.tokens.get("toggleOff") == Some(track)
+            && next.get("toggleOff") == Some(track)
         {
-            let track = theme.token("track");
-            theme.tokens.insert("toggleOff".into(), track);
+            let track = next.get("track").copied().unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            next.insert(Cow::Borrowed("toggleOff"), track);
         }
-        theme.forget_inks();
-        theme
+        Self {
+            dark: self.dark,
+            compact: self.compact,
+            tokens: next,
+            names: Map::default(),
+            colors: Map::default(),
+            palette: Vec::new(),
+            clear_ink: None,
+            generation: THEMES.fetch_add(1, Ordering::Relaxed),
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -591,12 +606,12 @@ mod tests {
         ] {
             assert_eq!([day.tokens[name], night.tokens[name]], [unpacked(light), unpacked(dark)], "{name}");
         }
-        let mut system: Vec<_> = day.tokens.keys().filter(|name| name.starts_with("system")).map(String::as_str).collect();
+        let mut system: Vec<_> = day.tokens.keys().filter(|name| name.starts_with("system")).map(Cow::as_ref).collect();
         system.sort();
         assert_eq!(system, ["systemBlue", "systemOrange", "systemTeal", "systemYellow"]);
         for theme in [&day, &night] {
             for name in &system {
-                assert_eq!(theme.tokens[*name], theme.tokens[&name["system".len()..].to_lowercase()], "{name}");
+                assert_eq!(theme.tokens[*name], theme.tokens[name["system".len()..].to_lowercase().as_str()], "{name}");
             }
         }
     }

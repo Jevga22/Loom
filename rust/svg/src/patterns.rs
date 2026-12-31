@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::attributes::Name;
 use crate::build::Builder;
 use crate::geometry::{Rect, Transform};
 use crate::gradients::box_fraction;
@@ -182,7 +183,12 @@ impl<'a> Builder<'a> {
         let Some(owner) = links
             .iter()
             .copied()
-            .find(|&l| !self.tree[l].children.is_empty())
+            .find(|&l| {
+                self.tree[l].children.iter().any(|&child| {
+                    !matches!(self.tree[child].name.as_ref(), "title" | "desc" | "metadata")
+                })
+            })
+            .or_else(|| links.iter().copied().find(|&l| !self.tree[l].children.is_empty()))
         else {
             return Ok(None);
         };
@@ -236,15 +242,31 @@ impl<'a> Builder<'a> {
 
     fn pattern_transform(&mut self, links: &[usize]) -> Transform {
         for &link in links {
-            let found = self.tree[link]
+            let Some(raw) = self.tree[link]
                 .attrs
                 .named("patternTransform")
-                .and_then(transform::parse);
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let mut font_size = transform::uses_font_units(&raw)
+                .then(|| self.inherited_style(link).font_size);
+            let found = transform::parse_with_font(
+                &raw,
+                font_size.unwrap_or(self.font_size),
+                self.root_font_size,
+            );
             let Some(t) = found.filter(|t| t.determinant().abs() > 1e-9) else {
                 continue;
             };
+            let saved = self.font_size;
             let p = self.props(link);
-            return self.around_origin(t, &p);
+            if p.get(Name::TransformOrigin).is_some_and(transform::uses_font_units) {
+                self.font_size = *font_size.get_or_insert_with(|| self.inherited_style(link).font_size);
+            }
+            let result = self.around_origin(t, &p);
+            self.font_size = saved;
+            return result;
         }
         Transform::IDENTITY
     }

@@ -55,7 +55,7 @@ final class RustHostedPicksTests: XCTestCase {
 
     private func shot(_ screen: Screen, _ scale: Double = 1, after pause: Double = 0, step: @escaping (Int) -> Bool = { _ in false }) throws -> Data {
         time += pause
-        defer { XCTAssertEqual(screen.drawsRustPage, RustHostedPage.isOn, screen.hostedRefusal?.reason ?? "") }
+        defer { XCTAssertEqual(screen.drawsRustPage, RustHostedPage.isOn) }
         return try captureData(screen.size, scale, frame: { screen.frame(screen.size, scale: $0, time: self.time) }, step: step)
     }
 

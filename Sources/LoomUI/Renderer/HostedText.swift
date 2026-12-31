@@ -127,8 +127,9 @@ public final class HostedText {
         }
         #if LOOM_PORTABLE
         if let editor {
+            let showing: Value = editor.showing.map { .list([.int($0.location), .int(NSMaxRange($0))]) } ?? .null
             return [.list([.int(3), .int(Int(truncatingIfNeeded: editor.id)), .double(Double(editor.area.minY)), .double(Double(editor.area.height)),
-                           .double(Double(editor.scale)), .list(editor.underlines), .list(editor.inks), .double(Double(origin.x)), .double(Double(origin.y)),
+                           .double(Double(editor.scale)), showing, .double(Double(origin.x)), .double(Double(origin.y)),
                            current.map { .list(rgba($0)) } ?? .null])]
         }
         #endif

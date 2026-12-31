@@ -787,7 +787,7 @@ pub fn loom_host_page_text_images(
                 held.items.push((name.to_owned(), frame, place.covered));
             }
         } else {
-            let handle = crate::desktop::media::loom_image_preserve(place.handle, 0);
+            let handle = crate::desktop::media::preserve(place.handle);
             if handle != 0 {
                 held.tiles.push((handle, frame));
             }

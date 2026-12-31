@@ -3241,6 +3241,23 @@ fn an_offscreen_page_with_an_animated_emoji_leaves_the_window_asleep() {
 }
 
 #[test]
+fn an_emoji_that_only_its_page_can_draw_wakes_the_page_once_for_every_frame() {
+    let _guard = exclusive();
+    let mut stand = emoji_page();
+    stand.change(|page| page.at[3] = 0.5);
+    stand.0.repaint();
+    let (start, mut looks) = (stand.0.painted().0, vec![stand.0.pixels()]);
+    for tick in 1..=90 {
+        display_tick(&mut stand, 10.002 + f64::from(tick) / 90.);
+        if tick % 9 == 5 { looks.push(stand.0.pixels()); }
+    }
+    media::frame_pictures::loom_frames_never_key(SPINS.get().unwrap().0, false, false, false);
+    let staged = stand.0.painted().0 - start;
+    assert!(looks.windows(2).filter(|pair| pair[0] != pair[1]).count() >= 9);
+    assert!((9..=11).contains(&staged), "{staged}");
+}
+
+#[test]
 fn a_resident_emoji_loop_repaints_only_its_picture() {
     let _guard = exclusive();
     let mut stand = emoji_page();

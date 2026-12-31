@@ -146,6 +146,7 @@ pub(super) struct Position {
     pub native: Option<(bool, bool, bool, f64)>,
     pub cancelled: bool,
     pub drawn: bool,
+    pub command: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -183,6 +184,7 @@ impl Position {
             native: None,
             cancelled: false,
             drawn: true,
+            command: 0,
         }
     }
 
@@ -212,6 +214,12 @@ impl Position {
             self.lens = None;
         }
         (None, false)
+    }
+
+    pub fn rests(&self, on: bool, time: f64) -> bool {
+        let is_still = |eased: Eased| eased.target == 0. && eased.start.is_none_or(|(_, since)| time - since >= ToggleDrag::LIFT);
+        !self.cancelled && self.spring.target() == f64::from(on) && self.spring.is_settled(time, 1e-4)
+            && is_still(self.lift) && is_still(self.pull)
     }
 
     pub fn tracks(&self, time: f64, unit: f64, off: Rgba, on: Rgba) -> (Option<super::Loop>, Option<super::Loop>) {

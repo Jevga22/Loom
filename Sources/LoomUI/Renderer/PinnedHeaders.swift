@@ -38,8 +38,6 @@ public struct PinnedRow {
 }
 
 extension Painter {
-    func pin(around parent: Element) -> PinnedRow? { parent.mayHoldHeader ? PinnedRow.around(parent) : nil }
-
     func paints(_ e: Element, at p: CGPoint, in row: Element) -> Bool {
         let covered = covers(e, at: p)
         guard covered || look(e).draws else { return false }

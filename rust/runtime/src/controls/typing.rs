@@ -263,6 +263,7 @@ pub enum Typed<'a> {
         marked: Option<[usize; 2]>,
     },
     Select([usize; 2]),
+    SelectUpstream([usize; 2]),
     Unmark,
     Focus(Option<usize>, Option<Press>),
     Find(InputTarget<'a>, Found),
@@ -496,7 +497,7 @@ impl Typing {
         let keeps_view = match input {
             Typed::Focus(..) | Typed::Find(..) | Typed::CancelSearch(_) | Typed::Drag(_) | Typed::Caret { .. } | Typed::Reach(_) | Typed::Place { .. } => true,
             Typed::Key { code, letter, flags } => matches!(editor_command(system, code, letter, flags), None | Some("copy:")),
-            Typed::Text(_) | Typed::Paste(_) | Typed::Marked { .. } | Typed::Replace { .. } | Typed::Select(_) | Typed::Unmark | Typed::Drop { .. } | Typed::Land { .. } => false,
+            Typed::Text(_) | Typed::Paste(_) | Typed::Marked { .. } | Typed::Replace { .. } | Typed::Select(_) | Typed::SelectUpstream(_) | Typed::Unmark | Typed::Drop { .. } | Typed::Land { .. } => false,
         };
         if !keeps_view {
             self.drag.show_caret();
@@ -544,9 +545,12 @@ impl Typing {
                 }
                 self.editing.reset_selection();
             }
-            Typed::Select([start, end]) => {
+            Typed::Select([start, end]) | Typed::SelectUpstream([start, end]) => {
                 self.editor.edit.select(unit(start)?, unit(end)?);
                 self.editing.reset_selection();
+                if matches!(input, Typed::SelectUpstream(_)) {
+                    self.editing.set_caret(Caret { index: self.editor.edit.caret(), upstream: true });
+                }
             }
             Typed::Unmark => self.editor.edit.unmark(rules)?,
             Typed::Focus(..) | Typed::Find(..) | Typed::CancelSearch(_) => {

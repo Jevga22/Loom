@@ -169,6 +169,10 @@ impl Scope {
         self.0.params.borrow().clone()
     }
 
+    pub(crate) fn has_params(&self) -> bool {
+        !self.0.params.borrow().is_empty() || self.0.parent.as_ref().is_some_and(Scope::has_params)
+    }
+
     pub(crate) fn set_params(&self, params: BTreeMap<String, (Rc<Ast>, Scope)>) {
         *self.0.params.borrow_mut() = params;
     }

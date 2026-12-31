@@ -8,7 +8,7 @@ use loom_render::{
         FieldLines, LINE_BREAKS, TextOutput,
         caret_places::{CaretPlaces, FieldText},
         field::TextEdit,
-        field_display::{FieldInks, FieldPaint},
+        field_display::{FieldInks, FieldPaint, FieldSpot},
         field_drag::FieldRoom,
         field_geometry::{FieldBytes, FieldLayout, Line, Placement, ShapedField},
         field_speech::FieldSpeech,
@@ -254,6 +254,17 @@ impl<'a> Shape<'a> {
         Self { rows, text: FieldText { prefix, edit, lines, directions: Default::default() } }
     }
 
+    fn speech(&self, area: Frame, align: Align, edited: bool) -> Option<FieldSpeech> {
+        let mut layout = self.layout(area, align)?;
+        if edited && layout.edit.upstream {
+            let offset = layout.edit.caret();
+            let byte = self.text.prefix.len() + layout.edit.byte(offset);
+            let line = layout.lines.partition_point(|row| row.start < byte).saturating_sub(1);
+            layout.spot = Some(FieldSpot { offset, line, at_glyph: false });
+        }
+        layout.speech(edited)
+    }
+
     fn layout(&self, area: Frame, align: Align) -> Option<FieldLayout<'_, Self>> {
         let FieldText { prefix, edit, lines, .. } = self.text;
         let first = self.rows.first()?;
@@ -388,7 +399,7 @@ pub(in crate::desktop) fn speech(resources: &dyn Bindings, layer: &DisplayLayer,
     let area = typed_area(resources, layer, frame, images, icons, shift)?;
     let rows = typed_rows(resources.layout()?, layer, rows);
     let lines = typed_lines(rows, area);
-    let mut speech = Shape::new(rows, &lines, &field.prefix, &field.edit).layout(area, align)?.speech(field.is_edited)?;
+    let mut speech = Shape::new(rows, &lines, &field.prefix, &field.edit).speech(area, align, field.is_edited)?;
     for line in speech.lines.iter_mut().flatten() {
         line.frame.x -= layer.frame.x + shift;
         line.frame.y -= layer.frame.y;
@@ -407,14 +418,13 @@ pub(super) fn paint(
     let rows = typed_rows(layout, layer, rows);
     loom_bridge::set_typing_host(TypingHost {
         clusters,
-        words,
         rows: |request| {
             let Some((field, text)) = request.other else { return laid_rows(request.layout) };
             Laid::find(request.layout, field, |laid| Some(laid.all_rows(text, 0))).unwrap_or_default()
         },
         speech: |layout, id, field| Laid::find(layout, id, |laid| {
             let lines = typed_lines(&laid.rows, laid.area);
-            Shape::new(&laid.rows, &lines, &field.prefix, &field.edit).layout(laid.area, laid.align)?.speech(field.is_edited)
+            Shape::new(&laid.rows, &lines, &field.prefix, &field.edit).speech(laid.area, laid.align, field.is_edited)
         }),
         spot: laid_spot,
         room: laid_room,

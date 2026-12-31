@@ -19,7 +19,3 @@ Swift extracts version 1 and the kind from the Loom record. It resolves text num
 | 0x200000005 | function followed by p, l, r and b |
 
 The Metal answer is UTF-8 bytes, capped at 16 MiB. The portable language lexer limits source to 256 KiB.
-
-## Filter chains
-
-loom_shader_chain_plan answers the draws of a chain of passes, and writes the 140-float uniforms of its blur draws one after another into a second array, which needs no more than two for each pass without a shader.

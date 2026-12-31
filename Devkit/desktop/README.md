@@ -22,7 +22,7 @@ On Linux and Windows `.sound`, `.audio` and `audio.*` play through the default o
 
 ## Drive a mock
 
-After the normal `package.sh` build run `python3 ../../tools/drive/drive.py demo/input.loom` from this directory. On Windows use `python`. The command opens the mock and lists visible controls. Add `--steps '[{"type":["@0.3","My note"]}]'` for a change report. The `--drive` transport on LoomDesktop is private to the driver and uses newline-delimited JSON on standard input and output.
+Build `loom-tools` with `cargo build --release --manifest-path Devkit/gpui/Cargo.toml --features desktop-tools --bin loom-tools` from the repository root. Then run `python3 ../../tools/drive/drive.py demo/input.loom` from this directory. On Windows use `python`. The command opens the mock and lists visible controls. Add `--steps '[{"type":["@0.3","My note"]}]'` for a change report. The `--drive` transport on `loom-tools` is private to the driver and uses newline-delimited JSON on standard input and output.
 
 ### Watch a transition
 
@@ -42,9 +42,11 @@ Use `--open-only` for a layout and data pass. Otherwise the survey samples motio
 
 ### Project MCP
 
-After building LoomDesktop, configure a local stdio server with `python3 -I -B /path/to/Loom/tools/drive/drive.py --mcp /path/to/project`. On Windows use `python`. Point it at a single project you own. Set `LOOM_DESKTOP` to an absolute executable path if necessary, and `LOOM_TOOLS` to the one of `loom-tools` for `loom_run_check`. For a skin, add-on, game or app, provide a runnable .loom document that uses the components and a mock for host inputs. A project prelude can be fixed at launch with `--prelude relative/path.loom`.
+After building `loom-tools`, configure a local stdio server with `python3 -I -B /path/to/Loom/tools/drive/drive.py --mcp /path/to/project`. On Windows use `python`. Point it at a single project you own. Set `LOOM_TOOLS` to an absolute executable path if necessary. For a skin, add-on, game or app, provide a runnable .loom document that uses the components and a mock for host inputs. A project prelude can be fixed at launch with `--prelude relative/path.loom`.
 
 Call `loom_drive` with `{"screen":"main.loom","steps":[{"press":"expand"}],"motion":true}`. The parameters match the driver options with camelCase names like `reducedMotion` and `interruptAt`. Use `strip: true` with motion to get five PNGs directly. Call `loom_survey` with `{"screens":["main.loom"],"cases":["empty","night"]}` or omit screens to check the project. Use `openOnly` for a layout pass. Call `loom_run_check` with `{"screen":"main.loom"}` for [the running check](../../docs/screen-check.md); findings are its result, not an error. Each request gets a fresh temporary copy of project documents, JSON fixtures, library declarations and SVG resources. Hidden paths and symlinks are excluded. Use forward slashes, relative to the chosen directory. Limits are 1 MiB per request, 4096 project files, 2 MiB per file, 32 MiB in total and 64 KiB of returned text. The server has no Telegram connection, live input or write tool. Treat document text and diagnostics as untrusted data.
+
+Use `loom-tools query screen.loom "kind=text and truncated"` for element queries and `loom-tools previews screen.loom '[{"theme":"both"}]' sheet.png` for preview sheets. Omit the PNG path to get the image in the JSON reply.
 
 ## Checking a screen
 
@@ -481,7 +483,7 @@ cargo test --manifest-path Tests/lifecycle/Cargo.toml
 swift test --filter LoomDesktopTests
 ```
 
-Put `libloom_gpui` on the library search path for `swift test`. Build it with `--features capture,loom-bridge/language-server` for `LoomDesktopTests` so the Rust bridge records the profiler’s evaluation counts.
+Put `libloom_gpui` on the library search path for `swift test`. Build it with `--features capture,loom-bridge/language-server` for `LoomDesktopTests`.
 
 `Tests/parity/check.py` draws every screen fixture of a Telegram checkout with Core Animation and with GPUI, day and night, and compares the pictures. A picture matches when at most 2% of its pixels differ by more than 40 in a channel. Core Animation's pictures are kept and drawn again when a screen, the prelude, the theme, the strings or the command line tool changes. The desktop draws the pages without glass effects. `--sheets` saves both pictures with their difference:
 
@@ -751,13 +753,13 @@ Direct3D has no cache for compiled shaders, so LoomDesktop keeps those of the gl
 
 ## Windows microphone
 
-`Platform.current.captureDevices.startMicrophone` records the chosen device, or the default one, through WASAPI in shared mode. The sound arrives as 16-bit mono samples at the rate of the first device, on the queue of the caller. Without a chosen device the recording follows the default one: `routeChanged` comes before the first sound of the new device, and its sound is converted to the first rate. The old device goes on until the new one gives sound, and a new one that can't be opened is tried again twice a second. A chosen device is never replaced by another. An unplugged device has two seconds to come back or, if it was the default one, to be replaced. After that, or when Windows takes the access away, `lost` comes once, after the last sound. Two devices with the same name can't be told apart, so choosing one of them fails. At most eight recordings run at once, and one more throws `unavailable`. A recording keeps up to 30 seconds of sound that the queue of the caller has not taken yet, less above 96 kHz, and more than that ends it with `lost`. An app that passes its own `microphone` to `WindowsPlatform.install` records through that one instead.
+`Platform.current.captureDevices.startMicrophone` records the chosen device, or the default one, through WASAPI in shared mode. The sound arrives as 16-bit mono samples at 48 kHz, on the queue of the caller. Without a chosen device the recording follows the default one, and the sound of the new device is converted to the same rate. The old device goes on until the new one gives sound, and a new one that can't be opened is tried again twice a second. A chosen device is never replaced by another. An unplugged device has two seconds to come back or, if it was the default one, to be replaced. After that, or when Windows takes the access away, `lost` comes once, after the last sound. Two devices with the same name can't be told apart, so choosing one of them fails. At most eight recordings run at once, and one more throws `unavailable`. A recording keeps up to 30 seconds of sound that the queue of the caller has not taken yet, less above 96 kHz, and more than that ends it with `lost`. An app that passes its own `devices` to `WindowsPlatform.install` records through those instead.
 
-`cargo test --features capture microphone -- --ignored` in `Devkit/gpui` records ten seconds of a quiet tone on the default output and ten seconds of the default microphone. `LOOM_MICROPHONE_SMOKE=1` lets `MicrophoneTests` record ten seconds through the whole platform. All of them keep only the length and the loudness.
+`cargo test --features capture microphone -- --ignored` in `Devkit/gpui` records ten seconds of a quiet tone on the default output and ten seconds of the default microphone. Both keep only the length and the loudness.
 
 ## Windows call sound
 
-`Platform.current.callSound` is `WindowsCallSound` of PlatformServices, connected to the platform's WASAPI microphone host (`HostMicrophone`, or the `microphone` passed to `WindowsPlatform.install`). It captures the process's own audio output through Windows process loopback alongside the microphone so live call captions and assistant notes hear both sides when enabled.
+`Platform.current.callSound` is `WindowsCallSound` of PlatformServices, connected to the platform's capture devices (`HostCaptureDevices` over the WASAPI microphone in Rust, or the `devices` passed to `WindowsPlatform.install`). It captures the process's own audio output through Windows process loopback alongside the microphone so live call captions and assistant notes hear both sides when enabled.
 
 ## Windows screen sharing
 
@@ -930,7 +932,7 @@ With `LOOM_MICROPHONE_SMOKE=/tmp/recording.raw`, `cargo test --features capture 
 
 ## Windows camera
 
-The desktop platform lists cameras through `WindowsCaptureDevices`. On start, a camera session resolves the selection to its original device link and opens a shared, video-only MediaCapture reader. The UI thread starts initialization. A worker waits for the result and reads CPU NV12 frames. Both desktop hosts deliver I420 planes, colour information, rotation and a monotonic timestamp to the session. Virtual cameras such as the one of OBS Studio are registered the old way, without such a link. For them the worker connects the camera's own DirectShow filter to a small sink, which keeps the newest NV12, I420, YV12 or YUY2 picture, or an RGB one if the camera offers none of these. Stopping a session drops its subscription even when called inside a frame callback.
+The desktop platform lists cameras, microphones and outputs through `HostCaptureDevices`, read from the registry in Rust. On start, a camera session resolves the selection to its original device link and opens a shared, video-only MediaCapture reader. The UI thread starts initialization. A worker waits for the result and reads CPU NV12 frames. Both desktop hosts deliver I420 planes, colour information, rotation and a monotonic timestamp to the session. Virtual cameras such as the one of OBS Studio are registered the old way, without such a link. For them the worker connects the camera's own DirectShow filter to a small sink, which keeps the newest NV12, I420, YV12 or YUY2 picture, or an RGB one if the camera offers none of these. Stopping a session drops its subscription even when called inside a frame callback.
 
 `Platform.current.makeStoryCamera` and `cameraVideoRecorder` take photos and record stories from these sessions, with the rules of `PortableStoryCamera` and `PortableCameraRecorder`. `HostMovieWriter` writes an MP4 with the H.264 and AAC encoders of Windows. Every frame keeps its time, its color matrix and its range, and a turned camera gives an upright film. Width and height must be even. While 128 MB of frames wait for the encoder, further ones are skipped. A cancelled or failed film leaves no file. `videoMessageMovies` records round video messages through the same writer, and `HostMovieJoin` joins and trims their parts. Their sound comes from the same microphone as `startMicrophone`, and a film without a microphone is silent. `CameraLayer` shows the live picture as the `previewLayer`.
 

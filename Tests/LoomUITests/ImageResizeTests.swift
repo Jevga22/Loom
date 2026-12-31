@@ -27,19 +27,11 @@ final class ImageResizeTests: XCTestCase {
         let view = LoomView(document: try LoomCompiler.compile(source), frame: frame, images: images)
         view.renderer.imageResizeClock = { [unowned self] in now }
         view.updateNow()
-        prefetch(view)
         return view
-    }
-
-    private func prefetch(_ view: LoomView) {
-        let deadline = Date(timeIntervalSinceNow: 5)
-        while view.hasPendingPrefetch, Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005)) }
-        XCTAssertFalse(view.hasPendingPrefetch)
     }
 
     private func setColumns(_ columns: Int, _ view: LoomView) {
         set(view, "columns", .int(columns))
-        prefetch(view)
     }
 
     private func layer(_ index: Int, _ view: LoomView) -> ImageLayer? {
@@ -136,7 +128,6 @@ final class ImageResizeTests: XCTestCase {
         }.id("scroll")
         """, NSRect(x: 0, y: 0, width: 400, height: 400), images)
         set(view, "side", .int(80))
-        prefetch(view)
         let waiting = created(view).filter { index in !images.loads.contains { $0.name == "peer:\(index)" && $0.size.width == 80 } }
         XCTAssertEqual(waiting, created(view).filter { $0 * 50 + 5 >= 400 })
         XCTAssertGreaterThan(waiting.count, 2)

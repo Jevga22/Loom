@@ -5,17 +5,9 @@ public final class LoomSnapshotImages: LoomImageSource {
     private var images: [String: LoomPixelImage] = [:]
     public var fallback: LoomImageSource?
 
-    public init(fallback: LoomImageSource? = nil) {
-        self.fallback = fallback
-    }
-
-    public func set(_ image: LoomPixelImage?, for name: String) {
-        images[name] = image
-    }
-
-    public func handles(_ name: String) -> Bool {
-        images[name] != nil || fallback?.handles(name) == true
-    }
+    public init(fallback: LoomImageSource? = nil) { self.fallback = fallback }
+    public func set(_ image: LoomPixelImage?, for name: String) { images[name] = image }
+    public func handles(_ name: String) -> Bool { images[name] != nil || fallback?.handles(name) == true }
 
     public func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
         guard let image = images[name] else { return fallback?.loadImage(name, size: size, scale: scale, update: update) }

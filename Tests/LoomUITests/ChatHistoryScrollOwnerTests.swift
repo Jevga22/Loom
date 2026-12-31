@@ -225,7 +225,7 @@ final class ChatHistoryScrollOwnerTests: LoomUITestCase {
         XCTAssertEqual(images.loads["photo:107"], photoLoads)
     }
 
-    private final class StagedEmoji: LoomInlineMedia {
+    private final class StagedEmoji: LoomInlineMedia, LoomHostedContent {
         let layer = CALayer()
 
         func setPlayable(_ playable: Bool) {}

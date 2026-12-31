@@ -376,6 +376,36 @@ fn diagnostics_use_the_same_text_as_the_imported_module() {
 }
 
 #[test]
+fn the_editor_shows_the_warnings_of_loomc_check() {
+    let chip = "Text(l10n(\"Count\")).frame(width: 24, height: 24)";
+    let allowed = "// loom check: allow";
+    let parts = format!(
+        "component Badge() {{\n    {chip} {allowed} fixed-text: a badge\n}}\ncomponent Chip() {{\n    {chip}\n}}"
+    );
+    let root = Folder::new(&[("parts.loom", &parts)]);
+    let page = root.uri("page.loom");
+    let module = root.uri("parts.loom");
+    let mut c = Client::new();
+    let mut lines = |text: &str, uri: &str| {
+        c.open(&page, text);
+        let issues = c.issues().remove(uri).unwrap_or_default();
+        let line = |issue: &Value| issue.field("range").field("start").integer("line");
+        issues.iter().map(|issue| line(issue).unwrap()).collect::<Vec<_>>()
+    };
+    let escape = "Text(\"a\\qb\")";
+    assert_eq!(lines(&format!("VStack {{\n    {escape}\n}}"), &page), [1]);
+    let exempted = format!("VStack {{\n    {escape} {allowed} string-escape: a path\n}}");
+    assert!(lines(&exempted, &page).is_empty());
+    assert_eq!(lines(&exempted.replace(": a path", ""), &page), [1, 1]);
+    assert_eq!(lines(&format!("VStack {{\n    {chip}\n}}"), &page), [1]);
+    let above = format!("VStack {{\n    {allowed} fixed-text: a badge\n    {chip}\n}}");
+    assert!(lines(&above, &page).is_empty());
+    let import = "import parts from \"./parts.loom\"\n";
+    assert!(lines(&format!("{import}VStack {{ parts.Badge() }}"), &module).is_empty());
+    assert_eq!(lines(&format!("{import}VStack {{ parts.Chip() }}"), &module), [4]);
+}
+
+#[test]
 fn saving_an_incomplete_page_keeps_only_current_module_errors() {
     let bad = "component Tile() { Text(missing) }";
     let root = Folder::new(&[("parts.loom", bad)]);
@@ -2392,4 +2422,34 @@ fn viewless_module_diagnostics_are_kept_and_cleared() {
     assert!(issues[0].string("message").unwrap().contains("not a string escape"));
     c.change(u, &format!(r#"{{"text":{}}}"#, quote("func label() = \"ok\"")));
     assert!(c.issues()[u].is_empty());
+}
+
+#[test]
+fn an_open_bracket_keeps_the_declarations_below_it() {
+    for (open, first) in [
+        ("component Card(title) {\n    VStack {\n        Text(title)\n}\n", "Card"),
+        ("component Card(title {\n    Text(title)\n}\n", "Card"),
+        ("func twice(n) {\n    let sum = (n + n\n    return sum\n", "twice"),
+        ("state list = [1, 2\n", "list"),
+        ("state list = [\n", "list"),
+    ] {
+        let mut c = Client::new();
+        let u = "untitled:open";
+        let rows = open.matches('\n').count() as i64;
+        c.open(
+            u,
+            &format!("{open}state total = 1\ncomponent Row(kind) {{\n    Text(kind)\n}}\nRow(total)"),
+        );
+        let outline = c.ask("textDocument/documentSymbol", &at(u, 0, 0));
+        let found = outline.field("result").as_list().unwrap();
+        let names: Vec<_> = found.iter().map(|v| v.string("name").unwrap()).collect();
+        assert_eq!(names, [first, "total", "Row"], "{open}");
+        let end = found[0].field("range");
+        assert!(span(end)[2] < rows, "{open}");
+        for (column, target) in [(1, [rows + 1, 10]), (5, [rows, 6])] {
+            let definition = c.ask("textDocument/definition", &at(u, rows + 4, column));
+            let place = span(definition.field("result").field("range"));
+            assert_eq!(place[..2], target, "{open}");
+        }
+    }
 }

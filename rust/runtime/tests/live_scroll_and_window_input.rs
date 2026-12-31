@@ -310,7 +310,7 @@ fn live_scroll_switches_scroll_container_and_precise_mode_cleanly() {
 }
 
 #[test]
-fn live_scroll_ignores_horizontal_programmatic_and_scrollbar_scrolls() {
+fn live_scroll_ignores_horizontal_and_programmatic_scrolls() {
     let basic = fixture("live_scroll_basic");
     let mut win = Window::open(&basic, Trust::App, Size { width: 200., height: 200. }, false);
     let instance = win.first_scroll_instance();
@@ -326,25 +326,7 @@ fn live_scroll_ignores_horizontal_programmatic_and_scrollbar_scrolls() {
         direction: PageDirection::Down,
     }]);
     win.step_at(0.3, &[], &[Scroll { instance, distance: 25. }]);
-    let with_bar = fixture("live_scroll_with_bar");
-    let mut bar_win = Window::open(&with_bar, Trust::App, Size { width: 200., height: 200. }, false);
-    bar_win.surface.now = 0.4;
-    bar_win.send(&[Touch::Hover {
-        point: at(195., 190.),
-        leave_local: None,
-        content_changed: false,
-    }]);
-    bar_win.send(&[
-        Touch::ClickPress { point: at(195., 190.), clicks: 1 },
-        Touch::Release {
-            point: at(195., 190.),
-            window_local: None,
-            cancelled: false,
-        },
-    ]);
-    bar_win.step_at(1.0, &[], &[]);
-    assert!(bar_win.scroll_offset_y("feed") > 0.);
-    assert!(bar_win.events.is_empty());
+    assert!(win.events.is_empty());
 
     let combo = fixture("live_scroll_unnamed_and_hscroll");
     let mut combo_win = Window::open(&combo, Trust::App, Size { width: 200., height: 200. }, false);
@@ -362,6 +344,100 @@ fn live_scroll_ignores_horizontal_programmatic_and_scrollbar_scrolls() {
         vec!["began 0 none 1", "changed 25 none 1", "ended 25 none 1.5"]
     );
     assert!(combo_win.page.motion_schedule().1.is_infinite());
+}
+
+fn press(y: f64) -> Touch<'static> {
+    Touch::ClickPress { point: at(195., y), clicks: 1 }
+}
+
+fn drag(y: f64) -> Touch<'static> {
+    Touch::MovePress { point: at(195., y), threshold: 3. }
+}
+
+fn release(y: f64, cancelled: bool) -> Touch<'static> {
+    Touch::Release { point: at(195., y), window_local: None, cancelled }
+}
+
+fn with_bar(bytes: &[u8]) -> Window<'_> {
+    let mut win = Window::open(bytes, Trust::App, Size { width: 200., height: 200. }, false);
+    win.send(&[Touch::Hover { point: at(195., 10.), leave_local: None, content_changed: false }]);
+    win
+}
+
+#[test]
+fn live_scroll_follows_a_dragged_bar_until_it_is_released() {
+    let bytes = fixture("live_scroll_with_bar");
+    let mut win = with_bar(&bytes);
+    win.send(&[press(10.)]);
+    win.step_at(0.5, &[], &[]);
+    win.send(&[release(10., false)]);
+    assert!(win.events.is_empty());
+
+    win.surface.now = 1.;
+    win.send(&[press(10.)]);
+    win.surface.now = 1.25;
+    win.send(&[drag(50.)]);
+    let first = win.scroll_offset_y("feed");
+    assert!(first > 0.);
+    win.step_at(8., &[], &[]);
+    assert!(win.page.motion_schedule().1.is_infinite());
+    win.send(&[drag(90.)]);
+    let second = win.scroll_offset_y("feed");
+    win.send(&[drag(90.)]);
+    win.surface.now = 8.5;
+    win.send(&[release(90., false)]);
+    assert_eq!(
+        win.events,
+        [
+            "began 0 feed 1.25".to_owned(),
+            format!("changed {first} feed 1.25"),
+            format!("changed {second} feed 8"),
+            format!("ended {second} feed 8.5"),
+        ]
+    );
+    win.step_at(9., &[], &[]);
+    assert_eq!(win.events.len(), 4);
+    assert!(win.page.motion_schedule().1.is_infinite());
+}
+
+#[test]
+fn live_scroll_hears_the_pages_a_held_bar_turns() {
+    let bytes = fixture("live_scroll_with_bar");
+    let mut win = with_bar(&bytes);
+    win.send(&[press(190.), release(190., false)]);
+    let page = win.scroll_offset_y("feed");
+    assert!(page > 0.);
+    assert_eq!(win.events, ["began 0 feed 0".to_owned(), format!("changed {page} feed 0"), format!("ended {page} feed 0")]);
+
+    win.events.clear();
+    win.surface.now = 1.;
+    win.send(&[press(190.)]);
+    for _ in 0..3 {
+        let due = win.page.motion_schedule().1;
+        win.step_at(due, &[], &[]);
+    }
+    let end = win.scroll_offset_y("feed");
+    win.send(&[Touch::CancelPress]);
+    let phases = win.events.iter().map(|event| event.split(' ').next().unwrap()).collect::<Vec<_>>();
+    assert_eq!(phases, ["began", "changed", "changed", "changed", "changed", "ended"]);
+    assert!(win.events[0].starts_with(&format!("began {page} ")) && win.events[5].starts_with(&format!("ended {end} ")));
+}
+
+#[test]
+fn live_scroll_keeps_a_wheel_and_a_bar_apart() {
+    let bytes = fixture("live_scroll_with_bar");
+    let mut win = with_bar(&bytes);
+    win.wheel_at(at(100., 100.), 0., -1., Phase::None, Phase::None, false);
+    win.surface.now = 0.05;
+    let y = 10. + win.scroll_offset_y("feed") * 0.05;
+    win.send(&[press(y)]);
+    win.send(&[drag(y + 40.)]);
+    win.send(&[release(y + 40., false)]);
+    win.surface.now = 0.06;
+    win.wheel_at(at(100., 100.), 0., -1., Phase::None, Phase::None, false);
+    win.step_at(1., &[], &[]);
+    let phases = win.events.iter().map(|event| event.split(' ').next().unwrap()).collect::<Vec<_>>();
+    assert_eq!(phases, ["began", "changed", "ended"].repeat(3));
 }
 
 #[test]

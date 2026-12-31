@@ -4,23 +4,6 @@ import Foundation
 import LoomBridge
 import LoomSpelling
 
-struct LoomQuoteMarks: Equatable {
-    let open: String
-    let close: String
-    let innerOpen: String
-    let innerClose: String
-
-    init(open: String, close: String, innerOpen: String, innerClose: String) {
-        (self.open, self.close, self.innerOpen, self.innerClose) = (open, close, innerOpen, innerClose)
-    }
-
-    init(language: String) {
-        let locale = Locale(identifier: language)
-        self.init(open: locale.quotationBeginDelimiter ?? "\u{201C}", close: locale.quotationEndDelimiter ?? "\u{201D}",
-                  innerOpen: locale.alternateQuotationBeginDelimiter ?? "\u{2018}", innerClose: locale.alternateQuotationEndDelimiter ?? "\u{2019}")
-    }
-}
-
 enum LoomTypingRules {
     typealias Kinds = LoomTextCheckingSession.SubstitutionKinds
     typealias Candidate = LoomTextCheckingSession.SubstitutionCandidate
@@ -31,9 +14,11 @@ enum LoomTypingRules {
         let letters = Array(text.substring(with: NSRange(location: start, length: NSMaxRange(range) - start)).utf16)
         let scripts: [LoomSpellingScript?] = kinds.contains(.quote) ? [nil] + Array(Set(letters.compactMap { LoomSpellingScript($0) })) : []
         let marks = scripts.flatMap { script -> [UInt16] in
-            let marks = LoomQuoteMarks(language: language(of: script, languages))
+            let locale = Locale(identifier: language(of: script, languages))
             let code = script.flatMap { LoomSpellingScript.allCases.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
-            return [UInt16(code)] + [marks.open, marks.close, marks.innerOpen, marks.innerClose].flatMap { [UInt16(clamping: $0.utf16.count)] + $0.utf16 }
+            let quotes = [locale.quotationBeginDelimiter ?? "\u{201C}", locale.quotationEndDelimiter ?? "\u{201D}",
+                          locale.alternateQuotationBeginDelimiter ?? "\u{2018}", locale.alternateQuotationEndDelimiter ?? "\u{2019}"]
+            return [UInt16(code)] + quotes.flatMap { [UInt16(clamping: $0.utf16.count)] + $0.utf16 }
         }
         let answer = loom_typing_substitutions(letters, letters.count, range.location - start, kinds.contains(.quote), kinds.contains(.dash), marks, marks.count)
         let rows = (try? answer.numbers())?.map { Int($0) } ?? []

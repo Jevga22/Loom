@@ -192,6 +192,7 @@ impl<'a> Shown<'a> {
     fn draw(&mut self, time: f64) {
         self.session.show(&mut self.page, &mut FractionalLines, self.size).unwrap();
         let stage = Stage { reduces_motion: self.calm, ..Stage::at(time) };
+        self.page.tick_answers(&stage);
         self.page.scene_at(stage, self.size, self.grid, &mut self.scene);
         assert!(self.scene.is_complete());
     }
@@ -297,6 +298,75 @@ fn a_fixed_transform_is_skipped_while_another_row_animates() {
         assert!(fresh.scene.visited.contains(&turned));
         let visits = kept.scene.visited.iter().filter(|&&e| e == turned).count();
         assert_eq!(visits, usize::from(tick == 3), "tick {tick}");
+    }
+}
+
+#[test]
+fn a_switch_at_rest_is_kept_and_still_answers_a_press_and_a_new_value() {
+    let bytes = hex_bytes(include_str!("../../../tests/fixtures/switch-rows.txt"));
+    for (native, glass) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut kept, mut fresh) = (Shown::open(&bytes, false), Shown::open(&bytes, true));
+        let mut seed = 39_u64;
+        let mut next = |limit: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % limit
+        };
+        for shown in [&mut kept, &mut fresh] {
+            shown.page.set_native_loops(native);
+            shown.page.raises_thumbs = glass;
+            shown.scene.set_reduced_transparency(!glass);
+            shown.draw(0.);
+        }
+        let switches = |shown: &Shown<'_>| -> Vec<_> {
+            (0..shown.session.instances().len())
+                .filter(|&at| shown.page.element(at).is_some_and(|e| shown.page.layout.n(e).kind == Kind::Toggle))
+                .map(|at| shown.session.instances()[at].identity)
+                .collect()
+        };
+        let mut skipped = 0;
+        for round in 1..600 {
+            let (choice, row, value, by) = (next(30), next(9), next(2) == 1, next(40) as f64 - 20.);
+            for shown in [&mut kept, &mut fresh] {
+                let id = switches(shown)[row as usize];
+                match choice {
+                    0..=7 => {
+                        let name = ["turn", "turn", "turn", "fade", "slide", "grow", "lift", "turn"][choice as usize];
+                        shown.session.step(&[Event::Handler(name, &[Input::Int(row as i64)])]).unwrap();
+                    }
+                    8..=10 => {
+                        let name = ["lead", "close", "paint"][choice as usize - 8];
+                        shown.session.step(&[Event::Handler(name, &[])]).unwrap();
+                    }
+                    11 | 24 | 25 => _ = shown.scene.switches(Some((id, None)), [].into_iter()),
+                    12 | 26 | 27 => _ = shown.scene.switches(Some((id, Some((value, by)))), [].into_iter()),
+                    13 | 28 => _ = shown.scene.switches(None, [(id, value)].into_iter()),
+                    14..=16 => _ = shown.scene.switches(None, [].into_iter()),
+                    17 => {
+                        shown.scene.cancel_switch();
+                        shown.scene.switches(None, [].into_iter());
+                    }
+                    18 | 19 => shown.wheel(by),
+                    20 => shown.page.wear(Theme::standard(value), &shown.session).unwrap(),
+                    21 => shown.calm = value && round % 3 == 0,
+                    22 | 23 => {
+                        let pressed = value.then(|| shown.page.layout.n(shown.page.live(id).unwrap()).parent);
+                        shown.page.answers.is_paused = true;
+                        shown.page.show_press(&shown.session, pressed, None, f64::from(round) * FRAME, false, true).unwrap();
+                    }
+                    _ => {}
+                }
+                shown.draw(f64::from(round) * FRAME);
+                shown.page.answers.is_paused = false;
+            }
+            let label = format!("round {round} choice {choice} native {native} glass {glass}");
+            assert_scenes_match(&kept.scene, &fresh.scene, &label);
+            assert_eq!(kept.scene.raised_switches, fresh.scene.raised_switches, "{label}");
+            let poses = |shown: &Shown<'_>| switches(shown).into_iter().map(|id| shown.scene.switch_pose(id)).collect::<Vec<_>>();
+            assert_eq!(poses(&kept), poses(&fresh), "{label}");
+            let drawn = |shown: &Shown<'_>| shown.scene.visited.iter().filter(|&&e| shown.page.layout.n(e).kind == Kind::Toggle).count();
+            skipped += drawn(&fresh) - drawn(&kept);
+        }
+        assert!(skipped > 300, "{skipped} switches kept");
     }
 }
 

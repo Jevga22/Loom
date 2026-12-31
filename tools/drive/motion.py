@@ -93,7 +93,7 @@ def sample(session, options, last, n):
     session.exchange(dict(action="sample", value=n-len(batches)))
     batches.extend(session.frames)
     if not batches:
-        raise ValueError("this LoomDesktop build does not provide motion samples")
+        raise ValueError("this loom-tools build does not provide motion samples")
     return batches, cut
 
 

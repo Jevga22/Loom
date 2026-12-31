@@ -17,8 +17,12 @@ impl Content {
         if parts.is_empty() {
             return (String::new(), parts);
         }
-        let details = parts.split_off(1);
-        (parts.pop().unwrap_or_default(), details)
+        let mut details = parts.split_off(1);
+        let name = parts.pop().unwrap_or_default();
+        if self.state.is_some() {
+            details.retain(|detail| *detail != name);
+        }
+        (name, details)
     }
 }
 

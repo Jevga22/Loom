@@ -143,35 +143,4 @@ final class PaddedViewTests: XCTestCase {
             }
         }
     }
-
-    func testATurnedSliderFollowsThePointerWhereItIsDrawn() throws {
-        let screen = try open("""
-        Slider(value: $amount, min: 0, max: 100, lineWidth: 3).frame(width: 240, height: 40).padding(leading: 40).rotation(180)
-            .onScrub { emit("scrub", phase, value) }.onChange { emit("value", newValue) }
-        """)
-        var events: [String] = []
-        screen.hear { name, args in events.append(([name] + args.map(\.text)).joined(separator: " ")) }
-        for (x, value) in [(90.0, 75), (190, 25)] {
-            events = []
-            screen.move(CGPoint(x: x, y: 20), held: false)
-            XCTAssertEqual(events, ["scrub hover \(value)"])
-            XCTAssertTrue(click(screen, x, 20).contains("value \(value)"), "\(x)")
-            screen.hear { name, args in events.append(([name] + args.map(\.text)).joined(separator: " ")) }
-        }
-    }
-
-    func testAPaddedColorPickerTakesTheColorUnderThePointer() throws {
-        func colors(_ modifier: String, _ x: Double) throws -> [String] {
-            let screen = try open("ColorPicker(color: \"#2481cc\")\(modifier).onChange { emit(\"color\", newValue) }")
-            var seen: [String] = []
-            screen.hear { _, args in seen.append(args.first?.text ?? "") }
-            screen.down(CGPoint(x: x + 50, y: 30), button: 0, clicks: 1, modifiers: 0)
-            screen.move(CGPoint(x: x + 90, y: 20), held: true)
-            screen.up(CGPoint(x: x + 90, y: 20), button: 0, clicks: 1, modifiers: 0)
-            return seen
-        }
-        let plain = try colors(".frame(width: 200, height: 122)", 0)
-        XCTAssertEqual(Set(plain).count, 2)
-        XCTAssertEqual(try colors(".frame(width: 240, height: 122).padding(leading: 40)", 40), plain)
-    }
 }

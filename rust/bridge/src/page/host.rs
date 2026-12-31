@@ -785,9 +785,6 @@ pub(crate) fn element_into(page: &Snapshot<'_, '_>, instance: u32, handed_motion
 pub(crate) fn metal_shader(page: &Session<'_>, spec: Value, shader: &SceneShader) -> Option<Vec<u8>> {
     let mut w = Writer(vec![255]);
     w.shader(page.values(), spec, shader)?;
-    for row in shader.arguments {
-        w.floats(&row.map(f64::from))?;
-    }
     Some(w.0)
 }
 

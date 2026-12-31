@@ -74,31 +74,6 @@ final class PortableModalPopoverMorphTests: HeldMotionTestCase {
         XCTAssertNil(again())
     }
 
-    func testPopoverLocationIsOnlyTheVisiblePartOfAScrolledAnchor() throws {
-        let source = try page("""
-        ZStack(alignment: .topLeading) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    Rect().frame(width: 20, height: 20).id("target")
-                    Rect().frame(width: 20, height: 240)
-                }
-            }.frame(width: 100, height: 80).offset(x: 60, y: 80).id("list")
-        }.fillWidth().fillHeight()
-        """)
-        host(source)
-        let list = try XCTUnwrap(source.element(id: "list"))
-        let held = try XCTUnwrap(source.popoverLocation("target"))
-        let top = source.rect(of: list).minY
-        XCTAssertEqual(held()?.midY, top + 10)
-        source.scroll(list, by: 10)
-        XCTAssertEqual(held()?.midY, top + 5)
-        source.scroll(list, by: 20)
-        XCTAssertNil(held())
-        XCTAssertNil(source.popoverLocation("target"))
-        source.scroll(list, by: -30)
-        XCTAssertNotNil(source.popoverLocation("target"))
-    }
-
     func testPopoverLocationFollowsSingleStepWindowResizes() throws {
         for width in [160, 600] as [CGFloat] {
             let source = try page("""

@@ -5,7 +5,7 @@ import XCTest
 @testable import LoomUI
 
 final class ShaderMachineParityTests: XCTestCase {
-    static let sources: [(String, [Value])] = [
+    static let sources: [(String, String)] = [
         ("""
         static float wave(float x, float k) { return 0.5 + 0.5 * sin(x * k); }
         LOOM_FILL(parityWaves) {
@@ -15,7 +15,7 @@ final class ShaderMachineParityTests: XCTestCase {
             float a = smoothstep(0.1, 0.9, p.y);
             return half4(half3(c * a), half(a));
         }
-        """, []),
+        """, ""),
         ("""
         LOOM_FILL(parityGradient) {
             float4 from = loom_color(u.args[0]);
@@ -25,7 +25,7 @@ final class ShaderMachineParityTests: XCTestCase {
             float t = clamp(p.x * cos(angle) - p.y * sin(angle) + 0.5, 0.0, 1.0);
             return half4(mix(from, to, t));
         }
-        """, [.list([.double(0.2), .double(0.4), .double(0.9), .double(1)]), .list([.double(1), .double(0.3), .double(0.1), .double(0.8)]), .int(30)]),
+        """, ", [0.2, 0.4, 0.9, 1], [1, 0.3, 0.1, 0.8], 30"),
     ]
 
     func testMetalDrawsThePicturesTheRustMachineIsHeldTo() throws {
@@ -33,13 +33,13 @@ final class ShaderMachineParityTests: XCTestCase {
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../rust/compiler/tests/fixtures")
         for ((source, args), file) in zip(Self.sources, ["metal_waves", "metal_gradient"]) {
             let name = String(source[source.range(of: "LOOM_FILL(")!.upperBound...].prefix { $0 != ")" })
-            let doc = try LoomCompiler.compile("shader \(name) \"\"\"\n\(source)\n\"\"\"\nMetalView(\"\(name)\").frame(width: 32, height: 24)")
+            let doc = try LoomCompiler.compile("shader \(name) \"\"\"\n\(source)\n\"\"\"\nMetalView(\"\(name)\"\(args)).frame(width: 32, height: 24).id(\"target\")")
             let shaders = LoomShaderCode.shaders(in: doc.meta)
             var ready = false
             let key = try XCTUnwrap(LoomShaders.library(for: doc.meta, shaders: shaders, portableOnly: false) { ready = true })
             let deadline = Date().addingTimeInterval(20)
             while LoomShaders.shared.pipeline(name, library: key) == nil, !ready, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
-            let image = try XCTUnwrap(LoomShaders.renderImage(name, content: nil, size: CGSize(width: 32, height: 24), scale: 1, args: args, library: key))
+            let image = try ShadedPage(doc, width: 32, height: 24).state.picture()
             let gpu = pixels(image)
             let held = [UInt8](try Data(contentsOf: fixtures.appendingPathComponent("\(file).rgba")))
             XCTAssertEqual(gpu.count, held.count, name)

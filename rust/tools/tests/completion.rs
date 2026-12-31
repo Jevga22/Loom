@@ -117,6 +117,26 @@ fn completion_uses_only_the_current_line_after_each_lsp_line_ending() {
 }
 
 #[test]
+fn a_half_typed_type_keeps_the_next_declaration() {
+    let mut client = Client::new(Host::default());
+    for draft in ["state draft: ", "state draft: [", "let draft: ", "func draft() -> "] {
+        for newline in ["\n", "\r\n"] {
+            let source = format!("{draft}{newline}state count = 0{newline}Button(\"+\") {{ $cou‸ }}");
+            assert_eq!(client.inserted(&source), "count", "{source:?}");
+        }
+    }
+    let source = "type Draft {\n    title: \n    count: int\n}\nstate draft: Draft = { title: \"\", count: 0 }\nText(str(draft.cou‸))";
+    assert_eq!(client.inserted(source), "count");
+}
+
+#[test]
+fn a_type_may_start_on_the_next_line() {
+    let mut client = Client::new(Host::default());
+    let source = "type Draft { count: int }\nstate draft:\n    Draft = { count: 0 }\nText(str(draft.cou‸))";
+    assert_eq!(client.inserted(source), "count");
+}
+
+#[test]
 fn completion_follows_the_place_in_the_document() {
     let mut client = Client::new(Host::default());
     for (source, expected) in [
@@ -627,6 +647,26 @@ fn a_resolved_completion_has_its_documentation() {
     let text = resolved.field("documentation").string("value").unwrap();
     assert!(text.contains("- `font?: any`"), "{text}");
     assert!(text.contains("Returns `[number]`"), "{text}");
+}
+
+#[test]
+fn a_completed_try_or_catch_keeps_its_block() {
+    let mut client = Client::new(Host::default());
+    for (source, expected) in [
+        ("Button(\"a\") { tr‸ }", "try {  } catch {  }"),
+        ("Button(\"a\") { tr‸ { print(1) } catch err { print(err) } }", "try"),
+        ("Button(\"a\") { try { print(1) } cat‸ err { print(err) } }", "catch"),
+        ("Button(\"a\") { try { print(1) } cat‸ { print(2) } }", "catch"),
+        ("Button(\"a\") { try { print(1) } cat‸ }", "catch {  }"),
+        ("Button(\"a\") { try { print(1) } cat‸\nwithAnimation { print(2) } }", "catch {  }"),
+    ] {
+        let answer = client.at_mark("completion", source);
+        let label = expected.split(' ').next();
+        let items = answer.field("items").as_list().unwrap();
+        let item = items.iter().find(|item| item.string("label") == label);
+        let found = item.and_then(|item| item.field("textEdit").string("newText"));
+        assert_eq!(found, Some(expected), "{source}");
+    }
 }
 
 #[test]
@@ -2101,6 +2141,24 @@ fn hover_resolves_theme_color_and_font_tokens_without_hijacking_modifiers() {
 }
 
 #[test]
+fn a_nested_field_an_item_and_a_result_offer_functions_of_values() {
+    let mut client = Client::new(Host::default());
+    for receiver in ["item.author.name", "items[0]", "items[0].name", "item?.author.name", "title(item)"] {
+        let page = format!(
+            "state items = []\nstate item = nil\nfunc title(item) = item.name\nText({receiver}.‸).font(size: 14)"
+        );
+        let labels = client.labels(&page);
+        assert!(labels.iter().any(|label| label == "upper"), "{receiver}: {labels:?}");
+        assert!(!labels.iter().any(|label| label == "padding"), "{receiver}");
+    }
+    for view in ["Text(item.author.name)", "VStack { Text(title(item)) }", "Text(\"a\").bold()"] {
+        let labels = client.labels(&format!("state item = nil\nfunc title(item) = item.name\n{view}.‸"));
+        assert!(labels.iter().any(|label| label == "padding"), "{view}");
+        assert!(!labels.iter().any(|label| label == "upper"), "{view}");
+    }
+}
+
+#[test]
 fn hover_resolves_parameter_labels_after_comments_and_interpolations() {
     let mut client = Client::new(Host::default());
     for (source, expected) in [
@@ -2280,6 +2338,29 @@ fn the_runner_accepts_every_explained_command() {
             } else {
                 assert_eq!(validate(name, count, &keys, false), Ok(()), "{form}");
             }
+        }
+    }
+}
+
+#[test]
+fn names_below_an_open_bracket_stay_known() {
+    let mut client = Client::new(Host::default());
+    for open in [
+        "component Card(title) {\n    VStack {\n        Text(title)\n}",
+        "component Card(title {\n    Text(title)\n}",
+        "type Point {\n    x: number",
+        "enum Side {\n    left",
+        "state list = [1, 2",
+    ] {
+        for (below, expected) in [
+            ("component Row(kind) { Text(kind) }\n\nRo‸w(1)", "Row(kind)"),
+            ("func twice(n) = n * 2\n\nText(str(twi‸ce(1)))", "twice(n)"),
+            ("state total = 1\n\nText(str(tot‸al))", "total"),
+        ] {
+            let source = format!("{open}\n\n{below}");
+            let found = client.hover(&source);
+            assert!(found.contains(expected), "{source}: {found}");
+            assert!(found.contains("This Document"), "{source}: {found}");
         }
     }
 }

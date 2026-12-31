@@ -90,7 +90,7 @@ def page(folder, name):
 def call(root, prelude, binary, name, args):
     validate(name, args)
     checks = name == "loom_run_check"
-    executable = str(binary("loom-tools" if checks else "LoomDesktop"))
+    executable = str(binary())
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp).resolve() / "Loom"
         folder.mkdir()
@@ -123,7 +123,7 @@ def call(root, prelude, binary, name, args):
                     command.extend(["--" + key, str(args[key])])
         with tempfile.TemporaryFile() as output:
             run = subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                                 env=dict(os.environ, PYTHONUTF8="1", **{"LOOM_TOOLS" if checks else "LOOM_DESKTOP": executable}), timeout=600)
+                                 env=dict(os.environ, PYTHONUTF8="1", LOOM_TOOLS=executable), timeout=600)
             output.seek(0)
             data = output.read(65537)
             text = data[:65536].decode("utf-8", errors="replace").replace(str(folder) + os.sep, "")

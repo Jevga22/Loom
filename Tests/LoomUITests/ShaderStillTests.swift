@@ -66,7 +66,7 @@ final class ShaderStillTests: XCTestCase {
         XCTAssertEqual(b.stillKey, firstKey)
         let scale = CGFloat(imageA.width) / 24
         XCTAssertEqual(a.stillLayer.contentsScale, scale)
-        let expected = try XCTUnwrap(LoomShaders.renderImage("gradient", content: nil, size: CGSize(width: 24, height: 12), scale: scale, args: [.string("#FF0000"), .string("#0000FF"), .int(0)]))
+        let expected = try ShadedPage(##"MetalView("gradient", "#FF0000", "#0000FF", 0)"##, width: 24, height: 12, scale: scale).state.picture()
         XCTAssertEqual(try pixels(imageA), pixels(expected))
 
         set(view, "angle", .int(45))

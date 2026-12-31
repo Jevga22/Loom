@@ -64,16 +64,14 @@ public class LoomRules {
     package private(set) var pageSession: LoomRustSession?
 
     public convenience init(document: Document, environment: LoomEnvironment? = nil, initialState: [String: Value] = [:], libraries: LoomLibraries? = nil, trust: LoomTrust) {
-        let program = Document(title: document.title, state: document.state, linked: document.exprs, actions: document.actions, nodes: [Node(kind: .spacer)], root: 0,
-                               functions: document.functions, handlers: document.handlers, sources: [], meta: [:], vectors: [])
-        self.init(document, program, environment, initialState, libraries, trust, libraries?.resolve(document, trust: trust))
+        self.init(document, environment, initialState, libraries, trust, libraries?.resolve(document, trust: trust))
     }
 
-    fileprivate init(_ document: Document, _ program: Document, _ environment: LoomEnvironment?, _ initialState: [String: Value], _ libraries: LoomLibraries?, _ trust: LoomTrust, _ bindings: LoomLibraries.Bindings?) {
+    fileprivate init(_ document: Document, _ environment: LoomEnvironment?, _ initialState: [String: Value], _ libraries: LoomLibraries?, _ trust: LoomTrust, _ bindings: LoomLibraries.Bindings?) {
         self.document = document
         self.environment = environment
         functions = bindings?.pure ?? []
-        pageSession = LoomRustSession(program, trust, libraries, initialState: initialState, rule: self)
+        pageSession = LoomRustSession(document, trust, libraries, initialState: initialState, rule: self)
     }
 
     fileprivate func answer(_ name: String, _ args: [Value]) -> Value? {
@@ -111,9 +109,8 @@ public final class LoomFunctionHost: LoomRules {
     public init(libraries: LoomLibraries, environment: LoomEnvironment? = nil, text: TextMeasurer? = nil) {
         registry = libraries
         measurer = text
-        let blank = Document(title: "", state: [], linked: [], actions: [], nodes: [Node(kind: .spacer)], root: 0,
-                             functions: [], handlers: [], sources: [], meta: [:], vectors: [])
-        super.init(blank, blank, environment, [:], nil, .app, nil)
+        let blank = Document()
+        super.init(blank, environment, [:], nil, .app, nil)
         pageSession?.text = text
     }
 
@@ -142,15 +139,13 @@ public final class LoomTestPage: LoomRules {
     public private(set) var evaluations: UInt64 = 0
     public private(set) var lists: [(element: Element, count: Int)] = []
     public var hasPendingChanges: Bool { pageSession?.dirty == true }
-    package var scrolls: [LoomRustScroll] {
-        (try? pageSession?.handle?.use { loom_page_motion($0) }.bytes()).flatMap(LoomRustScroll.read)?.scrolls ?? []
-    }
+    package var scrolls: [LoomRustScroll] { pageSession?.scrolls ?? [] }
     public init(document: Document, environment: LoomEnvironment? = nil, initialState: [String: Value] = [:], libraries: LoomLibraries? = nil, trust: LoomTrust = .untrusted) {
         self.trust = trust
         self.libraries = libraries
         bindings = libraries?.resolve(document, trust: trust)
         let state = document.state.reduce(into: initialState) { if $0[$1.name] == nil { $0[$1.name] = $1.initial } }
-        super.init(document, document, environment, state, libraries, trust, bindings)
+        super.init(document, environment, state, libraries, trust, bindings)
         if pageSession == nil { refusedState = document.state.map { state[$0.name] ?? $0.initial } }
     }
 
@@ -190,11 +185,6 @@ public final class LoomTestPage: LoomRules {
     }
 
     public func frame(_ id: String) -> CGRect? { element(id)?.frame }
-
-    public func showRows(_ rows: Range<Int>, in list: Element) {
-        let window: Value = .list([.int(Int(list.node)), .int(rows.lowerBound), .int(rows.upperBound)])
-        if let id = list.scrollInstance, pageSession?.accept([.string("projectChanges"), .list([window]), .int(Int(truncatingIfNeeded: id))]) != nil { flush() }
-    }
 
     public func perform(action: Int32, on element: Element?, arguments: [Value] = [], directInput: Bool = false) {
         pageSession?.send([.int(9), .int(Int(action)), .list(element?.actionLocals(action, arguments) ?? arguments), .string("")] + (directInput ? [.bool(true)] : []))
@@ -240,6 +230,9 @@ public enum LoomHeadlessPage {
 }
 
 public final class LoomRustSession {
+    package var scrolls: [LoomRustScroll] {
+        (try? handle?.use { loom_page_motion($0) }.bytes()).flatMap(LoomRustScroll.read)?.scrolls ?? []
+    }
     public let document: Document
     #if DEBUG || LOOM_DIAGNOSTICS
     public private(set) var diagnostics = LoomDiagnostics.current
@@ -319,7 +312,6 @@ public final class LoomRustSession {
     public internal(set) var exceeded: String? {
         didSet {
             guard let exceeded, exceeded != oldValue else { return }
-            profiler?.record(LoomRuntimeFault(message: exceeded, frames: []))
             #if DEBUG || LOOM_DIAGNOSTICS
             diagnostics?.record("error", exceeded)
             #endif
@@ -334,9 +326,7 @@ public final class LoomRustSession {
         document.functions.firstIndex(of: name).map { bindings?.pure[$0]?(args) ?? .null }
     }
 
-    public private(set) lazy var readsImageSizes: Bool = document.exprs.contains { expr in
-        expr.code.contains { if case .call(.imageSize, _) = $0 { return true } else { return false } }
-    }
+    public var readsImageSizes: Bool { document.nodeFacts.readsImageSizes }
     private var lastActionID = 0
     var bindings: LoomLibraries.Bindings?
     private var sourcesStarted = false
@@ -354,7 +344,7 @@ public final class LoomRustSession {
     }
 
     @_spi(LoomTools) public func developerCall(function index: Int32, arguments: [Value]) -> Value? {
-        guard document.exprs.indices.contains(Int(index)), arguments.count <= Int(UInt8.max) else { return nil }
+        guard (0..<document.nodeFacts.expressions).contains(Int(index)), arguments.count <= Int(UInt8.max) else { return nil }
         return pageSession?.evaluate(index, arguments)
     }
 
@@ -464,7 +454,6 @@ public final class LoomRustSession {
         }
         if sourcesStarted { pageSession?.activateSources() }
     }
-    public var profiler: LoomProfiler?
     public package(set) var stats = Stats()
     public private(set) var liveElements = 0
     public private(set) var hoverHandlers = false, scrubHandlers = false, pressHandlers = false, pinchHandlers = false, scrollHandlers = false, lookHandlers = false
@@ -721,7 +710,7 @@ public final class LoomRustSession {
     }
 
     public func perform(action: Int32, on element: Element?, arguments: [Value] = [], directInput: Bool = false) {
-        guard !pageRefused, !isPreparingLazyRowResource, document.actions.indices.contains(Int(action)) else { return }
+        guard !pageRefused, !isPreparingLazyRowResource, (0..<document.nodeFacts.actions).contains(Int(action)) else { return }
         #if DEBUG || LOOM_DIAGNOSTICS
         if let debugger = diagnostics?.actionDebugger {
             guard debugger.pausedAction == nil else { return }
@@ -740,7 +729,7 @@ public final class LoomRustSession {
     private func dispatchAction(_ action: Int32, on element: Element?, locals: [Value], directInput: Bool = false) {
         guard let pageSession = pageSession else { lastActionError = "unable to open page"; return }
         var owner = ""
-        if let element, document.actions[Int(action)].exclusive {
+        if let element, document.nodeFacts.exclusive.contains(Int(action)) {
             let link = element.link
             if link.actionID == nil { lastActionID += 1; link.actionID = lastActionID }
             owner = String(link.actionID ?? 0)
@@ -806,7 +795,7 @@ public final class LoomRustSession {
         delegate?.loomRuntimeNeedsFlush(self)
     }
     public func performMove(_ e: Element, from: Int, to: Int) {
-        guard !isPreparingLazyRowResource, e.kind == .forEach, let a = e.storedStyle.onMove, Int(a) < document.actions.count else { return }
+        guard !isPreparingLazyRowResource, e.kind == .forEach, let a = e.storedStyle.onMove, Int(a) < document.nodeFacts.actions else { return }
         dispatchAction(a, on: e, locals: e.locals + [.int(from), .int(to)])
     }
 
@@ -928,9 +917,8 @@ public final class LoomRustSession {
             if let row, row.parent === list, list.reorderIndex(of: row) == to, count == list.rowCount,
                next == nil || next === item(at: from) { return true }
         }
-        guard var result = handle?.observe([.string("moveDisplayRow"), .int(Int(truncatingIfNeeded: id)), .int(from), .int(to), .bool(holding), .bool(profiler != nil)]),
+        guard var result = handle?.observe([.string("moveDisplayRow"), .int(Int(truncatingIfNeeded: id)), .int(from), .int(to), .bool(holding)]),
               result.byte() == 1 else { return false }
-        profiler?.probe.read(&result)
         dirty = true
         guard readElements() else { return false }
         if let hint = rowHeightHint, !collectingHeights {
@@ -1299,15 +1287,15 @@ public final class LoomRustSession {
     private let drawsPins: Bool
     private let pageRules: String?
 
-    public convenience init(document: Document, environment: LoomEnvironment? = nil, initialState: [String: Value] = [:], lazy: Bool = true, libraries: LoomLibraries? = nil, trust: LoomTrust = .untrusted, maximumElements: Int = LoomRuntimeLimits.elements, profiler: LoomProfiler? = nil, spanTextLayout: LoomSpanTextLayout? = nil, imageSizes: ((String) -> CGSize?)? = nil, text: TextMeasurer? = nil, drawsPins: Bool = false, pageRules: String? = nil) {
-        self.init(document: document, environment: environment, initialState: initialState, lazy: lazy, libraries: libraries, trust: trust, maximumElements: maximumElements, profiler: profiler, spanTextLayout: spanTextLayout, imageSizes: imageSizes, text: text, drawsPins: drawsPins, pageRules: pageRules, mode: .hosted)
+    public convenience init(document: Document, environment: LoomEnvironment? = nil, initialState: [String: Value] = [:], lazy: Bool = true, libraries: LoomLibraries? = nil, trust: LoomTrust = .untrusted, maximumElements: Int = LoomRuntimeLimits.elements, spanTextLayout: LoomSpanTextLayout? = nil, imageSizes: ((String) -> CGSize?)? = nil, text: TextMeasurer? = nil, drawsPins: Bool = false, pageRules: String? = nil) {
+        self.init(document: document, environment: environment, initialState: initialState, lazy: lazy, libraries: libraries, trust: trust, maximumElements: maximumElements, spanTextLayout: spanTextLayout, imageSizes: imageSizes, text: text, drawsPins: drawsPins, pageRules: pageRules, mode: .hosted)
     }
 
-    package init(document: Document, environment: LoomEnvironment? = nil, initialState: [String: Value] = [:], lazy: Bool = true, libraries: LoomLibraries? = nil, trust: LoomTrust = .untrusted, maximumElements: Int = LoomRuntimeLimits.elements, profiler: LoomProfiler? = nil, spanTextLayout: LoomSpanTextLayout? = nil, imageSizes: ((String) -> CGSize?)? = nil, text: TextMeasurer? = nil, drawsPins: Bool = false, windowClock: (now: () -> Double, media: () -> Double, elapsed: () -> Double)? = nil, pageRules: String? = nil, mode: Opening) {
+    package init(document: Document, environment: LoomEnvironment? = nil, initialState: [String: Value] = [:], lazy: Bool = true, libraries: LoomLibraries? = nil, trust: LoomTrust = .untrusted, maximumElements: Int = LoomRuntimeLimits.elements, spanTextLayout: LoomSpanTextLayout? = nil, imageSizes: ((String) -> CGSize?)? = nil, text: TextMeasurer? = nil, drawsPins: Bool = false, windowClock: (now: () -> Double, media: () -> Double, elapsed: () -> Double)? = nil, pageRules: String? = nil, mode: Opening) {
         id = Self.lock.withLock { Self.next += 1; return Self.next }
         self.text = text
         self.maximumElements = min(max(1, maximumElements), LoomRuntimeLimits.elements)
-        (self.profiler, self.windowClock) = (profiler, windowClock)
+        self.windowClock = windowClock
         self.document = document
         self.libraries = libraries
         storedTrust = trust
@@ -1386,6 +1374,7 @@ public final class LoomRustSession {
         } ?? initialState.compactMap { name, value in document.slot(named: name).map { .list([.int($0), value]) } }
         var mode: [Value] = [.bool(true), .string(drawsPins ? "drawsPins" : "rawInputs")]
         if text is LoomHostLinkMeasurer { mode.append(.string("drawsTexts")) }
+        if let rule, !(rule is LoomTestPage) { mode.append(.string("rule")) }
         if let pageRules { mode += [.string("rules"), .string(pageRules)] }
         givenFonts = (nil, .null)
         if let fonts = newFonts() {
@@ -1398,7 +1387,6 @@ public final class LoomRustSession {
         if let id = scope.map({ Value.int(Int(truncatingIfNeeded: $0.id)) }) {
             mode += isScoped ? [.string("documentScope"), reopening ? .list([id]) : id] : [.string("swipedRows"), id]
         }
-        if profiler != nil { mode.append(.string("profile")) }
         let config = LoomRustPacket(.list([settings, Self.bindings(document, trust, libraries), .list(initial), .record([:]), .null] + mode), compact: true)
         let answered = withExtendedLifetime(scope) { loom_page_open_hosted(bytes, bytes.count, UInt32(trust.rawValue), config.bytes, config.bytes.count, id, Self.ask) }
         chunks = []; chunkShapes = []; rowsAhead = nil
@@ -1410,7 +1398,6 @@ public final class LoomRustSession {
         catch LoomPageFailure.timeLimit { failure = LoomPageFailure.timeLimit; runtime?.exceeded = "evaluation ran longer than \(LoomRuntimeLimits.evaluationSeconds) s"; return false }
         catch { failure = error; return false }
         adopt(answered.facts)
-        if let profiler, var reply = request([.string("openingProfile")]) { profiler.probe.read(&reply) }
         if defaultAwaitTimeout != LoomRuntimeLimits.defaultAwaitTimeout, !setAwaitTimeout(defaultAwaitTimeout) { return false }
         return runtime == nil && rule == nil || deliver([.int(2), .int(0)]) != nil
     }
@@ -1721,13 +1708,10 @@ public final class LoomRustSession {
         let sending = command.first == .string("send")
         var packet = command
         if sending, previous != nil { packet.append(.bool(true)) }
-        let probe = sending ? profiler?.probe : nil
-        if probe != nil { packet.append(.string("profile")) }
         guard runtime != nil || rule != nil, var reader = request(packet) else {
             wallAhead = .nan
             return nil
         }
-        if let probe, let size = reader.count(), var profile = reader.slice(size) { probe.read(&profile) }
         guard let opening else { return deliver(&reader, previous, command, reply) }
         guard let size = reader.count(), var anchor = reader.slice(size) else { return nil }
         return size == 0 ? deliver(&reader, previous, command, reply) : opening(&anchor) { deliver(&reader, previous, command, reply) }

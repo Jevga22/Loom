@@ -134,3 +134,66 @@ fn explicit_inherit_reads_filter_flood_properties() {
     );
     assert_eq!(shadow.shadows[0].color, 0x0000_ff33);
 }
+
+#[test]
+fn flood_unset_resets_to_initial_values() {
+    let cases = [
+        ("", "<feDropShadow flood-color='unset'/>"),
+        ("", "<feDropShadow flood-color='UnSeT' flood-opacity='UnSeT'/>"),
+        (
+            "flood-color='unset' flood-opacity='unset'",
+            "<feDropShadow flood-color='inherit' flood-opacity='inherit'/>",
+        ),
+        (
+            "flood-color='red' flood-opacity='0.2'",
+            "<feDropShadow flood-color='unset' flood-opacity='unset'/>",
+        ),
+        (
+            "",
+            "<feFlood flood-color='unset' flood-opacity='unset' result='ink'/>
+             <feComposite in='ink' in2='SourceGraphic' operator='in'/>
+             <feOffset dx='5'/>",
+        ),
+    ];
+    for (filter, primitives) in cases {
+        let shadow = effect("", filter, primitives);
+        assert_eq!(shadow.shadows[0].color, 0x0000_00ff, "{filter} | {primitives}");
+    }
+}
+
+#[test]
+fn stylesheet_and_inline_unset_override_filter_declarations() {
+    let cases = [
+        (
+            "feDropShadow{flood-color:red;flood-opacity:0.2}",
+            "",
+            "<feDropShadow style='flood-color:unset;flood-opacity:unset'/>",
+        ),
+        (
+            "feDropShadow{flood-color:red!important;flood-opacity:0.2!important}",
+            "",
+            "<feDropShadow style='flood-color:unset!important;flood-opacity:unset!important'/>",
+        ),
+        (
+            "feDropShadow{flood-color:red;flood-opacity:0.2} .reset{flood-color:unset;flood-opacity:unset}",
+            "",
+            "<feDropShadow class='reset'/>",
+        ),
+    ];
+    for (sheet, filter, primitives) in cases {
+        let shadow = effect(sheet, filter, primitives);
+        assert_eq!(shadow.shadows[0].color, 0x0000_00ff, "{sheet} | {primitives}");
+    }
+    let linear = effect(
+        "feGaussianBlur{color-interpolation-filters:sRGB}",
+        "color-interpolation-filters='linearRGB'",
+        "<feGaussianBlur stdDeviation='2' style='color-interpolation-filters:unset'/>",
+    );
+    assert!(linear.linear);
+    let srgb = effect(
+        "feGaussianBlur{color-interpolation-filters:linearRGB}",
+        "color-interpolation-filters='sRGB'",
+        "<feGaussianBlur stdDeviation='2' style='color-interpolation-filters:unset'/>",
+    );
+    assert!(!srgb.linear);
+}

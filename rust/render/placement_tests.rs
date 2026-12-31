@@ -156,23 +156,16 @@ fn slice_edges_and_corners_survive_every_placement() {
 }
 
 #[test]
-#[ignore = "requires the Swift Canvas image placement shots from proof/placement"]
+#[cfg_attr(not(target_os = "linux"), ignore = "Swift's answers were drawn with Vulkan on Linux")]
 fn swift_placement_matches_rust() {
     let _guard = media::tests::exclusive();
-    let dir = PathBuf::from(std::env::var_os("LOOM_SWIFT_RENDER_SHOTS").unwrap());
     let mut differences = vec![];
     for scale in [1., 1.5, 2.] {
+        let swift = SwiftShots::read("placement", scale);
         for (index, candidate) in images(scale).into_iter().enumerate() {
-            let name = format!("placement-{index}-{scale}.png");
-            let expected = image::open(dir.join(&name)).unwrap().into_rgba8();
-            assert_eq!(candidate.dimensions(), expected.dimensions());
-            let count = candidate
-                .pixels()
-                .zip(expected.pixels())
-                .filter(|(a, b)| a != b)
-                .count();
+            let count = swift.differences(index, &candidate);
             if count > 0 {
-                differences.push((name, count))
+                differences.push((index, scale, count))
             }
         }
     }

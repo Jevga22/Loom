@@ -106,12 +106,6 @@ final class RasterSpaceAndColorHelpersTests: XCTestCase {
         let shaderCtx = try XCTUnwrap(LoomShaderState.context(16, 16))
         XCTAssertEqual(shaderCtx.width, 16)
         XCTAssertEqual(shaderCtx.colorSpace?.name, CGColorSpace.sRGB)
-        let packed = LoomShaderState.pack([.string("#ff8000"), .double(2.5)], theme: .light)
-        XCTAssertEqual(packed.count, 32)
-        XCTAssertEqual(packed[0], 1.0, accuracy: 0.01)
-        XCTAssertEqual(packed[1], 128.0 / 255.0, accuracy: 0.01)
-        XCTAssertEqual(packed[2], 0.0, accuracy: 0.01)
-        XCTAssertEqual(packed[4], 2.5, accuracy: 0.001)
 
         let wallRGB = LoomWallpaperGradient.rgb(LoomTheme.rgb(0x336699))
         XCTAssertEqual(wallRGB.count, 3)

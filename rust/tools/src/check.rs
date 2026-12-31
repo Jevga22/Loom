@@ -9,10 +9,11 @@ use std::{
 };
 
 mod animated_layout;
-mod exemptions;
+pub(crate) mod exemptions;
 mod fixed_text;
 mod frame_work;
 pub(crate) mod localization;
+use exemptions::Exemption;
 use crate::repair::{Change, Findings, Fix, repair};
 
 #[derive(Clone, Debug)]
@@ -106,6 +107,70 @@ impl Issue {
         fields.push(format!("\"severity\":{}", quote(self.severity)));
         format!("{{{}}}", fields.join(","))
     }
+}
+
+fn screen_issues(
+    compiled: &mut loom_compiler::Compiled,
+    file: &Path,
+    text: &str,
+    imported: &HashMap<PathBuf, Vec<Exemption>>,
+    shown: fn(PathBuf) -> PathBuf,
+) -> Vec<Issue> {
+    let place = |path: Option<&str>| {
+        path.filter(|path| Some(*path) != file.to_str())
+            .map_or_else(|| file.to_path_buf(), |path| shown(path.into()))
+    };
+    let mut found: Vec<_> = std::mem::take(&mut compiled.warnings)
+        .into_iter()
+        .map(|e| Issue {
+            file: place(e.file.as_deref()),
+            ..Issue::compiler(file, if e.strict { "error" } else { "warning" }, e)
+        })
+        .collect();
+    let symbols = compiled.symbols.as_ref();
+    let checks = [
+        (
+            fixed_text::sites(&compiled.document, symbols),
+            fixed_text::MESSAGE,
+            fixed_text::NAME,
+        ),
+        (
+            frame_work::sites(&compiled.document, symbols, Some(text)),
+            frame_work::MESSAGE,
+            frame_work::NAME,
+        ),
+        (
+            animated_layout::sites(&compiled.document, symbols),
+            animated_layout::MESSAGE,
+            animated_layout::NAME,
+        ),
+    ];
+    for (sites, message, name) in checks {
+        found.extend(sites.into_iter().map(|site| Issue {
+            line: Some(site.line),
+            column: Some(site.column),
+            check: Some(name),
+            ..Issue::new(&place(site.file.as_deref()), "warning", message)
+        }));
+    }
+    exemptions::apply(found, file, text, imported)
+}
+
+pub(crate) fn editor_issues(
+    mut compiled: loom_compiler::Compiled,
+    file: &Path,
+    text: &str,
+    imported: &HashMap<PathBuf, Vec<Exemption>>,
+) -> impl Iterator<Item = (bool, CompileError)> {
+    screen_issues(&mut compiled, file, text, imported, |path| path)
+        .into_iter()
+        .map(move |issue| {
+            let is_own = issue.file == file;
+            let (line, column) = (issue.line.unwrap_or(1), issue.column.unwrap_or(1));
+            let mut error = CompileError::new(issue.message, line, column);
+            error.file = (!is_own).then(|| issue.file.to_string_lossy().into_owned());
+            (issue.severity == "error", error)
+        })
 }
 
 #[derive(Default)]
@@ -587,8 +652,7 @@ impl Environment {
             return Ok(());
         }
         *previous = None;
-        let first_issue = report.issues.len();
-        let compiled = match loom_compiler::check_with_assets_and_theme(
+        let mut compiled = match loom_compiler::check_with_assets_and_theme(
             text,
             &options,
             &|name| crate::files::text_resource(file, name),
@@ -614,56 +678,10 @@ impl Environment {
             }
             Err(e) => return Err(Issue::compiler(file, "error", e)),
         };
-        report.issues.extend(
-            compiled
-                .warnings
-                .into_iter()
-                .map(|e| Issue::compiler(file, if e.strict { "error" } else { "warning" }, e)),
-        );
+        let imported = imported.into_inner();
+        let found = screen_issues(&mut compiled, file, text, &imported, crate::files::report_path);
+        report.issues.extend(found);
         report.nodes += compiled.document.nodes.len();
-        let symbols = compiled.symbols.as_ref();
-        let checks = [
-            (
-                fixed_text::sites(&compiled.document, symbols),
-                fixed_text::MESSAGE,
-                fixed_text::NAME,
-            ),
-            (
-                frame_work::sites(&compiled.document, symbols, Some(text)),
-                frame_work::MESSAGE,
-                frame_work::NAME,
-            ),
-            (
-                animated_layout::sites(&compiled.document, symbols),
-                animated_layout::MESSAGE,
-                animated_layout::NAME,
-            ),
-        ];
-        for (sites, message, name) in checks {
-            for site in sites {
-                let issue_file = if site.file.as_deref() == file.to_str() {
-                    file.to_path_buf()
-                } else {
-                    site.file
-                        .as_deref()
-                        .map(PathBuf::from)
-                        .map(crate::files::report_path)
-                        .unwrap_or_else(|| file.to_path_buf())
-                };
-                report.issues.push(Issue {
-                    file: issue_file,
-                    severity: "warning",
-                    message: message.into(),
-                    line: Some(site.line),
-                    column: Some(site.column),
-                    fix: None,
-                    check: Some(name),
-                });
-            }
-        }
-        let screen_issues = report.issues.split_off(first_issue);
-        let screen_issues = exemptions::apply(screen_issues, file, text, &imported.borrow());
-        report.issues.extend(screen_issues);
         let cost = Cost::estimate(&compiled.document, |i| {
             let site = compiled.symbols.as_ref()?.node_sites.get(&(i as i32))?;
             Some(crate::cost::Site::new(site, file))

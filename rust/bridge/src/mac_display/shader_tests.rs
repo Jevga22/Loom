@@ -85,13 +85,26 @@ fn scatter_binds_its_program_and_keeps_the_source_group() {
         ZStack { Rect().fill("#3187ee") }.frame(width: 90, height: 30)
             .layerEffect("scatter", [1], [0.444], [1, 0], [168, 0.5], [0, -480], [0.35, 0.75, 0.7, 0.356], animated: true)
     "##);
+    let arguments = crate::page::with_display(page, |s, _| s.display.drawing().unwrap().shaders[0].arguments).unwrap();
+    assert_eq!(arguments[2..5], [[1., 0., 0., 0.], [168., 0.5, 0., 0.], [0., -480., 0., 0.]]);
     check_shader_resources(page, 41);
+}
+
+fn packed(arguments: &[[f32; 4]]) -> Vec<u8> {
+    arguments.as_flattened().iter().flat_map(|value| value.to_le_bytes()).collect()
+}
+
+fn drawn(node: &Node) -> Vec<u8> {
+    node.shade.as_ref().and_then(|shade| shade.list(node)).unwrap().bytes().to_vec()
 }
 
 fn check_shader_resources(page: u64, kind: u32) {
     let mut presenter = Presenter::default();
-    let tree = crate::page::with_display(page, |s, labels| presenter.collect_frame(s, 2., &mut None, Some(labels)))
-        .flatten().unwrap();
+    let (tree, shaders) = crate::page::with_display(page, |s, labels| {
+        let shaders = s.display.drawing().unwrap().shaders.clone();
+        (presenter.collect_frame(s, 2., &mut None, Some(labels)).unwrap(), shaders)
+    })
+    .unwrap();
     let plates: Vec<_> = tree.nodes.iter().map(|(_, n)| n).filter(|n| n.style.kind == kind).collect();
     assert!(!plates.is_empty());
     for node in plates {
@@ -103,8 +116,9 @@ fn check_shader_resources(page: u64, kind: u32) {
         let mut bytes = [0; 8192];
         let reply = crate::page::element_into(page, node.resource_instance, &mut bytes);
         assert_eq!((reply.state, reply.id, bytes[0]), (crate::DONE, 0, 255));
-        let args = &bytes[reply.length - 32 * 8..reply.length];
-        assert!(args.chunks_exact(8).zip(&node.operands[1..]).all(|(a, v)| a == v.to_le_bytes()));
+        let drawn = &drawn(node)[16..144];
+        let mut own = shaders.iter().filter(|shader| shader.name.as_ref() == node.name);
+        assert!(own.any(|shader| packed(&shader.arguments) == drawn), "{}", node.name);
     }
     assert!(crate::free(page));
 }
@@ -134,14 +148,11 @@ fn updates(display: u64, page: u64, kind: u32) -> bool {
     SENT.take().contains(&kind)
 }
 
-fn shown_shader(display: u64, page: u64) -> (u64, Vec<u8>) {
+fn shown_shader(display: u64) -> Vec<u8> {
     let state = find::<Mutex<Presenter>>(display).unwrap();
     let state = state.lock().unwrap();
     let (_, node) = state.previous.nodes.iter().find(|(_, n)| n.style.kind == 29).unwrap();
-    let mut bytes = [0; 8192];
-    let reply = crate::page::element_into(page, node.resource_instance, &mut bytes);
-    assert_eq!(reply.state, crate::DONE);
-    (node.look, bytes[..reply.length].to_vec())
+    drawn(node)
 }
 
 #[test]
@@ -155,7 +166,7 @@ fn passes_and_instances_in_motion_update_the_layer_until_they_stop() {
                 "state on = {on}\n{view}.frame(width: 100, height: 20).animation(duration: 1, curve: \"linear\")"
             ))
         };
-        let shown = |display: u64, page: u64| (updates(display, page, 29), shown_shader(display, page).1);
+        let shown = |display: u64, page: u64| (updates(display, page, 29), shown_shader(display));
         let (page, display) = (open_page(false), open().id);
         let (_, first) = shown(display, page);
         let at = |time: f64| {
@@ -181,22 +192,22 @@ fn a_pass_that_follows_the_pointer_updates_the_layer() {
         .frame(width: 100, height: 100).pointerTransform(shaderArgument: 0)"#;
     let (page, display) = (motion_tests::test_page(source), open().id);
     let shown = || {
-        updates(display, page, 29);
-        let (look, bytes) = shown_shader(display, page);
+        let is_sent = updates(display, page, 29);
+        let bytes = shown_shader(display);
         let [pose, own, ..] =
             crate::page::with_display(page, |s, _| s.display.drawing().unwrap().shaders[0].passes[0].arguments)
                 .unwrap();
-        let packed: Vec<_> = [pose, own].as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect();
+        let packed = packed(&[pose, own]);
         assert!(bytes.windows(packed.len()).any(|part| part == packed));
-        (look, pose, own)
+        (is_sent, pose, own)
     };
-    let (rest, pose, own) = shown();
+    let (_, pose, own) = shown();
     assert_eq!(pose, [0.; 4]);
     motion_tests::hover(page, 90., 20.);
     motion_tests::change(page, 1., true);
     motion_tests::change(page, 2., true);
-    let (look, pose, kept) = shown();
-    assert!(look != rest && pose != [0.; 4] && kept == own);
+    let (is_sent, pose, kept) = shown();
+    assert!(is_sent && pose != [0.; 4] && kept == own);
     assert!(crate::free(page) && crate::free(display));
 }
 

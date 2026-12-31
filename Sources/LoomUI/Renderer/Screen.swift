@@ -14,7 +14,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private typealias DisplayPage = (handle: UInt64, children: [(String, UInt64, UInt32, Bool)])
     var hostedPage: RustHostedPage?
     var focusPulses: [(target: ElementLink, start: Double)] = []
-    var hostedRefusal: (runtime: ObjectIdentifier, reason: String)?
     private var rustLook: (page: UInt64, at: CGPoint, changes: Int, scroll: Int, held: UInt32??)?
     public private(set) var drawsRustPage = false
     public var focused: Element? { drawsRustPage ? hostedPage?.keyTarget ?? hostFocusTarget : hostFocusTarget }
@@ -102,7 +101,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                                     tip?.palette.ink(.token("tooltip"), "background").packed ?? 0,
                                     tip?.palette.ink(.token("tooltipBorder"), "separator").packed ?? 0,
                                     edits.menus, edits.menus.count, edits.rows, edits.rows.count, edits.titles, edits.titles.count)
-        pageGuarded = placement.guarded
+        (pageGuarded, mediaPlayed) = (placement.guarded, placement.played)
         return placement.success || decline("display or native resource unavailable", reported: true)
     }
 
@@ -541,7 +540,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var routesKeys = true, routesShortcutKeys = true
     var isAccessibilityHidden = false
     var viewSpeech: (() -> (role: LoomAccessibilityRole?, label: String?))?
-    var isSecret = false, isShielded = false, pageGuarded = false
+    var isSecret = false, isShielded = false, pageGuarded = false, mediaPlayed = false
     public var dragThreshold = LoomPressTravel.dragThreshold
     var accessHost: () -> (isOutside: Bool, screen: Screen?) = { (false, nil) }
     var isWithheld: (_ readsSensitive: Bool) -> Bool = { _ in false }
@@ -1965,10 +1964,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func local(_ p: CGPoint, in e: Element) -> CGPoint? {
         guard painter.isTilted(e) else { return layer(e).inverse?.apply(p) }
         let shift = CGPoint(x: e.frame.minX - e.layerFrame.minX, y: e.frame.minY - e.layerFrame.minY)
-        return painter.inside(p, of: e).map { CGPoint(x: $0.x + shift.x, y: $0.y + shift.y) }
+        return inside(p, of: e).map { CGPoint(x: $0.x + shift.x, y: $0.y + shift.y) }
     }
 
-    func inside(_ p: CGPoint, of e: Element) -> CGPoint? { painter.isTilted(e) ? painter.inside(p, of: e) : window(e).inverse?.apply(p) }
+    func inside(_ p: CGPoint, of e: Element) -> CGPoint? { hostedPage != nil && (painter.swipes.holds(e) || painter.isTilted(e)) ? rustPoint(p, in: e) : window(e).inverse?.apply(p) }
 
     func menu(_ p: CGPoint) -> Bool {
         if let hit = textActionHit(at: p) {
@@ -2354,9 +2353,9 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     static func chain(_ e: Element) -> UnfoldFirstSequence<Element> { sequence(first: e) { $0.parent } }
 
-    public func window(_ e: Element) -> Affine { place(painter.pose(e), of: e) }
+    public func window(_ e: Element) -> Affine { swipedPlace(e, at: e.frame) ?? place(painter.pose(e), of: e) }
 
-    public func layer(_ e: Element) -> Affine { place(painter.layer(e), of: e) }
+    public func layer(_ e: Element) -> Affine { swipedPlace(e, at: e.layerFrame) ?? place(painter.layer(e), of: e) }
 
     private func place(_ own: Affine, of e: Element) -> Affine {
         var pose = own, child = e

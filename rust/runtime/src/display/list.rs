@@ -1059,12 +1059,11 @@ impl PageLayout {
         if empty(next) {
             return;
         }
-        let sticks = into.presenting && self.layout.tree.is_lazy(e) && self.has_headers(e);
-        let pin = if sticks { self.pinned_views_inline(e) } else { None };
-        into.breaks += usize::from(sticks);
+        let held = if into.presenting { self.held_headers(e) } else { None };
+        into.breaks += usize::from(held.is_some());
         let mut inner = Scope {
-            pinned: match &pin {
-                Some((views, _)) => views.as_slice(),
+            pinned: match &held {
+                Some(held) => &held.views,
                 None if transparent => scope.pinned,
                 None => &[],
             },
@@ -1135,17 +1134,15 @@ impl PageLayout {
             }
         }
         into.order.truncate(first);
-        if let Some((views, dy)) = &pin {
-            inner.pinned = &[];
+        for (child, dy) in held.iter().flat_map(|held| held.placed()) {
+            let mut inner = Scope { pinned: &[], ink: self.inherited_ink(child, e, inner.ink), ..inner };
             inner.local[1] += dy;
-            inner.exact &= is_dyadic(*dy);
-            inner.chain[1] = linked(inner.chain[1], *dy);
-            inner.even[1] &= is_dyadic(*dy);
+            inner.exact &= is_dyadic(dy);
+            inner.chain[1] = linked(inner.chain[1], dy);
+            inner.even[1] &= is_dyadic(dy);
             inner.look();
-            into.above.push([0.0, *dy]);
-            for &child in views.as_slice() {
-                self.show_element(child, &inner, grid, into);
-            }
+            into.above.push([0.0, dy]);
+            self.show_element(child, &inner, grid, into);
             into.above.pop();
         }
         if !transparent {
@@ -1235,6 +1232,16 @@ impl PageLayout {
                 }
             } else {
                 order.push(child);
+            }
+        }
+    }
+
+    pub(crate) fn stacked_views(&self, views: &[u32], order: &mut Vec<u32>) {
+        for &view in views {
+            if self.layout.tree.n(view).kind.transparent() && self.paints[view as usize].depth == 0.0 {
+                self.gather_children(view, 0, order);
+            } else {
+                order.push(view);
             }
         }
     }

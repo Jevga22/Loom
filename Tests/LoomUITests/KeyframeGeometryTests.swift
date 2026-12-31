@@ -100,16 +100,6 @@ final class KeyframeGeometryTests: LoomUITestCase {
 
     private func numbers(_ v: Value?) -> [CGFloat] { (v?.asList ?? []).map { CGFloat($0.asDouble ?? .nan) } }
 
-    func testMatrixAndMaskRectFramesParseAndBadFramesAreDropped() {
-        let k = LoomKeyframes.parse(.record([
-            "matrix": .list([.list((0..<16).map { .double($0 % 5 == 0 ? 1 : 0) }), .list([1, 0, 0, 1, 5, 0].map { .double($0) }), .list([.double(1)])]),
-            "maskRect": .list([.list([0, 0, 10, 10].map { .double($0) }), .list([0, 5, 10, 10].map { .double($0) })]),
-            "duration": .double(1),
-        ]))
-        XCTAssertEqual(k?.lists["matrix"]?.count, 2)
-        XCTAssertEqual(k?.lists["maskRect"]?.count, 2)
-    }
-
     private func chain(_ id: String, in view: LoomView) -> [CALayer] {
         view.rustPage?.layers(id: id).first.map { Array(sequence(first: $0, next: \.superlayer)) } ?? []
     }

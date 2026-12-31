@@ -114,40 +114,23 @@ final class ShaderTextureTests: XCTestCase {
         let clock = try XCTUnwrap(LoomTestAnimationClock(view: view, framesPerSecond: 60))
         let shader = try XCTUnwrap(view.mountedLayer("target")?.shader)
         let inputs = try XCTUnwrap(shader.inputs)
-        let queue = try XCTUnwrap(LoomShaders.shared.queue)
-        let pipeline = try XCTUnwrap(LoomShaders.shared.pipeline("mixInputs", library: shader.library))
-        let target = try XCTUnwrap(LoomShaders.shared.makeTexture(width: 4, height: 4, renderTarget: true))
-        let uniforms = LoomShaderState.uniforms(size: CGSize(width: 4, height: 4), scale: 1, time: 0, args: shader.args)
-        func pixels() throws -> [UInt8] {
-            let buffer = try XCTUnwrap(LoomShaderState.encode(queue: queue, pipeline: pipeline, target: target, uniforms: uniforms, texture: nil, inputs: shader.inputs?.bindings ?? []))
-            if target.storageMode == .managed {
-                let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
-                blit.synchronize(resource: target)
-                blit.endEncoding()
-            }
-            buffer.commit()
-            buffer.waitUntilCompleted()
-            XCTAssertNil(buffer.error)
-            var result = [UInt8](repeating: 0, count: 64)
-            target.getBytes(&result, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
-            return result
+        func pixels() throws -> [[UInt8]] {
+            let picture = try shader.picture(), scale = picture.width / 4, all = bytes(picture)
+            return [(0, 0), (3, 0), (0, 3)].map { x, y in Array(all[(y * picture.width + x) * scale * 4 ..< (y * picture.width + x) * scale * 4 + 4]) }
         }
         XCTAssertEqual(inputs.bindings.compactMap { $0 }.count, 2)
-        let initial = try pixels()
-        XCTAssertEqual(Array(initial[0..<4]), [0, 255, 0, 255])
-        XCTAssertEqual(Array(initial[12..<16]), [0, 255, 255, 255])
-        XCTAssertEqual(Array(initial[48..<52]), [255, 0, 0, 255])
+        XCTAssertEqual(try pixels(), [[0, 255, 0, 255], [255, 255, 0, 255], [0, 0, 255, 255]])
         let originalTexture = inputs.bindings[1]
         clock.advance()
         XCTAssertTrue(inputs.bindings[1] === originalTexture)
         view.runtime.set("swapped", .bool(true))
         clock.advance()
-        XCTAssertEqual(Array(try pixels()[0..<4]), [255, 0, 0, 255])
+        XCTAssertEqual(try pixels()[0], [0, 0, 255, 255])
         view.runtime.set("generated", .bool(true))
         clock.advance()
         let noise = try pixels()
-        XCTAssertEqual(noise[2], 61)
-        XCTAssertEqual(noise[14], 233)
+        XCTAssertEqual(noise[0][0], 61)
+        XCTAssertEqual(noise[1][0], 233)
         view.runtime.set("generated", .bool(false))
         clock.advance()
         view.runtime.set("generated", .bool(true))
@@ -164,7 +147,7 @@ final class ShaderTextureTests: XCTestCase {
             return inputs.sample0(uv, loom_arg(u, 0, 0));
         }
         """
-        state level = 0
+        state level = 3
         state first = true
         state second = false
         HStack {
@@ -197,22 +180,7 @@ final class ShaderTextureTests: XCTestCase {
             let shader = try XCTUnwrap(view.mountedLayer("first")?.shader)
             let texture = try XCTUnwrap(binding("first"))
             XCTAssertEqual(texture.texture.mipmapLevelCount, 4)
-            let queue = try XCTUnwrap(LoomShaders.shared.queue)
-            let pipeline = try XCTUnwrap(LoomShaders.shared.pipeline("readLevel", library: shader.library))
-            let target = try XCTUnwrap(LoomShaders.shared.makeTexture(width: 4, height: 4, renderTarget: true))
-            var args = [Float](repeating: 0, count: 32)
-            args[0] = 3
-            let uniforms = LoomShaderState.uniforms(size: CGSize(width: 4, height: 4), scale: 1, time: 0, args: args)
-            let buffer = try XCTUnwrap(LoomShaderState.encode(queue: queue, pipeline: pipeline, target: target, uniforms: uniforms, texture: nil, inputs: shader.inputs?.bindings ?? []))
-            if target.storageMode == .managed {
-                let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
-                blit.synchronize(resource: target)
-                blit.endEncoding()
-            }
-            buffer.commit()
-            buffer.waitUntilCompleted()
-            var pixels = [UInt8](repeating: 0, count: 64)
-            target.getBytes(&pixels, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
+            let pixels = bytes(try shader.picture())
             XCTAssertEqual(Set(pixels.enumerated().filter { $0.offset % 4 != 3 }.map(\.element)).count, 1)
             XCTAssertTrue((126...129).contains(pixels[0]))
             view.runtime.set("second", .bool(true))

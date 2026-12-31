@@ -23,7 +23,6 @@ final class ThemeColorsTests: XCTestCase {
         XCTAssertEqual(ColorRef.mixedGenericRGB(base, .rgba(0), fraction, hsb: true), .mixHSB(base, .rgba(0), fraction))
         XCTAssertEqual(ColorRef.hsl(.nan, .infinity, 50), 0x808080ff)
         XCTAssertEqual(ColorRef.hsl(-120, 100, 50, 0.5), 0x0000ff80)
-        XCTAssertEqual(ColorRef.withOpacity(.token("a"), .nan), .token("a"))
         XCTAssertNil(ColorRef.withAlpha(.token("a"), .infinity))
     }
 

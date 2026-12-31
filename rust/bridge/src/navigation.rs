@@ -529,3 +529,11 @@ fn pending_reveals_do_not_retry_missing_rows_or_confuse_replacements() {
     assert_eq!(pending(true, true, true, true, 1), 5);
     assert_eq!(pending(true, true, true, true, 4), 4);
 }
+
+#[test]
+fn a_locked_route_consumes_and_an_index_below_the_depth_is_a_screen() {
+    let locked = key_route(true, true, 2);
+    assert!(locked.consumes);
+    assert!(!locked.forwards);
+    assert_eq!(target(false, false, 1, true, 3, false, false), 1);
+}

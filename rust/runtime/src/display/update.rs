@@ -218,7 +218,7 @@ impl PageLayout {
         runs
     }
 
-    pub(super) fn exit_carry(&self, mut e: u32, key: u64) -> [f64; 2] {
+    pub(super) fn exit_carry(&self, mut e: u32, key: u64, is_moved: bool) -> [f64; 2] {
         let Updates { shifts, left, .. } = &self.movers.updates;
         if shifts.is_empty() || !self.present(e, key) {
             return [0.; 2];
@@ -228,7 +228,9 @@ impl PageLayout {
         while e != NIL {
             let node = tree.n(e);
             if matches!(node.kind, Kind::Scroll | Kind::HScroll) {
-                let carried = shifts.get(&e).map_or([0.; 2], |shift| shift.carried);
+                let carried = shifts.get(&e).map_or([0.; 2], |shift| {
+                    if is_moved { sum(shift.carried, shift.slid) } else { shift.carried }
+                });
                 return if carried == [0.; 2] { carried } else { sum(carried, moved) };
             }
             if tree.is_lazy(e) || node.kind != Kind::List && self.owns_layer(e) {

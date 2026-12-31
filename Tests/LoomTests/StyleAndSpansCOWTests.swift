@@ -252,6 +252,5 @@ final class StyleAndSpansCOWTests: XCTestCase {
         XCTAssertNil(fresh.rare)
         XCTAssertEqual(reset, fresh)
         XCTAssertEqual(reset.hashValue, fresh.hashValue)
-        XCTAssertTrue(reset.sameStyle(fresh))
     }
 }

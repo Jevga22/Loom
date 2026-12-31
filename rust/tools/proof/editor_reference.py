@@ -14,7 +14,6 @@ else:
     from command_replies import read_replies
 
 
-SWIFT = "9f55be6c020e6c62442d9d5108457d481fd8d9e2"
 TOOLS = Path(__file__).resolve().parents[1]
 SEED, CASES = 4622, 3000
 GROUPS = {
@@ -23,6 +22,12 @@ GROUPS = {
 }
 SHEET = b"@sheet.png@"
 PNG_FIELD = b"k" + b"png".hex().encode() + b":s"
+
+
+def revision(name):
+    if name == "code_editor":
+        return "c4b434d76a2a9b5847fd49352e8a6305efb226e7"
+    return "9f55be6c020e6c62442d9d5108457d481fd8d9e2"
 
 
 def arguments(description):
@@ -45,13 +50,15 @@ def original(folder, name, stubs, sources):
     paths += [f"Sources/LoomTools/Portable/{file}.swift" for file in sources]
     if name == "preview":
         paths.append("Sources/LoomUI/Portable/ElementDiff.swift")
+    elif name == "code_editor":
+        paths.extend(["Sources/LoomGeometry/PrefixEnd.swift", "Sources/LoomCore/LoomTextEdit.swift", "Sources/LoomCore/ExactEdits.swift"])
     env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     for path in paths:
         try:
-            data = subprocess.check_output(["git", "--no-replace-objects", "cat-file", "blob", f"{SWIFT}:{path}"],
+            data = subprocess.check_output(["git", "--no-replace-objects", "cat-file", "blob", f"{revision(name)}:{path}"],
                                            cwd=TOOLS, env=env)
         except (FileNotFoundError, subprocess.CalledProcessError):
-            sys.exit(f"Rebuilding the Swift comparison needs {path} at {SWIFT} in local Git history")
+            sys.exit(f"Rebuilding the Swift comparison needs {path} at {revision(name)} in local Git history")
         (folder / Path(path).name).write_bytes(data)
 
 
@@ -64,12 +71,12 @@ def swift_program(name, args, build):
             build(Path(folder), fresh)
             fresh.replace(program)
     if not program.is_file():
-        sys.exit(f"Run without --built to build Swift from {SWIFT}")
-    identity = f"{SWIFT} {hashlib.sha256(program.read_bytes()).hexdigest()}\n"
+        sys.exit(f"Run without --built to build Swift from {revision(name)}")
+    identity = f"{revision(name)} {hashlib.sha256(program.read_bytes()).hexdigest()}\n"
     if not args.built:
         stamp.write_text(identity)
     elif not stamp.is_file() or stamp.read_text() != identity:
-        sys.exit(f"Unverified Swift program. Run without --built to rebuild from {SWIFT}")
+        sys.exit(f"Unverified Swift program. Run without --built to rebuild from {revision(name)}")
     return program
 
 
@@ -78,12 +85,12 @@ def run(program, out, answer):
         subprocess.run([program], stdin=source, stdout=target, check=True)
 
 
-def recording_key(name, commands, sheet):
+def recording_key(name, commands, sheet=b""):
     if name == "preview":
         if commands.count(sheet) != 1:
             sys.exit("Expected one sheet output command")
         commands = commands.replace(sheet, SHEET)
-    return f"{SWIFT} {name} {hashlib.sha256(commands).hexdigest()}".encode()
+    return f"{revision(name)} {name} {hashlib.sha256(commands).hexdigest()}".encode()
 
 
 def record(out, key, sheet, replies, png):
@@ -96,7 +103,7 @@ def record(out, key, sheet, replies, png):
     (out / "recording.xz").write_bytes(lzma.compress(payload))
 
 
-def replay(name, out, key, sheet):
+def replay(name, out, key, sheet=b""):
     fixture = Path(__file__).with_name(f"{name}.xz")
     stored, png, replies = lzma.decompress(fixture.read_bytes()).split(b"\n", 2)
     if stored != key:
@@ -154,7 +161,7 @@ def compare(name, args, lines, build):
     differ = [i for i, (a, b) in enumerate(zip(swift, rust)) if a != b]
     if not differ and replies != (out / "rust.txt").read_bytes():
         sys.exit("Reply line endings differ")
-    print("Recorded" if recorded else "Live", f"Swift {SWIFT}, seed {args.seed}, cases {args.cases}")
+    print("Recorded" if recorded else "Live", f"Swift {revision(name)}, seed {args.seed}, cases {args.cases}")
     print(", ".join(f"{group} {count}" for group, count in groups.items()))
     print(f"{len(lines)} commands, {len(swift)} answers: {len(differ)} differ; lengths {len(swift)} {len(rust)}")
     for i in differ[:10]:

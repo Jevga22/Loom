@@ -12,6 +12,7 @@ use loom_runtime::{
         actions::Tap,
         batch::{Change, Input as Control, Pinch, TimedInput},
         keyboard::SHIFT,
+        shown_text,
         wheel::Phase,
     },
     display::Sign,
@@ -55,7 +56,6 @@ pub struct FieldRows<'a> {
 #[derive(Clone, Copy)]
 pub struct TypingHost {
     pub clusters: fn(&str) -> Vec<usize>,
-    pub words: fn(&str) -> Vec<usize>,
     pub rows: fn(FieldRows) -> Rows,
     pub speech: fn(&PageLayout, loom_runtime::identity::InstanceId, &loom_runtime::access::SpokenField<'_>) -> Option<loom_runtime::controls::field_speech::FieldSpeech>,
     pub spot: fn(&PageLayout, Point, bool) -> Option<Caret>,
@@ -63,9 +63,18 @@ pub struct TypingHost {
 }
 
 static TYPING: OnceLock<TypingHost> = OnceLock::new();
+static WORDS: OnceLock<fn(&str) -> Vec<usize>> = OnceLock::new();
 
 pub fn set_typing_host(host: TypingHost) {
     let _ = TYPING.set(host);
+}
+
+pub fn set_dictionary(words: fn(&str) -> Vec<usize>) {
+    let _ = WORDS.set(words);
+}
+
+fn dictionary(text: &str) -> Vec<usize> {
+    WORDS.get().map_or_else(Vec::new, |words| words(text))
 }
 
 fn character_ends(text: &str) -> Vec<usize> {
@@ -76,7 +85,11 @@ fn character_ends(text: &str) -> Vec<usize> {
 }
 
 pub(crate) fn field_rules(host: Option<&TypingHost>) -> Segmented {
-    Segmented { clusters: host.map_or(character_ends, |host| host.clusters), words: host.map_or(|_| vec![], |host| host.words) }
+    Segmented { clusters: host.map_or(character_ends, |host| host.clusters), words: dictionary }
+}
+
+pub(crate) fn shown_word(text: &str, at: usize, utf16: bool) -> Option<std::ops::Range<usize>> {
+    shown_text::dictionary_word(text, at, utf16, dictionary)
 }
 
 pub(super) fn field_room(page: &loom_runtime::page::Page<'_>) -> Option<FieldRoom> {
@@ -1281,7 +1294,7 @@ pub(super) fn write_speech(w: &mut frame::Writer, snapshot: &loom_runtime::page:
     Some(speech.runs)
 }
 
-fn edit_spoken(live: &mut super::LivePage, identity: loom_runtime::identity::InstanceId, part: u32, change: Option<&str>, selection: Option<[usize; 2]>) -> Option<()> {
+fn edit_spoken(live: &mut super::LivePage, identity: loom_runtime::identity::InstanceId, part: u32, change: Option<&str>, selection: Option<([usize; 2], bool)>) -> Option<()> {
     let surface = live.surface;
     if live.page.field_edit().is_some_and(|edit| edit.marked().is_some()) {
         if selection.is_some() { return None; }
@@ -1315,8 +1328,9 @@ fn edit_spoken(live: &mut super::LivePage, identity: loom_runtime::identity::Ins
         } else { text };
         let end = live.page.field_edit()?.length();
         typed_reply(live, Typed::Replace { range: [0, end], text, marked: None }, surface, true)?;
-    } else if let Some(range) = selection {
-        typed_reply(live, Typed::Select(range), surface, true)?;
+    } else if let Some((range, upstream)) = selection {
+        let select = if upstream { Typed::SelectUpstream(range) } else { Typed::Select(range) };
+        typed_reply(live, select, surface, true)?;
         let edit = live.page.field_edit()?;
         let (chosen, rules) = ([edit.anchor(), edit.caret()], field_rules(TYPING.get()));
         let [anchor, caret] = chosen.map(|unit| edit.grapheme_boundary(&rules, unit, false));
@@ -1458,11 +1472,13 @@ fn act_spoken(live: &mut super::LivePage, part: u32, mode: u32, args: &[Input<'_
                     let mut position = || runs.offset(loom_text_tools::Position {
                         run: parts.next()?.parse().ok()?,
                         character: parts.next()?.parse().ok()?,
-                    }).map(|(offset, _)| offset);
-                    let range = [position()?, position()?];
+                    });
+                    let (anchor, _) = position()?;
+                    let (caret, line) = position()?;
+                    let upstream = runs.position(caret, Some(line)) != runs.position(caret, None);
                     if parts.next().is_some() { return None }
                     drop(snapshot);
-                    edit_spoken(live, identity, part, None, Some(range))?;
+                    edit_spoken(live, identity, part, None, Some(([anchor, caret], upstream)))?;
                     None
                 }
                 _ => return None,
@@ -1647,7 +1663,7 @@ pub(crate) fn accessibility_action(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     mod field_affix {
         include!("field_affix_tests.rs");
     }
@@ -7033,9 +7049,9 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
             let row = Row { units: 0..field.edit.length(), ..Default::default() };
             Rows { rows: vec![row], ..Default::default() }
         }
+        set_dictionary(|text| if text == "我们明天去北京" { vec![0, 2, 4, 5, 7] } else { vec![] });
         set_typing_host(TypingHost {
             clusters: character_ends,
-            words: |_| vec![],
             rows: single_line_rows,
             speech: |_, _, _| None,
             spot: |_, point, _| {
@@ -8952,7 +8968,7 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
         assert_eq!(all(), second);
         present();
         hover(6., 150);
-        assert_eq!(all().0[2], None);
+        assert_eq!(all().0[2], Some([0., 50., 50.]));
         present();
         assert_eq!(all().0[2], Some([0., 50., 50.]));
         assert!(crate::free(id));
@@ -10496,6 +10512,43 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
             assert_eq!(lit(id), "a");
             assert!(crate::free(id));
         }
+    }
+
+    #[test]
+    fn a_bar_a_host_drags_is_a_live_scroll() {
+        use Input::{Bool, Double, Int, List, Null, Text};
+        let id = hosted(
+            r#"
+            state live = ""
+            on liveScroll(phase, y, id) { live += phase + ":" + str(round(y)) + "," }
+            ScrollView { Rect().frame(width: 200, height: 1000) }.fillWidth().fillHeight().id("feed")
+        "#,
+        );
+        let surface = [Int(200), Int(200), Double(0.), Int(1), Int(1), Int(4096), Null, Int(1)];
+        requested(id, &[Text("render"), List(&surface), List(&[])]);
+        let send = |y: f64, event: &[Input<'_>]| {
+            let packet = [List(&surface), List(&[]), List(&[Double(195.), Double(y), Int(0), Bool(true)]), List(&[List(event)])];
+            let answer = dispatch(id, Some(&[b"LPI1", &written(&packet)[..]].concat()));
+            assert_eq!(answer.state, crate::DONE);
+            assert!(crate::free(answer.id));
+        };
+        let (x, top, low) = (Double(195.), Double(10.), Double(60.));
+        for (press, end) in [
+            (&[Int(28), x, top][..], &[Int(1), x, low, Null, Bool(false)][..]),
+            (&[Int(0), x, top, Int(1)], &[Int(7)]),
+        ] {
+            let before = slot(id, 0);
+            send(10., press);
+            assert_eq!(slot(id, 0), before);
+            send(60., &[Int(6), x, low, Int(3)]);
+            let moved = slot(id, 0)[before.len()..].to_owned();
+            let y = moved.strip_prefix("began:0,changed:").and_then(|y| y.strip_suffix(',')).unwrap().to_owned();
+            assert!(y.parse::<f64>().unwrap() > 200.);
+            send(60., &[Int(6), x, top, Int(3)]);
+            send(10., end);
+            assert_eq!(slot(id, 0), format!("{before}began:0,changed:{y},changed:0,ended:0,"));
+        }
+        assert!(crate::free(id));
     }
 
     #[test]

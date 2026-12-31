@@ -5,21 +5,30 @@ import subprocess
 import sys
 from pathlib import Path
 
-parser = argparse.ArgumentParser(description="Compare the Rust code editor with the Swift files it replaced, taken from the Git history, on seeded edit scripts, byte for byte.")
+if __package__:
+    from . import editor_reference
+else:
+    import editor_reference
+
+NAME = "code_editor"
+SCRIPTS, STEPS = 400, 120
+parser = argparse.ArgumentParser(description="Check the Rust code editor against recorded Swift replies. Other inputs use the original Swift editor from local Git history.")
 parser.add_argument("out", type=Path, help="directory for the build products and the two answers")
-parser.add_argument("--scripts", type=int, default=400, help="edit scripts, each on a text of its own")
-parser.add_argument("--steps", type=int, default=120, help="edits in a script")
-parser.add_argument("--seed", type=int, default=4622)
+parser.add_argument("--scripts", type=int, default=SCRIPTS, help="edit scripts, each on a text of its own")
+parser.add_argument("--steps", type=int, default=STEPS, help="edits in a script")
+parser.add_argument("--seed", type=int, default=editor_reference.SEED)
 parser.add_argument("--strict-search", action="store_true", help="count the matches of a search among the failures")
-parser.add_argument("--built", action="store_true", help="use the two programs of an earlier run")
+parser.add_argument("--built", action="store_true", help="reuse the programs of an earlier run")
+parser.add_argument("--record", action="store_true", help="rebuild Swift and save its default replies under out")
 args = parser.parse_args()
-out = args.out.resolve()
+default = (args.seed, args.scripts, args.steps) == (editor_reference.SEED, SCRIPTS, STEPS)
+if args.record and (args.built or not default):
+    parser.error("--record requires a fresh build and the default seed, scripts and steps")
+args.out = args.out.resolve()
+out = args.out
 out.mkdir(parents=True, exist_ok=True)
-here = Path(__file__).resolve().parent / "code_editor"
 repo = Path(__file__).resolve().parents[3]
-REFERENCE = "c4b434d76a2a9b5847fd49352e8a6305efb226e7"
-swift_program = out / "swift-reference"
-rust_program = out / "target/release/examples/dump"
+rust_program = out / "target/release/examples" / ("dump.exe" if os.name == "nt" else "dump")
 rng = random.Random(args.seed)
 
 LOOM = 'import ui\nstate total = 1\nstate name = "a"\n\ncomponent Card(title, note) {\n    VStack(spacing: 5%) {\n        Text("\\(title) of \\(total + 1)").color("#FF8800").padding(4.5)\n        ui.card(total, $name).padding(true) // total and name\n        /* note\n           over lines */\n        Text("漢字 \\"quoted\\" 👩‍👩‍👧 e\u0301").font(.body)\n    }\n}\nlet שלום = [total, 1_000, .left]\n'
@@ -116,24 +125,18 @@ def pure_cases():
     return cases
 
 
-def reference(path):
-    source = subprocess.run(["git", "-C", repo, "show", f"{REFERENCE}:{path}"], check=True, capture_output=True).stdout
-    file = out / "reference" / Path(path).name
-    file.parent.mkdir(exist_ok=True)
-    file.write_bytes(source)
-    return file
-
-
-def build():
+def build(out, swift_program):
+    names = ["CodeBuffer", "CodeTyping", "CodeMarks", "CodeMatches", "LineOffsetIndex"]
+    editor_reference.original(out, NAME, ["stub", "driver"], names)
     swiftc = os.environ.get("SWIFTC", "swiftc")
     modules = out / "modules"
     modules.mkdir(exist_ok=True)
     common = [swiftc, "-parse-as-library", "-package-name", "loom", "-suppress-warnings", "-module-cache-path", str(out / "cache")]
-    subprocess.run([*common, "-emit-module", "-emit-module-path", modules / "LoomCompiler.swiftmodule", "-module-name", "LoomCompiler", "-c", here / "stub.swift", "-o", modules / "stub.o"], check=True)
-    subprocess.run([*common, "-emit-module", "-emit-module-path", modules / "LoomGeometry.swiftmodule", "-module-name", "LoomGeometry", "-c", reference("Sources/LoomGeometry/PrefixEnd.swift"), "-o", modules / "geometry.o"], check=True)
+    subprocess.run([*common, "-emit-module", "-emit-module-path", modules / "LoomCompiler.swiftmodule", "-module-name", "LoomCompiler", "-c", out / "stub.swift", "-o", modules / "stub.o"], check=True)
+    subprocess.run([*common, "-emit-module", "-emit-module-path", modules / "LoomGeometry.swiftmodule", "-module-name", "LoomGeometry", "-c", out / "PrefixEnd.swift", "-o", modules / "geometry.o"], check=True)
     # CodeBuffer uses the pure Swift character boundaries of LoomTextEdit, not its field editing or Rust bridge.
     # Take the original declarations through after(), omitting only the unused undoDepth (which needs pendingUndo).
-    edit = reference("Sources/LoomCore/LoomTextEdit.swift").read_text(encoding="utf-8")
+    edit = (out / "LoomTextEdit.swift").read_text(encoding="utf-8")
     start = edit.index("public struct LoomTextEdit: ")
     undo_depth = edit.index("    public var undoDepth:", start)
     resume = edit.index("\n", undo_depth) + 1
@@ -141,41 +144,59 @@ def build():
     (out / "LoomTextEdit.swift").write_text(edit[start:undo_depth] + edit[resume:end] + "}\n", encoding="utf-8")
     subprocess.run([*common, "-O", "-emit-module", "-emit-module-path", modules / "LoomCore.swiftmodule",
                     "-module-name", "LoomCore", "-c", out / "LoomTextEdit.swift", "-o", modules / "core.o"], check=True)
-    (out / "main.swift").write_text((here / "driver.swift").read_text())
-    names = ["CodeBuffer", "CodeTyping", "CodeMarks", "CodeMatches", "LineOffsetIndex"]
-    sources = [reference(f"Sources/LoomTools/Portable/{name}.swift") for name in names] + [reference("Sources/LoomCore/ExactEdits.swift")]
+    driver = (out / "driver.swift").read_text(encoding="utf-8")
+    if os.name == "nt":
+        driver = driver.replace("setvbuf(stdout, nil, _IOLBF, 0)\n", "")
+    (out / "main.swift").write_text(driver, encoding="utf-8")
+    sources = [out / f"{name}.swift" for name in names + ["ExactEdits"]]
     subprocess.run([swiftc, "-O", "-package-name", "loom", "-suppress-warnings", "-module-cache-path", out / "cache", "-I", modules, out / "main.swift", *sources, modules / "stub.o", modules / "geometry.o", modules / "core.o", "-o", swift_program], check=True)
-    subprocess.run(["cargo", "build", "--release", "--locked", "-j", "4", "--manifest-path", repo / "rust/code-editor/Cargo.toml", "--example", "dump"],
-                   env=dict(os.environ, CARGO_TARGET_DIR=str(out / "target")), check=True)
 
 
-if not args.built:
-    build()
+def run_program(name, program):
+    run = subprocess.run([program], input=text, text=True, encoding="utf-8", capture_output=True, timeout=1800)
+    (out / f"{name}.txt").write_bytes(run.stdout.encode("utf-8"))
+    if run.returncode != 0:
+        done = run.stdout.count("\n")
+        step = lines[done][:300] if done < len(lines) else "<after the last command>"
+        sys.exit(f"{name} stopped with {run.returncode} after {done} steps, at: {step}\n{run.stderr[-1500:]}")
+    return run.stdout
+
+
+def checked_replies(name, output):
+    replies = output.split("\n")
+    if not output.endswith("\n"):
+        sys.exit(f"{name} returned {output.count(chr(10))} complete replies for {len(lines)} commands, without a final newline")
+    replies.pop()
+    if len(replies) != len(lines):
+        sys.exit(f"{name} returned {len(replies)} replies for {len(lines)} commands")
+    for index, (command, reply) in enumerate(zip(lines, replies)):
+        if reply in ("?", "unknown"):
+            sys.exit(f"{name} did not recognize command {index + 1}: {command[:300]}")
+        if not reply.strip() and not (reply == "" and command.startswith("P lines ")):
+            sys.exit(f"{name} returned an empty reply for command {index + 1}: {command[:300]}")
+    return replies
+
+
 lines = []
 for index in range(args.scripts):
     lines += script(["loom", "loom", "json", "plain"][index % 4])
 lines += pure_cases()
 text = "\n".join(lines) + "\n"
-answers = {}
-(out / "script.txt").write_text(text)
-for name, program in (("swift", swift_program), ("rust", rust_program)):
-    run = subprocess.run([program], input=text, text=True, capture_output=True, timeout=1800)
-    (out / f"{name}.txt").write_text(run.stdout)
-    if run.returncode != 0:
-        done = run.stdout.count("\n")
-        step = lines[done][:300] if done < len(lines) else "<after the last command>"
-        sys.exit(f"{name} stopped with {run.returncode} after {done} steps, at: {step}\n{run.stderr[-1500:]}")
-    replies = run.stdout.split("\n")
-    if not run.stdout.endswith("\n"):
-        sys.exit(f"{name} returned {run.stdout.count(chr(10))} complete replies for {len(lines)} commands, without a final newline")
-    replies.pop()
-    if len(replies) != len(lines):
-        sys.exit(f"{name} returned {len(replies)} replies for {len(lines)} commands")
-    for index, (command, reply) in enumerate(zip(lines, replies)):
-        if not reply.strip() and not command.startswith("P lines "):
-            sys.exit(f"{name} returned an empty reply for command {index + 1}: {command[:300]}")
-    answers[name] = replies
-inputs = lines
+commands = text.encode("utf-8")
+(out / "script.txt").write_bytes(commands)
+key = editor_reference.recording_key(NAME, commands)
+recorded = default and not args.record
+if recorded:
+    editor_reference.replay(NAME, out, key)
+    output = (out / "swift.txt").read_bytes().decode("utf-8")
+else:
+    output = run_program("swift", editor_reference.swift_program(NAME, args, build))
+swift = checked_replies("swift", output)
+if not args.built:
+    subprocess.run(["cargo", "build", "--release", "--locked", "-j", "4", "--manifest-path", repo / "rust/code-editor/Cargo.toml", "--example", "dump"],
+                   env=dict(os.environ, CARGO_TARGET_DIR=str(out / "target")), check=True)
+rust = checked_replies("rust", run_program("rust", rust_program))
+print("Recorded" if recorded else "Live", f"Swift {editor_reference.revision(NAME)}, seed {args.seed}")
 SEARCH = ("mi=", "mw=")
 
 
@@ -187,7 +208,7 @@ def differing(a, b, search):
     return [(x, y) for x, y in zip(fields(a), fields(b)) if x != y and (search is None or x.startswith(SEARCH) == search)]
 
 
-pairs = list(zip(answers["swift"], answers["rust"]))
+pairs = list(zip(swift, rust))
 differences = [index for index, (a, b) in enumerate(pairs) if differing(a, b, False) or (len(fields(a)) != len(fields(b)))]
 searches = [index for index, (a, b) in enumerate(pairs) if differing(a, b, True)]
 pure = sum(1 for line in lines if line.startswith("P "))
@@ -195,7 +216,10 @@ print(f"{len(lines) - pure} steps in {args.scripts} scripts and {pure} pure case
 print(f"search matches: {len(searches)} steps differ (strict with --strict-search)")
 search_examples = searches[:8] if args.strict_search else []
 for index in sorted(set(differences[:8]).union(search_examples)):
-    print(f"\nstep {index + 1}: {inputs[index][:200]}")
+    print(f"\nstep {index + 1}: {lines[index][:200]}")
     for a, b in differing(*pairs[index], None if index in search_examples else False):
         print(f"  swift {a[:300]}\n  rust  {b[:300]}")
-sys.exit(1 if differences or (args.strict_search and searches) else 0)
+failed = bool(differences or (args.strict_search and searches))
+if args.record and not failed:
+    editor_reference.record(out, key, sheet=b"", replies=output.encode("utf-8"), png=b"")
+sys.exit(1 if failed else 0)

@@ -56,7 +56,7 @@ class DriverTests(unittest.TestCase):
                 self.assertIn(word, result.stderr.split())
             refused = subprocess.run([*command, "--night"], env=environment, capture_output=True, text=True)
             self.assertEqual(refused.returncode, 2)
-            missing = subprocess.run(command, env=dict(environment, LOOM_TOOLS=str(tools) + "-gone", LOOM_DESKTOP=str(tools)),
+            missing = subprocess.run(command, env=dict(environment, LOOM_TOOLS=str(tools) + "-gone"),
                                      capture_output=True, text=True)
             self.assertEqual((missing.returncode, missing.stdout), (2, ""))
             self.assertIn("loom-tools-gone", missing.stderr)
@@ -127,7 +127,7 @@ for line in sys.stdin:
 """, encoding="utf-8")
             def run(*args):
                 result = subprocess.run([sys.executable, "-B", drive.__file__, str(file), *args],
-                                        env={**os.environ, "LOOM_DESKTOP": sys.executable},
+                                        env={**os.environ, "LOOM_TOOLS": sys.executable},
                                         capture_output=True, encoding="utf-8", timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return result.stdout
@@ -170,7 +170,7 @@ for line in sys.stdin:
 ''', encoding="utf-8")
             def run(*args):
                 return subprocess.run([sys.executable, "-B", drive.__file__, str(file), *args],
-                                      env={**os.environ, "LOOM_DESKTOP": sys.executable},
+                                      env={**os.environ, "LOOM_TOOLS": sys.executable},
                                       capture_output=True, encoding="utf-8", timeout=10)
             initial = run("--json")
             self.assertEqual(initial.returncode, 0, initial.stderr)

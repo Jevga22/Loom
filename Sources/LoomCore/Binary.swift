@@ -337,14 +337,20 @@ extension Document {
         }
     }
 
-    public struct BinaryPrefix {
-        fileprivate let tables: Result<DocumentTables, DecodeError>
-        let stringTableEnd: Int
-        public let encodedByteCount: Int
+    public init(data: Data, limits: DecodeLimits = DecodeLimits()) throws {
+        guard data.count <= limits.maxBytes else { throw DecodeError(message: "too large", offset: 0) }
+        let bytes = [UInt8](data)
+        var tables = try DocumentTables(loom_document_validate(bytes, bytes.count, limits.read, LoomVectorLimits(limits.vectors), false), bytes, limits)
+        tables.strings = tables.items { $0.text() }
+        self = try tables.document()
     }
 
-    public init(data: Data, limits: DecodeLimits = DecodeLimits()) throws {
-        try self.init(binaryPrefix: Self.prepareBinaryPrefix(data, limits: limits))
+    var names: LoomPageNames {
+        memoized("names") {
+            let bytes = bundledBytes ?? [UInt8](encoded()), limits = DecodeLimits.bundled
+            var tables = try? DocumentTables(loom_document_validate(bytes, bytes.count, limits.read, LoomVectorLimits(limits.vectors), true), bytes, limits)
+            return tables?.names() ?? LoomPageNames()
+        }
     }
 
     public struct Summary: Equatable {
@@ -359,24 +365,6 @@ extension Document {
         let result = loom_binary_prefix(bytes, bytes.count, limits.read)
         var tables = try DocumentTables(result, bytes, limits)
         return Summary(title: tables.text(), state: tables.items { $0.text() }, functions: tables.items { $0.text() })
-    }
-
-    public static func prepareBinaryPrefix(_ data: Data, limits: DecodeLimits = DecodeLimits()) throws -> BinaryPrefix {
-        guard data.count <= limits.maxBytes else { throw DecodeError(message: "too large", offset: 0) }
-        let bytes = [UInt8](data)
-        let result = loom_document_validate(bytes, bytes.count, limits.read, LoomVectorLimits(limits.vectors))
-        do {
-            var tables = try DocumentTables(result, bytes, limits)
-            tables.strings = tables.items { $0.text() }
-            return BinaryPrefix(tables: .success(tables), stringTableEnd: result.prefix_end, encodedByteCount: bytes.count)
-        } catch let error as DecodeError where result.prefix_end > 0 {
-            return BinaryPrefix(tables: .failure(error), stringTableEnd: result.prefix_end, encodedByteCount: bytes.count)
-        }
-    }
-
-    public init(binaryPrefix: BinaryPrefix) throws {
-        var tables = try binaryPrefix.tables.get()
-        self = try tables.document()
     }
 }
 
@@ -425,6 +413,17 @@ private struct DocumentTables {
         let text = (0..<length).map { UInt8(truncatingIfNeeded: words[at + $0 / 4] >> (8 * ($0 % 4))) }
         at += (length + 3) / 4
         return String(decoding: text, as: UTF8.self)
+    }
+
+    mutating func known() -> String? {
+        let isKnown = word() != 0, text = packed()
+        return isKnown ? text : nil
+    }
+
+    mutating func names() -> LoomPageNames {
+        LoomPageNames(images: items { $0.packed() }, screens: items { $0.packed() }, ids: items { $0.packed() }, roles: items { $0.packed() },
+                      events: items { ($0.packed(), $0.count()) }, calls: items { ($0.count(), $0.known()) }, sourceCalls: items { ($0.count(), $0.known()) },
+                      fields: items { $0.packed() }, soleEvents: items { $0.known() })
     }
 
     mutating func items<T>(_ read: (inout Self) -> T) -> [T] {
@@ -555,7 +554,7 @@ private struct DocumentTables {
                 let length = Int(word() & 0xffff)
                 children = NodeChildren(run: index(), count: length)
             } else {
-                children = NodeChildren(list: arguments())
+                children = NodeChildren(arguments())
             }
             nodes.append(Node(kind: NodeKind(rawValue: UInt8(truncatingIfNeeded: code))!, props: props, children: children, locals: UInt8(code >> 8)))
         }
@@ -582,13 +581,20 @@ private struct DocumentTables {
             vectors.append(result.vector)
             offset = result.end
         }
-        var facts = LoomNodeFacts(flags: nodes.map { _ in word() }, secrets: Set(state.indices.filter { _ in word() != 0 }))
+        let facts = LoomNodeFacts(flags: nodes.map { _ in word() }, secrets: Set(state.indices.filter { _ in word() != 0 }))
         let used = word()
         if used != .max { facts.uses = (0..<Int(used)).map { _ in (count(), UInt8(truncatingIfNeeded: word())) } }
         facts.kinds = UInt64(word()) | UInt64(word()) << 32
         facts.properties = (0..<Int(LOOM_PROPERTY_WORDS)).map { _ in word() }
         facts.directMacPage = word() == 1
         facts.features = items { LoomEngineFeature(version: $0.packed(), name: $0.packed()) }
+        facts.readsImageSizes = word() & UInt32(LOOM_PAGE_READS_IMAGE_SIZES) != 0
+        (facts.expressions, facts.actions) = (count(), count())
+        facts.exclusive = items { $0.count() }
+        facts.opening = items { ($0.string(), $0.count()) }
+        let plan = word(), tables = count(), start = count(), end = count()
+        if plan != .max { facts.plan = Int(plan) }
+        if plan != .max || !facts.opening.isEmpty { facts.program = Array(bytes[..<tables] + bytes[start..<end]) }
         return Document(title: title, state: state, linked: expressions, actions: actions, nodes: nodes, root: root, functions: functions,
                         handlers: handlers, sources: sources, meta: meta, vectors: vectors, bundledBytes: limits.retainsBinary && bytes.count <= 1 << 20 ? bytes : nil, nodeFacts: facts)
     }

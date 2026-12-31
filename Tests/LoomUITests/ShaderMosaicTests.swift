@@ -51,10 +51,9 @@ final class ShaderMosaicTests: XCTestCase {
     func testMosaicStagesMatchCIPixellateOnSquareCells() throws {
         guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let source = try pattern(width: 32, height: 32)
-        let size = CGSize(width: 32, height: 32)
-        func mosaic(_ time: Double) throws -> [UInt8] {
-            bytes(try XCTUnwrap(LoomShaders.renderImage("mosaic", content: source, size: size, scale: 1, args: [.list([.int(4), .int(4)]), .double(0.1), .null, .list([.double(0.5), .double(0.5)])], time: time)))
-        }
+        let page = try ShadedPage(##"Rect().fill("#fff").layerEffect("mosaic", [4, 4], 0.1, [], [0.5, 0.5])"##, width: 32, height: 32)
+        let content = try shaderTexture(source)
+        func mosaic(_ time: Float) throws -> [UInt8] { bytes(try page.state.picture(over: content, time: time)) }
         XCTAssertLessThanOrEqual(maxDifference(try mosaic(0.05), bytes(try pixellated(source, block: 4))), 3, "first stage is CIPixellate at half the cell")
         XCTAssertLessThanOrEqual(maxDifference(try mosaic(0.15), bytes(try pixellated(source, block: 2))), 3, "second stage is CIPixellate at a quarter of the cell")
         XCTAssertLessThanOrEqual(maxDifference(try mosaic(0.25), bytes(source)), 1, "third stage is the sharp image")
@@ -63,7 +62,8 @@ final class ShaderMosaicTests: XCTestCase {
     func testMosaicBlocksStretchWithAnisotropicCells() throws {
         guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let source = try pattern(width: 48, height: 16)
-        let out = bytes(try XCTUnwrap(LoomShaders.renderImage("mosaic", content: source, size: CGSize(width: 48, height: 16), scale: 1, args: [.list([.int(4), .int(2)]), .double(0.1)], time: 0)))
+        let page = try ShadedPage(##"Rect().fill("#fff").layerEffect("mosaic", [4, 2], 0.1)"##, width: 48, height: 16)
+        let out = bytes(try page.state.picture(over: shaderTexture(source)))
         func at(_ x: Int, _ y: Int) -> [UInt8] { Array(out[(y * 48 + x) * 4 ..< (y * 48 + x) * 4 + 4]) }
         XCTAssertEqual(at(0, 0), at(5, 3), "one coarse block spans half a 12 x 8 cell")
         XCTAssertNotEqual(at(5, 3), at(6, 3))
@@ -83,31 +83,18 @@ final class ShaderMosaicTests: XCTestCase {
         clock.advance()
         let shader = try XCTUnwrap(view.mountedLayer("target")?.shader)
         XCTAssertNotNil(shader.inputs?.bindings.first ?? nil)
-        let queue = try XCTUnwrap(LoomShaders.shared.queue)
-        let pipeline = try XCTUnwrap(LoomShaders.shared.pipeline("mosaic"))
-        let content = try XCTUnwrap(LoomShaders.shared.makeTexture(width: 8, height: 4))
-        let red: [UInt8] = Array(Array(repeating: [UInt8(0), 0, 255, 255], count: 32).joined())
-        content.replace(region: MTLRegionMake2D(0, 0, 8, 4), mipmapLevel: 0, withBytes: red, bytesPerRow: 32)
-        let target = try XCTUnwrap(LoomShaders.shared.makeTexture(width: 8, height: 4, renderTarget: true))
-        func pixels(at time: Float) throws -> [UInt8] {
-            let uniforms = LoomShaderState.uniforms(size: CGSize(width: 8, height: 4), scale: 1, time: time, args: shader.args)
-            let buffer = try XCTUnwrap(LoomShaderState.encode(queue: queue, pipeline: pipeline, target: target, uniforms: uniforms, texture: content, inputs: shader.inputs?.bindings ?? []))
-            if target.storageMode == .managed {
-                let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
-                blit.synchronize(resource: target)
-                blit.endEncoding()
-            }
-            buffer.commit()
-            buffer.waitUntilCompleted()
-            var result = [UInt8](repeating: 0, count: 128)
-            target.getBytes(&result, bytesPerRow: 32, from: MTLRegionMake2D(0, 0, 8, 4), mipmapLevel: 0)
-            return result
+        let list = try XCTUnwrap(shader.list), scale = list.width / 8
+        let ctx = try XCTUnwrap(LoomShaderState.context(list.width, list.height))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: list.width, height: list.height))
+        let content = try shaderTexture(XCTUnwrap(ctx.makeImage()))
+        func pixel(_ x: Int, _ y: Int, at time: Float) throws -> [UInt8] {
+            let start = (y * list.width + x) * scale * 4
+            return Array(bytes(try shader.picture(over: content, time: time))[start ..< start + 4])
         }
-        let early = try pixels(at: 0.05)
-        XCTAssertEqual(Array(early[0..<4]), [0, 0, 255, 255], "the first cell has started")
-        XCTAssertEqual(early[(1 * 8 + 6) * 4 + 3], 0, "the second cell waits for its own start time")
-        let late = try pixels(at: 0.2)
-        XCTAssertEqual(Array(late[((1 * 8 + 6) * 4)..<((1 * 8 + 6) * 4 + 4)]), [0, 0, 255, 255], "the second cell has started")
+        XCTAssertEqual(try pixel(0, 0, at: 0.05), [255, 0, 0, 255], "the first cell has started")
+        XCTAssertEqual(try pixel(6, 1, at: 0.05)[3], 0, "the second cell waits for its own start time")
+        XCTAssertEqual(try pixel(6, 1, at: 0.2), [255, 0, 0, 255], "the second cell has started")
     }
     #endif
 }

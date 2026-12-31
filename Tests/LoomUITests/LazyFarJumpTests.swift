@@ -72,7 +72,7 @@ final class LazyFarJumpTests: XCTestCase {
 
     func pump(_ view: LoomView, seconds: Double) {
         let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline || view.hasPendingPrefetch && Date() < deadline.addingTimeInterval(5) {
+        while Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
         }
     }

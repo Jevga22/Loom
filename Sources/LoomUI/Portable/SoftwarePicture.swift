@@ -215,7 +215,7 @@ struct LoomSoftwarePicture {
     private(set) var pixels: [UInt8]
     private let isOpaque: Bool
 
-    init?(_ drawing: LoomPictureDrawing, packedRows: Bool = false, grid: (LoomPixelImage) -> LoomPixelGrid?) {
+    init?(_ drawing: LoomPictureDrawing, packedRows: Bool = false, corners: LoomImageOptions? = nil, grid: (LoomPixelImage) -> LoomPixelGrid?) {
         guard let (width, height) = LoomRuntimeLimits.bitmap(width: CGFloat(drawing.pixelWidth), height: CGFloat(drawing.pixelHeight), scale: 1) else { return nil }
         (self.width, self.height, isOpaque) = (width, height, drawing.isOpaque)
         bytesPerRow = packedRows ? width * 4 : LoomBitmapPlan.rowBytes(width)
@@ -233,6 +233,10 @@ struct LoomSoftwarePicture {
             program.add(step, transform, base: base, width: width, height: height, grid: grid)
         }
         guard program.draw(into: &pixels) else { return nil }
+        if let corners, corners.hasCorners {
+            guard LoomPixelEffect.image.draw(&pixels, width: width, height: height, rowBytes: bytesPerRow,
+                                             [drawing.scale, corners.topLeft, corners.topRight, corners.bottomLeft, corners.bottomRight, 1]) else { return nil }
+        }
     }
 
     @discardableResult

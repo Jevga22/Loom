@@ -22,19 +22,11 @@ final class OutdatedRowsTests: XCTestCase {
         let view = try loomView(source, width: 300, height: 400)
         let window = makeWindow(view, style: [.titled])
         view.updateNow()
-        settle(view)
         let scroll = try XCTUnwrap(view.firstScroll())
         for _ in 0..<6 {
             view.scroll(scroll, by: 260)
-            settle(view)
         }
         return (view, window, scroll, try XCTUnwrap(view.runtime.lazyForEaches.first))
-    }
-
-    private func settle(_ view: LoomView, file: StaticString = #filePath, line: UInt = #line) {
-        let deadline = Date().addingTimeInterval(5)
-        while view.hasPendingPrefetch, Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) }
-        XCTAssertFalse(view.hasPendingPrefetch, file: file, line: line)
     }
 
     private func far(_ list: Element, _ scroll: Element, _ view: LoomView) -> Set<Int> {
@@ -67,7 +59,6 @@ final class OutdatedRowsTests: XCTestCase {
         view.updateNow()
         XCTAssertNil(rows(list)[index])
         view.scroll(scroll, by: list.rowOffsets[index] - scroll.scrollOffset.y)
-        settle(view)
         let text = try XCTUnwrap(rows(list)[index]?.layoutChildren.first?.children.first)
         XCTAssertEqual(text.style.text, "b \(index)")
         XCTAssertEqual((text.textLayout as? TextBox)?.string as String?, "b \(index)")

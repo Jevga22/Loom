@@ -5,9 +5,9 @@ import XCTest
 
 final class SoftwarePassPolicyTests: XCTestCase {
     func testAcceptsOnlyIdentityBlurPasses() {
-        let blur = LoomShaderPass(name: nil, radius: 4, args: [], scale: 1)
+        let blur = LoomShaderPass(name: nil, radius: 4, scale: 1)
         XCTAssertTrue(LoomSoftwarePassPolicy.supports(name: "identity", passes: [blur]))
-        XCTAssertFalse(LoomSoftwarePassPolicy.supports(name: "identity", passes: [LoomShaderPass(name: "copy", radius: 0, args: [], scale: 1)]))
+        XCTAssertFalse(LoomSoftwarePassPolicy.supports(name: "identity", passes: [LoomShaderPass(name: "copy", radius: 0, scale: 1)]))
         XCTAssertFalse(LoomSoftwarePassPolicy.supports(name: "other", passes: [blur]))
     }
 
@@ -20,7 +20,7 @@ final class SoftwarePassPolicyTests: XCTestCase {
     }
 
     func testRadiusAndDownscalePolicy() {
-        let passes = [LoomShaderPass(name: nil, radius: 2, radiusY: 7, args: [], scale: 1)]
+        let passes = [LoomShaderPass(name: nil, radius: 2, radiusY: 7, scale: 1)]
         XCTAssertEqual(LoomSoftwarePassPolicy.largestRadius(passes), 7)
         XCTAssertNil(LoomSoftwarePassPolicy.downscaleTarget(width: 100, height: 80, factor: 1))
         XCTAssertEqual(LoomSoftwarePassPolicy.downscaleTarget(width: 100, height: 80, factor: 2)?.width, 50)

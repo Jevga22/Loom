@@ -91,6 +91,10 @@ impl Slide {
 }
 
 impl PageLayout {
+    pub(crate) fn plays_row_tracks(&self) -> bool {
+        self.entrances.hosted && (self.row_drag.is_some() || !self.entrances.slides.is_empty())
+    }
+
     pub(crate) fn slide_rows(&mut self, slides: impl IntoIterator<Item = (InstanceId, RowSlide)>) -> bool {
         self.ensure_by_identity();
         let mut moves = false;

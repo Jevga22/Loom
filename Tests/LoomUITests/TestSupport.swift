@@ -10,6 +10,7 @@ import XCTest
 @testable import LoomNavigation
 @testable import LoomTools
 @testable import LoomUI
+import class LoomUI.LoomLayerHost
 
 extension XCTestCase {
     static func fixture(_ name: String) throws -> String {
@@ -319,6 +320,45 @@ func rendered(_ source: String, width: CGFloat, height: CGFloat, theme: LoomThem
 
 func make(_ source: String, width: CGFloat = 400, height: CGFloat = 600) throws -> LoomView { try rendered(source, width: width, height: height) }
 
+extension LoomShaderState {
+    func picture(over content: MTLTexture? = nil, time: Float = 0) throws -> CGImage {
+        let shaders = LoomShaders.shared
+        let frame = try XCTUnwrap(self.frame(XCTUnwrap(programs(shaders)), over: content, time: time))
+        let target = try XCTUnwrap(shaders.makeTexture(width: frame.list.width, height: frame.list.height, renderTarget: true))
+        let buffer = try XCTUnwrap(shaders.queue?.makeCommandBuffer())
+        XCTAssertTrue(frame.draw(into: target, in: buffer))
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertNil(buffer.error)
+        return try XCTUnwrap(LoomShaders.readBack(target))
+    }
+}
+
+struct ShadedPage {
+    let host: LoomLayerHost
+    let state: LoomShaderState
+
+    init(_ document: Document, width: CGFloat, height: CGFloat, scale: CGFloat = 1) throws {
+        host = LoomLayerHost(document: document, size: CGSize(width: width, height: height), trust: .app, scale: scale)
+        host.updateNow()
+        state = try XCTUnwrap(loomLayer(in: XCTUnwrap(host.element(id: "target")?.renderObject as? CALayer))?.shader)
+    }
+
+    init(_ element: String, width: CGFloat, height: CGFloat, scale: CGFloat = 1) throws {
+        var document = try LoomCompiler.compile(element + ".frame(width: \(width), height: \(height)).id(\"target\")", trust: .app)
+        try LoomShaderBuild.embedLibrary(&document, file: "target.loom")
+        try self.init(document, width: width, height: height, scale: scale)
+    }
+}
+
+func shaderTexture(_ image: CGImage) throws -> MTLTexture {
+    let context = try XCTUnwrap(LoomShaderState.context(image.width, image.height))
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    let texture = try XCTUnwrap(LoomShaders.shared.makeTexture(width: image.width, height: image.height))
+    texture.replace(region: MTLRegionMake2D(0, 0, image.width, image.height), mipmapLevel: 0, withBytes: try XCTUnwrap(context.data), bytesPerRow: context.bytesPerRow)
+    return texture
+}
+
 class Counter {
     private let lock = NSLock()
     private var main = 0
@@ -342,10 +382,12 @@ class FlippedContainer: NSView {
 extension LoomView {
     func mountedLayer(_ id: String) -> LoomLayer? {
         guard let page = rustPage, page.isLive else { return element(id: id)?.renderObject as? LoomLayer }
-        return page.layers(id: id).lazy.compactMap { layer in
-            sequence(first: layer) { $0.sublayers?.first }.first { $0 is LoomLayer } as? LoomLayer
-        }.first
+        return page.layers(id: id).lazy.compactMap(loomLayer).first
     }
+}
+
+func loomLayer(in layer: CALayer) -> LoomLayer? {
+    sequence(first: layer) { $0.sublayers?.first }.first { $0 is LoomLayer } as? LoomLayer
 }
 
 func layer(_ view: LoomView, _ id: String) throws -> LoomLayer { try XCTUnwrap(view.mountedLayer(id)) }

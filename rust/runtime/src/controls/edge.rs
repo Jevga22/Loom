@@ -100,6 +100,49 @@ impl Scene<'_> {
 }
 
 impl Controls {
+    pub(super) fn track_fling(&mut self, scene: &mut Scene<'_>, event: &loom_motion::ScrollEvent, now: f64) {
+        use loom_motion::{AxisMode, GestureVelocity, Phase};
+        if event.momentum_phase != Phase::NONE {
+            if self.wheel_pulled && let Some(monitor) = &mut self.trackpad {
+                monitor.monitor(event);
+                if matches!(event.momentum_phase, Phase::ENDED | Phase::CANCELLED)
+                    && let Some(edge) = &self.edge
+                    && let Some(plan) = &edge.stretch.settling
+                    && monitor.momentum_end_freezes_glide(edge.placed.1.abs() * scene.scale >= 1.)
+                {
+                    self.step_edge(scene, plan.momentum_end_sample_time(now));
+                    if self.edge.as_ref().is_some_and(|e| e.placed.1 == 0.) {
+                        self.edge = None;
+                    }
+                }
+            }
+            return;
+        }
+        if matches!(event.phase, Phase::MAY_BEGIN | Phase::BEGAN) {
+            if self.trackpad.is_some() && self.wheel_pulled {
+                self.drop_edge(scene);
+                self.wheel_pulled = false;
+            }
+            self.trackpad = Some(GestureVelocity::new(event.unaccelerated, event.timestamp, AxisMode::PerEvent));
+            return;
+        }
+        let Some(monitor) = &mut self.trackpad else { return };
+        monitor.monitor(event);
+        let speed = -monitor.consume().velocity[1];
+        if event.phase == Phase::ENDED && !self.reduces_motion && self.edge.is_none()
+            && let Some(instance) = self.wheel_owner
+            && let Some((s, track)) = scene.elastic(instance, true)
+            && !s.horizontal
+        {
+            self.wheel_pulled = true;
+            if speed != 0. {
+                let mut edge = Edge::new(instance, self.scroll_point, s, now);
+                edge.stretch.settle(s.value, speed, track, scene.scale, now);
+                self.edge = Some(edge);
+            }
+        }
+    }
+
     pub(super) fn follow_edge(
         &mut self,
         scene: &mut Scene<'_>,
@@ -168,7 +211,11 @@ impl Controls {
                 momentum,
                 ..
             } if momentum != Phase::None => {
-                return self.glide_edge(scene, point, distance(dx, dy), now);
+                let taken = self.glide_edge(scene, point, distance(dx, dy), now);
+                if taken && self.trackpad.is_some() {
+                    self.changes.push(Change::Consumed);
+                }
+                return taken;
             }
             Input::Wheel { .. } => self.end_glide(false),
             _ => (),

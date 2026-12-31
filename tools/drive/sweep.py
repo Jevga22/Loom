@@ -209,7 +209,7 @@ def check(job, options, host, attempted):
                         try:
                             session.act(step)
                         except ValueError as error:
-                            if str(error) == "LoomDesktop stopped before replying":
+                            if str(error) == "loom-tools stopped before replying":
                                 raise
                             note(f"{target[0]} refused, {error}", last[1], target[1])
                             last = None
@@ -245,11 +245,11 @@ def check(job, options, host, attempted):
                     except (OSError, ValueError) as error:
                         diagnostics.seek(0)
                         details = diagnostics.read(2048).decode("utf-8", errors="replace").splitlines()
-                        message = next((line for line in details if "LoomDesktop:" in line), str(error))
+                        message = next((line for line in reversed(details) if line.strip()), str(error))
                         if last:
                             (verb, key), source = last
                             note(f"{verb} refused, {message}", source, key)
-                            if verb != "scroll" and "LoomDesktop:" in message:
+                            if verb != "scroll" and message != str(error):
                                 continue
                         elif message.endswith("0:0: no views"):
                             note("No standalone view")

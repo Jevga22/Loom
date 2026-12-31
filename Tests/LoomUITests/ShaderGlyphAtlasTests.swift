@@ -82,26 +82,9 @@ final class ShaderGlyphAtlasTests: XCTestCase {
         let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
         let atlas = try XCTUnwrap(state.inputs?.bindings.first ?? nil)
         XCTAssertEqual(atlas.glyphCells.count, 10)
-        let shaders = LoomShaders.shared
-        let queue = try XCTUnwrap(shaders.queue)
-        let pipeline = try XCTUnwrap(shaders.instancePipeline("atlas"))
         let scale = view.renderer.scale
         let width = Int(60 * scale), height = Int(40 * scale)
-        let target = try XCTUnwrap(shaders.makeTexture(width: width, height: height, renderTarget: true))
-        let instances = try XCTUnwrap(state.instances)
-        let data = LoomShaderInstance.pack(instances, shown: state.shownInstances, atlas: atlas)
-        let size = CGSize(width: 60, height: 40)
-        let buffer = try XCTUnwrap(LoomShaderChain.encode(queue: queue, builtins: nil, target: target, inputs: [atlas], steps: []) { b, t in
-            LoomShaderChain.drawInstances(b, pipeline, into: t, uniforms: LoomShaderChain.uniforms(size: size, scale: scale, time: 0, args: state.args, contentScale: scale, sourceScale: scale, target: t), data: data, count: instances.count, inputs: [atlas])
-        })
-        if target.storageMode == .managed, let blit = buffer.makeBlitCommandEncoder() {
-            blit.synchronize(resource: target)
-            blit.endEncoding()
-        }
-        buffer.commit()
-        buffer.waitUntilCompleted()
-        var got = [UInt8](repeating: 0, count: width * height * 4)
-        target.getBytes(&got, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        let got = bytes(try state.picture())
 
         let font = LoomTheme.light.font(FontSpec(size: 28, weight: "bold"))
         let ctx = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: LoomRasterSpace.sRGB, bitmapInfo: LoomBitmap.bgra))
@@ -123,6 +106,46 @@ final class ShaderGlyphAtlasTests: XCTestCase {
         }
         XCTAssertGreaterThan(ink, 60)
         XCTAssertLessThanOrEqual(worst, 2)
+    }
+
+    @MainActor func testAGlyphWithItsOwnSizeFillsItsRectangle() throws {
+        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        let document = try LoomCompiler.compile(#"""
+        MetalView("atlas", instances: [["glyph": "8", "x": 30, "y": 20, "width": 20, "height": 20]], textures: [["glyphs": "8", "size": 28, "weight": "bold"]])
+            .frame(width: 60, height: 40).id("target")
+        """#, trust: .app)
+        let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: 60, height: 40), trust: .app, rendersInitially: false)
+        let clock = try XCTUnwrap(LoomTestAnimationClock(view: view, framesPerSecond: 60))
+        clock.advance()
+        let picture = try XCTUnwrap(view.mountedLayer("target")?.shader).picture(), scale = picture.width / 60, got = bytes(picture)
+        let ink = (0 ..< picture.width * picture.height).filter { got[$0 * 4 + 3] > 0 }
+        let columns = ink.map { $0 % picture.width / scale }, rows = ink.map { $0 / picture.width / scale }
+        XCTAssertTrue(try 20 ..< 40 ~= XCTUnwrap(columns.min()) && 20 ..< 40 ~= XCTUnwrap(columns.max()))
+        XCTAssertTrue(try 10 ..< 30 ~= XCTUnwrap(rows.min()) && 10 ..< 30 ~= XCTUnwrap(rows.max()))
+    }
+
+    @MainActor func testAShaderReadsTheBoxOfItsGlyph() throws {
+        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("atlas") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        var document = try LoomCompiler.compile(#"""
+        shader box """
+        LOOM_INSTANCE(box) {
+            float4 box = instance.index < 1 ? instance.cellBox : instance.cellBox.zwxy;
+            return half4(half2((box.xy + 64) / 128), 0, 1);
+        }
+        """
+        MetalView("box", instances: [["glyph": "8", "x": 20, "y": 40], ["glyph": "8", "x": 60, "y": 40], ["glyph": "8", "x": 100, "y": 40, "width": 5]], textures: [["glyphs": "8", "size": 28]])
+            .frame(width: 120, height: 60).id("target")
+        """#, trust: .app)
+        try LoomShaderBuild.embedLibrary(&document, file: "box.loom")
+        let state = try ShadedPage(document, width: 120, height: 60).state
+        let atlas = try XCTUnwrap(state.inputs?.bindings.first ?? nil), cell = try XCTUnwrap(atlas.cell(index: 0, glyph: "8")), picture = bytes(try state.picture())
+        let edges = [cell.offset.0 - cell.size.0 / 2, cell.offset.1 - cell.size.1 / 2, cell.size.0, cell.size.1]
+        for (index, center) in [20, 60].enumerated() {
+            let at = ((40 + Int(cell.offset.1)) * 120 + center + Int(cell.offset.0)) * 4
+            XCTAssertEqual(Float(picture[at]) / 255 * 128 - 64, edges[index * 2], accuracy: 1)
+            XCTAssertEqual(Float(picture[at + 1]) / 255 * 128 - 64, edges[index * 2 + 1], accuracy: 1)
+        }
+        XCTAssertFalse((0 ..< 60).contains { row in (90 ..< 120).contains { picture[(row * 120 + $0) * 4 + 3] > 0 } }, "one given side is a size of its own")
     }
     #endif
 }

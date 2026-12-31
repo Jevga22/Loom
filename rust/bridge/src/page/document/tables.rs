@@ -11,22 +11,19 @@ use std::collections::HashMap;
 
 #[repr(C)]
 pub(crate) struct Read {
-    prefix_end: usize,
     offset: usize,
     failed: bool,
     output: LoomBridgeAnswer,
 }
 
 pub(crate) const INVALID: Read = Read {
-    prefix_end: 0,
     offset: 0,
     failed: true,
     output: crate::FAILED_ANSWER,
 };
 
-fn failure(prefix_end: usize, error: DecodeError) -> Read {
+fn failure(error: DecodeError) -> Read {
     Read {
-        prefix_end,
         offset: error.offset,
         failed: true,
         output: bytes(|| Some(error.message.into_bytes())),
@@ -42,9 +39,8 @@ struct Tables<'a> {
 }
 
 impl<'a> Tables<'a> {
-    fn finish(self, prefix_end: usize) -> Read {
+    fn finish(self) -> Read {
         Read {
-            prefix_end,
             offset: 0,
             failed: false,
             output: bytes(|| Some(self.words)),
@@ -163,6 +159,60 @@ impl<'a> Tables<'a> {
             let mut word = [0; 4];
             word[..chunk.len()].copy_from_slice(chunk);
             self.word(u32::from_le_bytes(word));
+        }
+    }
+
+    fn list<const N: usize>(&mut self, items: &[[u32; N]]) {
+        self.word(items.len() as u32);
+        for &item in items {
+            self.words(item);
+        }
+    }
+
+    fn lists(&mut self, doc: &Document<'_>, program: [usize; 3]) {
+        use super::host_lists::*;
+        self.words([flags(doc), doc.program.expressions.len() as u32, doc.program.actions.len() as u32]);
+        self.list(exclusive(doc).as_chunks::<1>().0);
+        self.list(&opening(doc));
+        self.word(plan(doc).unwrap_or(u32::MAX));
+        self.words(program.map(|at| at as u32));
+    }
+
+    fn known(&mut self, text: Option<&str>) {
+        self.word(text.is_some().into());
+        self.packed(text.unwrap_or_default());
+    }
+
+    fn names(&mut self, doc: &Document<'_>) {
+        use super::host_lists::*;
+        let text = |id| doc.constants.string(StringId(id));
+        let packed = |out: &mut Self, names: Vec<u32>| {
+            out.word(names.len() as u32);
+            for id in names {
+                out.packed(text(id).unwrap_or_default());
+            }
+        };
+        for names in [images(doc), screens(doc), ids(doc), roles(doc)] {
+            packed(self, names);
+        }
+        let events = events(doc);
+        self.word(events.len() as u32);
+        for [name, count] in events {
+            self.packed(text(name).unwrap_or_default());
+            self.word(count);
+        }
+        for calls in [calls(doc), source_calls(doc)] {
+            self.word(calls.len() as u32);
+            for (function, text) in calls {
+                self.word(function);
+                self.known(text.as_deref());
+            }
+        }
+        packed(self, fields(doc));
+        let events = sole_events(doc);
+        self.word(events.len() as u32);
+        for event in events {
+            self.known(text(event));
         }
     }
 
@@ -297,12 +347,11 @@ impl<'a> Tables<'a> {
 pub(crate) fn prefix(input: &[u8], limits: ReadLimits) -> Read {
     let prefix = match BinaryPrefix::read(input, limits) {
         Ok(prefix) => prefix,
-        Err(error) => return failure(0, error),
+        Err(error) => return failure(error),
     };
-    let end = prefix.end();
     let state = match prefix.state_table() {
         Ok(state) => state,
-        Err(error) => return failure(end, error),
+        Err(error) => return failure(error),
     };
     let mut out = Tables::default();
     let text = |id| state.constants.string(id).unwrap();
@@ -315,15 +364,14 @@ pub(crate) fn prefix(input: &[u8], limits: ReadLimits) -> Read {
     for name in state.functions {
         out.text(input, text(name));
     }
-    out.finish(end)
+    out.finish()
 }
 
-pub(crate) fn validate(input: &[u8], limits: ReadLimits, mut vectors: VectorLimits) -> Read {
+pub(crate) fn validate(input: &[u8], limits: ReadLimits, mut vectors: VectorLimits, names: bool) -> Read {
     let prefix = match BinaryPrefix::read(input, limits) {
         Ok(prefix) => prefix,
-        Err(error) => return failure(0, error),
+        Err(error) => return failure(error),
     };
-    let end = prefix.end();
     let mut negative_budget = false;
     for limit in [&mut vectors.max_nodes, &mut vectors.max_points] {
         if isize::try_from(*limit).is_err() {
@@ -331,10 +379,15 @@ pub(crate) fn validate(input: &[u8], limits: ReadLimits, mut vectors: VectorLimi
             *limit = input.len();
         }
     }
-    let (doc, vector_start) = match decode_body(prefix, vectors, negative_budget) {
+    let (doc, places) = match decode_body(prefix, vectors, negative_budget) {
         Ok(result) => result,
-        Err(error) => return failure(end, error),
+        Err(error) => return failure(error),
     };
+    if names {
+        let mut out = Tables::default();
+        out.names(&doc);
+        return out.finish();
+    }
     let constants = &doc.constants;
     let mut out = Tables {
         words: Vec::with_capacity(
@@ -383,7 +436,7 @@ pub(crate) fn validate(input: &[u8], limits: ReadLimits, mut vectors: VectorLimi
         out.call(p, &source.call);
     }
     out.value(constants, doc.meta.unwrap_or(Value::Null));
-    out.words([vector_start as u32, doc.vectors().len() as u32]);
+    out.words([places.vectors as u32, doc.vectors().len() as u32]);
     for facts in super::node_facts::nodes(&doc) {
         out.word(facts);
     }
@@ -412,7 +465,8 @@ pub(crate) fn validate(input: &[u8], limits: ReadLimits, mut vectors: VectorLimi
         out.packed(feature.version);
         out.packed(&feature.name);
     }
-    out.finish(end)
+    out.lists(&doc, [places.tables, places.expressions.start, places.expressions.end]);
+    out.finish()
 }
 
 /// The kinds that the nodes have, one bit each in two words, and then the properties that they set.
@@ -431,17 +485,21 @@ pub(super) fn tail(doc: &Document<'_>) -> [u32; 2 + PROPERTY_WORDS] {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MacPageException {
     PrivateInput,
+    SegmentedInput,
     RichEditor,
+    PathText,
+    SnapshotFlight,
     SectionControllers,
-    RowInteraction,
+    NativePaintOrder,
+    PinnedHeader,
     ShaderSource,
-    Simulation,
     AudioPlayback,
 }
 
 pub(super) fn mac_page_exception(doc: &Document<'_>, usage: &[u32; 2 + PROPERTY_WORDS]) -> Option<MacPageException> {
     use MacPageException::*;
-    use loom_compiler::PropKey::{Audio, ContentType, Game, GlassGroup, OnMove, Physics, Reveal, Rich, RowPin, SecretField, SecretFormat, SecretText, Secure, Shader, Sound};
+    use loom_compiler::PropKey::{AlongPath, Audio, ContentType, OnFlight,
+        Rich, RowPin, SecretField, SecretFormat, SecretText, Secure, Shader, SnapshotSource, Sound};
     use loom_runtime::layout::tree::Kind;
     let has = |kind: Kind| usage[kind as usize / 32] & (1 << (kind as usize % 32)) != 0;
     let uses = |key: loom_compiler::PropKey| usage[2 + key as usize / 32] & (1 << (key as usize % 32)) != 0;
@@ -462,16 +520,19 @@ pub(super) fn mac_page_exception(doc: &Document<'_>, usage: &[u32; 2 + PROPERTY_
     }) {
         return Some(PrivateInput);
     }
+    if has(Kind::TimePicker) || has(Kind::KeyEntry) { return Some(SegmentedInput); }
     if has(Kind::TextField) && uses(Rich) { return Some(RichEditor); }
+    if uses(AlongPath) { return Some(PathText); }
+    if uses(SnapshotSource) || uses(OnFlight) { return Some(SnapshotFlight); }
     if let Some(Value::Record(id)) = doc.meta
-        && let Some((keys, _)) = doc.constants.record(id)
-        && keys.iter().any(|&key| doc.constants.string(key) == Some("sections"))
+        && let Some((keys, values)) = doc.constants.record(id)
     {
-        return Some(SectionControllers);
+        let value = |name: &str| keys.iter().zip(values).find(|&(&key, _)| doc.constants.string(key) == Some(name)).map(|(_, &value)| value);
+        if value("sections").is_some() { return Some(SectionControllers); }
+        if value("nativesFollowPaintOrder").is_some_and(|value| doc.truth(value)) { return Some(NativePaintOrder); }
     }
-    if uses(OnMove) || uses(RowPin) || uses(Reveal) { return Some(RowInteraction); }
-    if uses(Shader) || uses(GlassGroup) { return Some(ShaderSource); }
-    if has(Kind::Scene3D) || has(Kind::Particles) || uses(Physics) || uses(Game) { return Some(Simulation); }
+    if uses(RowPin) { return Some(PinnedHeader); }
+    if uses(Shader) { return Some(ShaderSource); }
     if uses(Sound) || uses(Audio) { return Some(AudioPlayback); }
     None
 }
@@ -485,7 +546,7 @@ mod tests {
     use loom_runtime::binary::DecodeProfile;
 
     fn read(input: &[u8]) -> Read {
-        validate(input, DecodeProfile::Standard.into(), VectorLimits::APP)
+        validate(input, DecodeProfile::Standard.into(), VectorLimits::APP, false)
     }
 
     fn result(answer: Read) -> Vec<u32> {
@@ -498,9 +559,9 @@ mod tests {
         words
     }
 
-    fn failure(answer: Read, end: usize, offset: usize, message: &str) {
+    fn failure(answer: Read, offset: usize, message: &str) {
         assert!(answer.failed);
-        assert_eq!((answer.prefix_end, answer.offset), (end, offset));
+        assert_eq!(answer.offset, offset);
         let bytes = crate::find::<Vec<u8>>(answer.output.id).unwrap();
         assert_eq!(bytes.as_slice(), message.as_bytes());
         assert!(crate::free(answer.output.id));
@@ -510,11 +571,31 @@ mod tests {
     fn header_returns_original_utf8_ranges_without_reading_the_body() {
         let header = b"LOOM\x02\0\x02\x05\xef\xbb\xbf\xc3\xa9\x03a.b\0\x01\0\x02\x01\x01";
         let summary = prefix(header, DecodeProfile::Standard.into());
-        assert_eq!(summary.prefix_end, 17);
         assert_eq!(result(summary), [11, 2, 1, 11, 2, 1, 14, 3]);
-        failure(read(header), 17, header.len(), "unexpected end");
-        failure(read(&header[..15]), 0, 14, "string past end");
-        failure(read(b"LOOM\x01\0\x01\x01\xff"), 0, 8, "bad utf8");
+        failure(read(header), header.len(), "unexpected end");
+        failure(read(&header[..15]), 14, "string past end");
+        failure(read(b"LOOM\x01\0\x01\x01\xff"), 8, "bad utf8");
+    }
+
+    #[test]
+    fn names_are_answered_without_the_tables_of_the_page() {
+        let source = "import events\non go() { events.send(\"seen\", 1) }\nImage(\"icon.more\").id(\"more\").onTap { emit(\"menu\", 1) }";
+        let bytes = crate::page::motion_tests::compiled(source).encoded().unwrap();
+        let words = result(validate(&bytes, DecodeProfile::Bundled.into(), VectorLimits::APP, true));
+        let mut expected = Tables::default();
+        for names in [&["icon.more"][..], &["icon.more"], &["more"], &[]] {
+            expected.word(names.len() as u32);
+            names.iter().for_each(|name| expected.packed(name));
+        }
+        expected.word(1);
+        expected.packed("menu");
+        expected.words([1, 1, 0]);
+        expected.known(Some("seen"));
+        expected.words([0, 0, 2]);
+        expected.known(Some("menu"));
+        expected.known(None);
+        let expected: Vec<u32> = expected.words.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect();
+        assert_eq!(words, expected);
     }
 
     #[test]
@@ -528,11 +609,38 @@ mod tests {
         assert_eq!(&table[..9], &[1, 8, 0, 0, 0, 0, 0, 0, 3]);
         assert_eq!(&table[9..16], &[5, 1, 10, 3, 0xffff_fffd, u32::MAX, 0]);
         assert_eq!(&table[16..19], &[5, 1 << 31, 0]);
-        assert_eq!(&table[19..], &[7 << 8, 0, 1 << 31 | 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 | 1 << 5, 0, 1 << 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+        assert_eq!(&table[19..], &[7 << 8, 0, 1 << 31 | 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 | 1 << 5, 0, 1 << 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, u32::MAX, 8, 10, 11]);
         input.swap(33, 34);
         assert_eq!(
             &result(read(&input))[19..],
-            &[7 << 8, 0, 2, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 | 1 << 5, 0, 1 << 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]
+            &[7 << 8, 0, 2, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 | 1 << 5, 0, 1 << 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, u32::MAX, 8, 10, 11]
         );
+    }
+
+    #[test]
+    fn a_negative_vector_budget_refuses_the_first_vector_and_only_a_vector() {
+        let mut empty = b"LOOM\x05\0\x01\0\0\0\0\0\0\x01\x05\0\0\0\0\0\0\x07\0".to_vec();
+        let mut picture = vec![0];
+        for value in [1f32, 1., 0., 0., 1., 1.] {
+            picture.extend(value.to_le_bytes());
+        }
+        picture.extend([0; 10]);
+        let single = [&empty[..], &[1], &picture].concat();
+        let two = [&empty[..], &[2], &picture, &picture].concat();
+        empty.push(0);
+        for input in [&empty, &single, &two] {
+            result(read(input));
+        }
+        let negative = -1isize as usize;
+        for vectors in [
+            VectorLimits { max_nodes: negative, ..VectorLimits::APP },
+            VectorLimits { max_points: negative, ..VectorLimits::APP },
+        ] {
+            let read = |input: &[u8]| validate(input, DecodeProfile::Standard.into(), vectors, false);
+            result(read(&empty));
+            for input in [&single, &two] {
+                failure(read(input), single.len(), "vectors over limit");
+            }
+        }
     }
 }

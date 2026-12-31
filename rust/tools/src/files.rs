@@ -298,12 +298,15 @@ fn with_assets<T>(
 pub fn check(
     source: &str,
     options: &loom_compiler::Options<'_>,
+    theme: Option<&loom_compiler::ThemeVocabulary>,
     on_parsed: &mut dyn FnMut(),
 ) -> Result<loom_compiler::Compiled, loom_compiler::CompileError> {
     let compiled = match options.source_id.map(Path::new) {
-        None => loom_compiler::check(source, options, on_parsed),
+        None => loom_compiler::check_with_theme(source, options, theme, on_parsed),
         Some(file) => with_assets(file, |resource, binary| {
-            loom_compiler::check_with_assets(source, options, resource, binary, on_parsed)
+            loom_compiler::check_with_assets_and_theme(
+                source, options, resource, binary, theme, on_parsed,
+            )
         }),
     };
     openable(compiled?, options.trust)

@@ -1,10 +1,13 @@
-use super::{layout::Layout, selection::Shown};
-use loom_runtime::controls::{
-    Point,
-    characters::Characters,
-    editing::{Caret, Editing, Motion, MotionKind, TextGeometry, direction},
-    field::{Grapheme, TextEdit},
-    typing::Segmented,
+use super::{drawing::Underline, layout::Layout, selection::Shown, source::Spans};
+use loom_runtime::{
+    controls::{
+        Point,
+        characters::Characters,
+        editing::{Caret, Editing, Motion, MotionKind, TextGeometry, direction},
+        field::{Grapheme, TextEdit},
+        typing::Segmented,
+    },
+    display::Rgba,
 };
 use std::{borrow::Cow, cell::RefCell, collections::HashSet, ops::Range, sync::Arc};
 
@@ -62,8 +65,11 @@ pub struct Editor {
     pub layout: Layout,
     pub editing: Editing,
     pub marks: loom_runtime::controls::text_checking::Marks,
+    pub checking: loom_runtime::controls::text_checking::Session,
     pub corrections: Corrections,
     pub wheel: loom_runtime::controls::native_scroll::EditorWheel,
+    pub underlines: Spans<Underline>,
+    pub inks: Spans<Rgba>,
 }
 
 pub struct Place {
@@ -146,9 +152,26 @@ impl Editor {
             layout,
             editing: Editing::default(),
             marks: Default::default(),
+            checking: Default::default(),
             corrections: Default::default(),
             wheel: Default::default(),
+            underlines: Default::default(),
+            inks: Default::default(),
         }
+    }
+
+    pub fn shown_marks(&self, showing: Option<Range<usize>>) -> (Vec<(Range<usize>, Underline)>, Vec<(Range<usize>, Rgba)>) {
+        let length = self.layout.text().len();
+        let Some(showing) = showing.filter(|range| range.start > 0 || range.end < length) else {
+            return (self.underlines.runs().to_vec(), self.inks.runs().to_vec());
+        };
+        let mut underlines = self.underlines.clone();
+        let mut inks = self.inks.clone();
+        for hidden in [0..showing.start.min(length), showing.end.min(length)..length] {
+            inks.set(hidden.clone(), [0., 0., 0., 0.]);
+            underlines.clear(hidden);
+        }
+        (underlines.runs().to_vec(), inks.runs().to_vec())
     }
 
     fn begin(&mut self, selection: &Selection, height: f64) -> (TextEdit, Shown<'_>, &mut Editing) {

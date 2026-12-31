@@ -13,7 +13,7 @@ LoomColorHex loom_color_hex(uint32_t value);
 uint64_t loom_color_short(uint64_t mode, uint64_t head, uint64_t tail, size_t size);
 uint32_t loom_color_parse(uint64_t mode, const char *_Nonnull text, size_t length, uint8_t *_Nonnull output, size_t capacity);
 LoomBridgeAnswer loom_color_transform(uint64_t reserved, const uint8_t *_Nonnull input, size_t length);
-typedef struct { size_t prefix_end, offset; bool failed; LoomBridgeAnswer output; } LoomBinaryRead;
+typedef struct { size_t offset; bool failed; LoomBridgeAnswer output; } LoomBinaryRead;
 typedef struct { size_t bytes; int64_t nodes, expressions, strings, collection, shapes; size_t depth; } LoomReadLimits;
 typedef struct {
     uint32_t bytes, nodes, expressions, strings, collection, shapes, states, functions, depth, bundled;
@@ -21,12 +21,18 @@ typedef struct {
 } LoomBinaryLimits;
 LoomBinaryLimits loom_binary_limits(void);
 LoomBinaryRead loom_binary_prefix(const uint8_t *_Nonnull bytes, size_t length, LoomReadLimits limits);
-LoomBinaryRead loom_document_validate(const uint8_t *_Nonnull bytes, size_t length, LoomReadLimits limits, LoomVectorLimits vectors);
+LoomBinaryRead loom_document_validate(const uint8_t *_Nonnull bytes, size_t length, LoomReadLimits limits, LoomVectorLimits vectors, bool names);
 /* One word for each node, after the tables of `loom_document_validate`; then one word for each state slot, then the calls of functions:
  * their number (or all bits set) and, for each, the function and how it is called. */
 /* Last, two words with one bit for each kind that a node of the document has, and `LOOM_PROPERTY_WORDS` words with
  * one bit for each property that a node sets. Then the features that older engines of add-ons don't have, after
- * their number: for each the first version that has it and its name, each text as its length and four bytes to a word. */
+ * their number: for each the first version that has it and its name, each text as its length and four bytes to a word.
+ * Then `LOOM_PAGE_` bits, the number of expressions and of actions, the exclusive actions, the opening header with an
+ * expression for each key, the expression of a value plan or all bits set, where the tables of texts and shapes end, and
+ * where the expressions begin and end.
+ * With `names` the answer is only what a host asks about the program: the texts of pictures, screens, ids and roles, the
+ * events with their number of arguments, the calls of actions and those of sources, each with its function and a constant
+ * text, the fields that expressions read, and for each action the event that it only sends. */
 enum {
     LOOM_NODE_HOLDS_TOOLTIP = 1u << 0,
     LOOM_NODE_CHANGES_CONTENT = 1u << 2,
@@ -43,12 +49,12 @@ enum {
     LOOM_NODE_STYLED_TEXT = 1u << 13,
     LOOM_NODE_HOLDS_MODEL = 1u << 15,
     LOOM_PROPERTY_WORDS = 16,
+    LOOM_PAGE_READS_IMAGE_SIZES = 1u << 0,
 };
 typedef struct { uint32_t instructions, actions; uint8_t builtin, each, high; } LoomBinaryUses;
 typedef struct { size_t take, pad; } LoomHandlerArguments;
 LoomHandlerArguments loom_handler_arguments(size_t parameters, size_t supplied);
 bool loom_document_async(bool exclusive, uint32_t actions);
-uint16_t loom_document_run(const int32_t *_Nonnull children, size_t count);
 uint16_t loom_binary_version(uint16_t requested, LoomBinaryUses uses, bool asynchronous, bool shapes, bool vectors);
 #define LOOM_HOST_DENIED ((uint8_t)255)
 #define LOOM_HOST_SENSITIVE ((uint8_t)254)

@@ -86,35 +86,6 @@ final class RustHostedPageTests: XCTestCase {
         """
     }
 
-    func testRustArtworkKeepsItsHandleWhenTheSourceChanges() throws {
-        let screen = try open("Rect()", CGSize(width: 4, height: 4))
-        let page = RustHostedPage(screen)
-        let first = loom_image_create(), second = loom_image_create()
-        defer { [first, second].forEach { loom_image_close($0) } }
-        XCTAssertTrue(loom_image_show(first, 1, 2, [255, 0, 0, 255, 0, 0, 255, 255], 8))
-        XCTAssertTrue(loom_image_show(second, 2, 1, [0, 255, 0, 255, 255, 255, 0, 255], 8))
-
-        let firstStable = try XCTUnwrap(page.stableArtworks(["film": first])?["film"])
-        let secondStable = try XCTUnwrap(page.stableArtworks(["film": second])?["film"])
-        XCTAssertEqual(firstStable, secondStable)
-        XCTAssertNotEqual(firstStable, second)
-        XCTAssertEqual(loom_image_width(firstStable), 2)
-        XCTAssertEqual(loom_image_height(firstStable), 1)
-        var pixels = [UInt8](repeating: 0, count: 8)
-        XCTAssertTrue(loom_image_copy(firstStable, &pixels, pixels.count))
-        XCTAssertEqual(pixels, [0, 255, 0, 255, 0, 255, 255, 255], "blue comes first in a copy")
-
-        for index in 0..<120 {
-            XCTAssertEqual(loom_image_width(firstStable), 2, "\(index)")
-            let source = loom_image_create()
-            XCTAssertTrue(loom_image_show(source, 1, 1, [UInt8(index), 0, 0, 255], 4))
-            _ = page.stableArtworks(["frame\(index)": source])
-            page.retireArtworkSlots()
-            loom_image_close(source)
-        }
-        XCTAssertEqual(loom_image_width(firstStable), 0, "read before a new picture takes the free number")
-    }
-
     func testAThemeThatChangesReachesTheOpenRustPageOnce() throws {
         let source = "VStack { Text(\"Words\").font(\"body\").foreground(\"accent\") }.fillWidth().fillHeight().background(\"card\")"
         let night = try Palette(file: nil, name: "Night"), serif = FontSpec(LoomFontFamily.serif.font(13, weight: .regular))

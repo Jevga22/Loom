@@ -693,6 +693,25 @@ fn a_conditional_view_appears_and_disappears_once() {
 }
 
 #[test]
+fn an_appearance_runs_before_the_size_and_a_change_after_it() {
+    let mut view = Pointer::sized(r#"
+        state size = nil
+        state open = true
+        state log = []
+        ZStack(alignment: .topLeading) {
+            Rect().frame(width: 30, height: 10).geometry($size).onChange { log = log + ["size \(size.width)"] }
+            if open { Rect().frame(width: 10, height: 10).onAppear { log = log + ["in \(size == nil)"] }.onDisappear { log = log + ["out"] } }
+        }
+    "#, 100., 100.);
+    for _ in 0..2 {
+        view.step(&[], &[]);
+        assert_eq!(view.read("log"), "[in true, size 30]");
+    }
+    view.write(&[("open", Input::Bool(false))]);
+    assert_eq!(view.read("log"), "[in true, size 30, out]");
+}
+
+#[test]
 fn only_the_alternative_that_fits_appears() {
     let mut view = Pointer::sized(fixture!("lazy-fitted-appearance"), 300., 200.);
     assert_eq!(view.read("log"), "[narrow in]");

@@ -296,7 +296,6 @@ impl ExtraEffects {
             || self.picker.is_some()
             || self.segments.is_some()
             || self.ring.is_some()
-            || self.toggle.is_some()
             || matches!(self.mask.as_deref(), Some(MaskOperand::Sweep { .. } | MaskOperand::Shimmer))
     }
 

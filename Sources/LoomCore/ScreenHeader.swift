@@ -55,15 +55,14 @@ public extension Document {
     static var openingMetaHandler: String { "openingMeta" }
 
     func openingMeta(state: [String: Value], environment: @autoclosure () -> LoomEnvironment? = nil) -> [String: Value] {
-        guard let handler = handlers.first(where: { $0.name == Self.openingMetaHandler }), actions.indices.contains(Int(handler.action)) else { return [:] }
+        let facts = nodeFacts
+        guard !facts.opening.isEmpty else { return [:] }
         let slots = self.state.map { state[$0.name] ?? $0.initial }
         let environment = environment()
-        let program = Self.expressionBytes(exprs)
         var meta: [String: Value] = [:]
-        for case let .emit(key, arguments) in actions[Int(handler.action)].ops {
-            guard let index = arguments.first, exprs.indices.contains(Int(index)) else { continue }
+        for (key, expression) in facts.opening {
             var work = 0
-            meta[key] = VM.eval(program, index: Int(index), slots: slots, locals: [], env: environment, work: &work)
+            meta[key] = VM.eval(facts.program, index: expression, slots: slots, locals: [], env: environment, work: &work)
         }
         return meta
     }

@@ -1,4 +1,4 @@
-use super::pipelines::{Pipeline, Row, STRIP};
+use super::pipelines::{Pipeline, Row, SHADER, STRIP};
 use super::resources::{Resource, stride};
 use crate::{Error, MAX_SIDE, Wrap, WrapMode};
 use std::collections::HashMap;
@@ -137,9 +137,13 @@ pub enum Command {
     Draw { vertices: usize, instances: usize },
     Strip { instances: usize },
     Indexed { count: usize, instances: usize },
+    Shader(u8),
+    Uniforms { offset: usize },
+    Kept { slot: Slot, key: u64 },
 }
 
 pub(super) const REGISTERS: usize = 40;
+pub const SHADER_UNIFORMS: usize = 160;
 
 impl Command {
     pub(super) fn register(self) -> Option<usize> {
@@ -206,6 +210,9 @@ impl Command {
             Self::Draw { vertices, instances } => words.extend([13 | (vertices as u64) << 32, instances as u64]),
             Self::Strip { instances } => words.extend([13 | 1 << 8 | 4 << 32, instances as u64]),
             Self::Indexed { count, instances } => words.extend([14 | (count as u64) << 32, instances as u64]),
+            Self::Shader(index) => words.push(16 | u64::from(index) << 8),
+            Self::Uniforms { offset } => words.push(17 | (offset as u64) << 32),
+            Self::Kept { slot, key } => words.extend([18 | (slot as u64) << 8, key]),
         }
     }
 }
@@ -228,7 +235,8 @@ struct Open {
     size: [usize; 2],
     formats: [Format; 3],
     samples: u8,
-    pipeline: Option<Pipeline>,
+    row: Option<&'static Row>,
+    is_shader: bool,
     is_set: bool,
     bound: [[[usize; 2]; 8]; 2],
     pictures: [u32; 2],
@@ -291,7 +299,8 @@ pub fn check(commands: &[Command], bytes: usize, resources: &[Resource]) -> Resu
                     size: like.size,
                     formats: shown.map(|one| one.map_or(Format::None, |one| one.format)),
                     samples: like.samples,
-                    pipeline: None,
+                    row: None,
+                    is_shader: false,
                     is_set: false,
                     bound: Default::default(),
                     pictures: [0; 2],
@@ -302,6 +311,7 @@ pub fn check(commands: &[Command], bytes: usize, resources: &[Resource]) -> Resu
             Command::End => {
                 open.take().ok_or(Error::Limit)?;
             }
+            Command::Kept { slot, .. } => sound(open.is_none() && pictures[slot as usize].is_some())?,
             _ => {
                 let open = open.as_mut().ok_or(Error::Limit)?;
                 match command {
@@ -309,14 +319,24 @@ pub fn check(commands: &[Command], bytes: usize, resources: &[Resource]) -> Resu
                         let row = pipeline.row();
                         sound(!matches!(pipeline, Pipeline::Material | Pipeline::Sprites))?;
                         sound(row.formats == open.formats && row.samples == open.samples)?;
-                        open.pipeline = Some(pipeline);
+                        open.row = Some(row);
                     }
                     Command::Program { pipeline, id } => {
                         let row = pipeline.row();
                         let is_known = |resource: &&Resource| matches!(resource, Resource::Program(program) if program.pipeline == pipeline);
                         sound(known.get(&id).is_some_and(is_known))?;
                         sound(row.formats == open.formats && row.samples == open.samples)?;
-                        open.pipeline = Some(pipeline);
+                        open.row = Some(row);
+                    }
+                    Command::Shader(_) => {
+                        sound(SHADER.formats == open.formats && SHADER.samples == open.samples)?;
+                        open.row = Some(&SHADER);
+                        open.is_shader = true;
+                    }
+                    Command::Uniforms { offset } => {
+                        sound(open.is_shader && offset.is_multiple_of(16))?;
+                        sound(offset.checked_add(SHADER_UNIFORMS).is_some_and(|end| end <= bytes))?;
+                        open.is_set = true;
                     }
                     Command::Raster { .. } => open.is_set = true,
                     Command::Scissor { left, top, width, height } => {
@@ -351,13 +371,16 @@ pub fn check(commands: &[Command], bytes: usize, resources: &[Resource]) -> Resu
                         open.pictures[1] |= 1 << index;
                     }
                     Command::Strip { instances } => {
-                        let row = open.pipeline.ok_or(Error::Limit)?.row();
-                        sound(open.is_set && row.stepped == Some(STRIP) && (1..=1 << 24).contains(&instances))?;
+                        let row = open.row.ok_or(Error::Limit)?;
+                        let given = open.bound[0][1][1];
+                        let most = if open.is_shader && given > 0 { given } else { 1 << 24 };
+                        sound(open.is_set && (open.is_shader || row.stepped == Some(STRIP)))?;
+                        sound((1..=most).contains(&instances))?;
                         open.reads(row)?;
                     }
                     Command::Draw { vertices: count, instances } | Command::Indexed { count, instances } => {
                         let is_indexed = matches!(command, Command::Indexed { .. });
-                        let row = open.pipeline.ok_or(Error::Limit)?.row();
+                        let row = open.row.ok_or(Error::Limit)?;
                         sound(open.is_set && count > 0 && count.is_multiple_of(3) && count <= u32::MAX as usize)?;
                         sound(row.stepped != Some(STRIP))?;
                         open.reads(row)?;

@@ -21,7 +21,8 @@ final class FakeImageSource: LoomImageSource {
     var cancelled: [String] = []
     var live = 0
 
-    func handles(_ name: String) -> Bool { name.hasPrefix("peer:") }
+    var prefix = "peer:"
+    func handles(_ name: String) -> Bool { name.hasPrefix(prefix) }
 
     func hasReadyImage(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions) -> Bool { ready }
 

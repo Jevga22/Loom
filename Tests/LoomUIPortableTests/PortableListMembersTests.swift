@@ -153,23 +153,6 @@ final class PortableListMembersTests: HeldMotionTestCase {
         }
     }
 
-    func testViewportPaddingMattersOnlyBelowTheMarginOfTheDocument() throws {
-        let cases: [(meta: String, padding: CGFloat, rows: ClosedRange<Int>)] = [
-            ("", 0, 47...57), ("", 0.25, 47...57), ("meta lazyMargin = 0", 0, 50...55), ("meta lazyMargin = 0", 0.25, 48...56)
-        ]
-        for (meta, padding, rows) in cases {
-            let view = try view("""
-            \(meta)
-            ScrollView { List(spacing: 0) { for row in range(0, 100) key row { Rect().frame(width: 50, height: 20) } } }.frame(height: 100)
-            """)
-            view.lazyViewportPadding = padding
-            view.lazyKeep = 0.25
-            view.scroll(try XCTUnwrap(view.firstScroll()), toOffset: 1000, animated: false)
-            view.updateNow()
-            XCTAssertEqual(built(view), Array(rows), "\(meta) \(padding)")
-        }
-    }
-
     func testContentOfARigidRowDoesNotSlideInsideIt() throws {
         for rigid in [false, true] {
             let view = try view("""

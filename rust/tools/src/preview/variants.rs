@@ -66,10 +66,14 @@ pub fn reply(reports: Vec<Row>, layout: &SheetLayout, output: Option<&Path>, png
             .map_err(|e| e.to_string())?;
         result.set("png", Value::string(&output.to_string_lossy()));
     } else {
-        if png.len() > 2 << 20 {
-            return Err("Reduce the preview size or number of variants".into());
-        }
-        result.set("images", Value::list(vec![object([("base64", Value::string(&base64(png)))])]));
+        result.set("images", inline_png(png)?);
     }
     Ok(Value::Record(result))
+}
+
+pub(crate) fn inline_png(png: &[u8]) -> Result<Value, String> {
+    if png.len() > 2 << 20 {
+        return Err("Reduce the preview size or number of variants".into());
+    }
+    Ok(Value::list(vec![object([("base64", Value::string(&base64(png)))])]))
 }

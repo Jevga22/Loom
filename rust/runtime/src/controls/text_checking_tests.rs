@@ -291,3 +291,30 @@ fn misspelling_at_or_before_the_caret() {
     marks.checked(word, &[GRAMMAR, 4, 3, 0]);
     assert_eq!(marks.misspelling(5), None);
 }
+
+#[test]
+fn session_defers_pending_while_composing_and_rechecks_skipped_when_caret_leaves() {
+    let mut session = Session::default();
+    session.record(Span::new(10, 3), 3, 20);
+    assert_eq!(session.pending, Some(Span::new(10, 3)));
+    session.record(Span::new(2, 4), 2, 22);
+    assert_eq!(session.pending, Some(Span::new(2, 13)));
+    session.record(Span::new(0, 1), -10, 12);
+    assert_eq!(session.pending, Some(Span::new(0, 12)));
+    assert_eq!(session.take_pending(true), None);
+    assert_eq!(session.pending, Some(Span::new(0, 12)));
+    assert_eq!(session.take_pending(false), Some(Span::new(0, 12)));
+    assert_eq!(session.pending, None);
+    session.skipped = Some(Span::new(5, 5));
+    assert_eq!(session.take_skipped(Span::new(5, 0)), None);
+    assert_eq!(session.take_skipped(Span::new(10, 0)), None);
+    assert_eq!(session.skipped, Some(Span::new(5, 5)));
+    assert_eq!(session.take_skipped(Span::new(6, 2)), Some(Span::new(5, 5)));
+    assert_eq!(session.skipped, None);
+    session.skipped = Some(Span::new(3, 4));
+    assert_eq!(session.take_skipped(Span::new(8, 0)), Some(Span::new(3, 4)));
+    session.skipped = Some(Span::new(3, 4));
+    session.record(Span::new(1, 1), 1, 11);
+    session.reset();
+    assert_eq!((session.pending, session.skipped), (None, None));
+}

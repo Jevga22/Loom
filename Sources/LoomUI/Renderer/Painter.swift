@@ -68,7 +68,6 @@ public final class Painter {
     var reusesRows = true
     var reusesChildren = true
     public var watch: DrawingWatch?
-    var artworks: [String: UInt32] = [:]
     var toggleDrag: LoomToggleDrag.Session?
     var toggleChoices: [ObjectIdentifier: LoomToggleChoice] = [:]
     let texts = FieldTexts()
@@ -108,7 +107,7 @@ public final class Painter {
         self.document = document
         self.clock = clock
         hoverColors = document.uses(.hoverColor)
-        hasCharts = document.nodes.contains { $0.kind == .chart || $0.kind == .pieChart }
+        hasCharts = document.has(.chart) || document.has(.pieChart)
         stateContent = document.uses(.hoverImage, .pressImage, .hoverTint, .pressTint)
         swipes = RowSwipes(clock: clock)
         self.type = type
@@ -183,30 +182,12 @@ public final class Painter {
         return Homography(.translation(Double(e.frame.minX - rect.minX), Double(e.frame.minY - rect.minY))).then(whole)
     }
 
-    func inside(_ e: Element, _ look: Look, _ p: CGPoint) -> CGPoint? {
-        guard let tilt = Self.tilt(e, look, bodies) else { return pose(e).inverse?.apply(p) }
-        let path = scrollPaths?.shift(of: e, look.scrollPath, on: e.layerFrame.offsetBy(dx: -e.frame.minX, dy: -e.frame.minY))
-        let shift = swipes.offset(e), drop = rowPins?.shift(of: e) ?? 0, from = path?.move.inverse?.apply(p) ?? p
-        guard let flat = tilt.back(Double(from.x), Double(from.y) - Double(drop)), let own = (path?.scaled ?? Affine()).inverse?.apply(flat.x, flat.y) else { return nil }
-        return CGPoint(x: own.x - Double(shift), y: own.y)
-    }
-
     func isTilted(_ e: Element) -> Bool {
         sequence(first: e, next: \.parent).contains { !$0.kind.isTransparent && Self.tilt($0, look($0), bodies) != nil }
     }
 
-    func inside(_ p: CGPoint, of e: Element) -> CGPoint? {
-        var own = p
-        if let parent = e.parent {
-            guard let around = inside(p, of: parent), let back = Affine().pinned(e, in: parent).inside(parent, bodies).inverse else { return nil }
-            own = back.apply(around)
-        }
-        return e.kind.isTransparent ? own : inside(e, look(e), own)
-    }
-
     func shifted(_ e: Element, _ pose: Affine, in frame: CGRect) -> Affine {
-        let offset = swipes.offset(e), placed = scrollPaths?.placed(e, pose, by: look(e).scrollPath, in: frame) ?? pose
-        let own = offset == 0 ? placed : Affine.translation(Double(offset), 0).then(placed)
+        let own = scrollPaths?.placed(e, pose, by: look(e).scrollPath, in: frame) ?? pose
         return rowPins?.shift(of: e).map { own.then(.translation(0, Double($0))) } ?? own
     }
 
@@ -293,5 +274,23 @@ public final class Painter {
         if bar.shown === e { return 1 }
         guard let scrolled, scrolled.element === e else { return 0 }
         return LoomScrollIndicator.strength(age: time - scrolled.at, style: ScrollBar.style(for: e))
+    }
+}
+
+extension Screen {
+    private func ask(_ name: String, of e: Element, _ values: [Value] = [], count: Int) -> [Double]? {
+        var paths: [ObjectIdentifier: [Value]] = [:]
+        guard let path = runtime.pagePath(to: e, &paths), var reply = hostedPage?.observe([.string(name), .list(path)] + values) else { return nil }
+        let found = (0..<count).compactMap { _ in reply.double() }
+        return found.count == count ? found : nil
+    }
+
+    func rustPoint(_ p: CGPoint, in e: Element) -> CGPoint? {
+        ask("elementPoint", of: e, [.double(Double(p.x)), .double(Double(p.y))], count: 2).map { CGPoint(x: $0[0], y: $0[1]) }
+    }
+
+    func swipedPlace(_ e: Element, at frame: CGRect) -> Affine? {
+        guard painter.swipes.holds(e), let n = ask("elementPlace", of: e, count: 6) else { return nil }
+        return Affine.translation(Double(frame.minX - e.frame.minX), Double(frame.minY - e.frame.minY)).then(Affine(a: n[0], b: n[1], c: n[2], d: n[3], tx: n[4], ty: n[5]))
     }
 }

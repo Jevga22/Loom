@@ -35,7 +35,6 @@ final class FixedAlphaColorTests: XCTestCase {
             XCTAssertEqual(ColorRef(string: s), made)
         }
         XCTAssertEqual(ColorRef.withAlpha(.rgba(0x11223344), 0.2)?.string, "#11223333")
-        XCTAssertEqual(ColorRef.withOpacity(try XCTUnwrap(ColorRef(string: "card@=0.5")), 0.5).string, "card@=0.25")
         XCTAssertNil(ColorRef(string: "card@=x"))
         XCTAssertThrowsError(try LoomCompiler.compile("Text(\"\").color(color(.card, opacity: 1, setAlpha: 1))"))
     }

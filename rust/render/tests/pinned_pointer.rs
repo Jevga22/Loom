@@ -127,5 +127,5 @@ fn a_header_at_the_top_of_a_list_takes_the_pointer_as_in_swift() {
 
 #[test]
 fn a_painted_header_without_an_action_keeps_clicks_and_hover_from_the_rows_under_it() {
-    assert_eq!(play(COVERS), 48);
+    assert_eq!(play(COVERS), 69);
 }

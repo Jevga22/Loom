@@ -152,10 +152,6 @@ public enum ColorRef: Hashable {
         transform("fixed", c.packet, .double(alpha))
     }
 
-    public static func withOpacity(_ c: ColorRef, _ opacity: Double) -> ColorRef {
-        transform("alpha", c.packet, .double(opacity)) ?? c
-    }
-
     public static func mixedGenericRGB(_ from: ColorRef, _ to: ColorRef, _ fraction: Double, hsb: Bool = false) -> ColorRef {
         transform(hsb ? "hsb" : "rgb", from.packet, to.packet, .double(fraction)) ?? from
     }

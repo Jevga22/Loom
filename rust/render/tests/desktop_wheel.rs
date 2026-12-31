@@ -586,3 +586,29 @@ fn on_scroll_receives_the_held_keys_until_the_glide_ends() {
         ]
     );
 }
+
+const HEARD: &str = "on windowInput(kind, dx, dy, phase, precise, over, momentum) { emit(\"input\", kind, dy, phase, over, momentum) }\n";
+
+#[test]
+fn the_window_gets_a_wheel_in_the_lines_of_on_scroll_before_the_view() {
+    let source = format!("{HEARD}Rect().fillWidth().fillHeight().onScroll {{ emit(\"view\", dy) }}");
+    let mut screen = Screen::open(&source, square(100.));
+    screen.take();
+    screen.scroll(at(50., 50.), 0., -80., false);
+    assert_eq!(screen.take(), ["input scroll -2  true false", "view -2"]);
+}
+
+#[test]
+fn what_the_window_input_handler_changes_applies_before_the_click() {
+    let source = r#"state hint = true
+on windowInput(kind) { hint = false }
+ZStack {
+    Rect().fillWidth().fillHeight().onTap { emit("tap", "page") }
+    if hint { Rect().fillWidth().fillHeight().onTap { emit("tap", "hint") } }
+}"#;
+    let mut screen = Screen::open(source, square(100.));
+    screen.take();
+    let point = at(50., 50.);
+    screen.input(&[Touch::ClickPress { point, clicks: 1 }, Touch::Release { point, window_local: None, cancelled: false }]);
+    assert_eq!(screen.take(), ["tap page"]);
+}

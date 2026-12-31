@@ -605,4 +605,25 @@ final class ExpressionLanguageTests: XCTestCase {
         XCTAssertEqual(try Document(data: doc.encoded()), doc)
         XCTAssertEqual(doc.encoded()[4], 4)
     }
+
+    func testTheTimeLimitStopsARuntime() throws {
+        let libraries = LoomLibraries([LoomLibrary(name: "probe", summary: "Slow calls", functions: [
+            LoomFunction("slow", ["value"], kind: .pure, access: .public, summary: "Wait, then return the value")
+        ])])
+        var calls = 0
+        libraries.implement("probe.slow") { args in
+            calls += 1
+            Thread.sleep(forTimeInterval: 0.05)
+            return args[0]
+        }
+        let document = try LoomCompiler.compile("""
+        import probe
+        state steps = range(4000)
+        VStack { for i in range(150) { Text("\\(probe.slow(i)) \\(count(filter(steps, x => x > i)))") } }
+        """, libraries: libraries, trust: .user)
+        let runtime = LoomRustSession(document: document, libraries: libraries, trust: .user)
+        let message = "evaluation ran longer than \(LoomRuntimeLimits.evaluationSeconds) s"
+        XCTAssertEqual(runtime.exceeded, message)
+        XCTAssertLessThan(calls, 150)
+    }
 }

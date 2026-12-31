@@ -57,7 +57,6 @@ final class CoreEfficiencyTests: XCTestCase {
         let slider = Element(node: 1, kind: .slider)
         slider.storedDirection = Element.directionRTL
         XCTAssertTrue(slider.insetsLayer)
-        XCTAssertFalse(slider.roundsLayer)
         XCTAssertTrue(slider.style.flipsForRightToLeft)
         slider.storedStyle.vertical = true
         XCTAssertFalse(slider.style.flipsForRightToLeft)

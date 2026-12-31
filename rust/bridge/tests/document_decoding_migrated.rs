@@ -14,6 +14,8 @@ mod mutations;
 mod pages;
 #[path = "document_decoding_migrated/property_lists.rs"]
 mod property_lists;
+#[path = "document_decoding_migrated/whole_documents.rs"]
+mod whole_documents;
 
 use documents::{assert_same, document, node, parent, property_lists, read, slot, spacer, text};
 use fixture::{SPACER_ROOT, header, sint, uint};

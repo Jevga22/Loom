@@ -776,6 +776,7 @@ pub(super) fn search_field(
         let ink = loom_render::runtime::packed(tint.unwrap_or_else(|| theme.token("secondary")), 1.);
         let mut hint = part(2);
         place_label(&mut hint, labels, 0, &sample.hint, FONT_SIZE, None, None, ink, Frame { x: area.x + 2., width: area.width - 4., ..area }, scale, scale == 1., false)?;
+        if labels.direct { hint.style.flags |= super::SHAPED_TEXT; }
         held.push(Some(hint));
     }
     let spot = within(holder, layout.icon());

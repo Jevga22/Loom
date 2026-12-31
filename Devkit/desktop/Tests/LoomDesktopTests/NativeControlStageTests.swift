@@ -161,7 +161,8 @@ final class NativeControlStageTests: OpenStageTestCase {
         })
         let (view, screen) = try show("""
         state log = []
-        TextField("Password").secretField("password").onChange { log = log + [newValue] }.onTap { log = log + ["sent"] }.id("password")
+        state busy = false
+        TextField("Password").disabled(busy).secretField("password").onChange { log = log + [newValue] }.onTap { log = log + ["sent"] }.id("password")
         """, context)
         draw()
         let secret = view.secretField("password")
@@ -177,6 +178,16 @@ final class NativeControlStageTests: OpenStageTestCase {
         XCTAssertEqual(view.runtime.value(of: "log"), .list([LoomSecretEdit.report("hunter2")]))
         secret.submit()
         XCTAssertEqual(sent, ["hunter2"])
+        view.runtime.set("busy", .bool(true))
+        screen.unfocus()
+        draw()
+        view.runtime.set("busy", .bool(false))
+        draw()
+        XCTAssertNil(view.focusedFieldId)
+        view.shake(id: "password")
+        draw()
+        XCTAssertEqual(screen.hostedPage?.observe([.string("shaking"), .string("password"), .bool(false)])?.firstFlag, true)
+        XCTAssertEqual(view.focusedFieldId, "password")
     }
 
     func testAPageInASlotKeepsTheCaretWhenThePageAroundItChanges() throws {
@@ -303,5 +314,26 @@ final class NativeControlStageTests: OpenStageTestCase {
         XCTAssertEqual(Double(outside.field.shownFrame.minX - outside.field.frame.minX), 0)
         XCTAssertEqual(inside.shakes, 0)
         XCTAssertFalse(view.window?.focusTarget === inside.field)
+    }
+
+    func testAHostedViewIsNotPicturedOnceItsProtectionIsAsked() throws {
+        for content in ["TextField(\"Name\", text: $name)", "Media(\"video\")"] {
+            for (own, around) in [("", ""), (".preventsCapture(secret)", ""), ("", ".preventsCapture(secret)")] {
+                let input = Input(), note = "\(content)\(own) in a view\(around)"
+                let (view, _) = try show("""
+                state secret = false
+                state name = "Hosted"
+                ZStack { \(content).frame(width: 200, height: 40)\(own).id("name") }\(around)
+                """, context(hosted: input))
+                view.media = { _, _ in input }
+                view.updateNow()
+                draw()
+                let anchor = try XCTUnwrap(InteractionContentAnchor(region: { .init(view: input.field, rect: input.field.bounds) }).resolve(), note)
+                XCTAssertNotNil(anchor.transitionImage(), note)
+                view.set("secret", .bool(true))
+                XCTAssertTrue(input.field.superview === view, note)
+                XCTAssertEqual(anchor.transitionImage() != nil, own + around == "", note)
+            }
+        }
     }
 }

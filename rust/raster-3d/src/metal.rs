@@ -10,7 +10,7 @@ mod programs;
 mod resources;
 
 pub use ascii::{Ascii, Fine};
-pub use commands::{Command, Sampler, check, words};
+pub use commands::{Command, Format, Load, Pass, SHADER_UNIFORMS, Sampler, Slot, Stage, check, words};
 pub use pipelines::{ASCII, PLAIN, library, table};
 pub use programs::{Bound, Paint, Program, Sprites};
 pub use resources::{Numbers, Resource, Sheet, Upload};
@@ -169,6 +169,11 @@ fn parameters(surface: &Surface, model: bool) -> u32 {
 }
 
 impl Draw {
+    pub fn new(bytes: Vec<u8>, commands: Vec<Command>) -> Result<Self, Error> {
+        check(&commands, bytes.len(), &[])?;
+        Ok(Self { bytes, commands, resources: Vec::new() })
+    }
+
     pub fn describes(scene: &Scene) -> bool {
         let detail = &scene.detail;
         scene.instances.iter().all(|item| {

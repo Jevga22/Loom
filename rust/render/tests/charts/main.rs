@@ -5,7 +5,7 @@ use loom_render::{
     step_fills::{Label, StepFills},
 };
 use loom_runtime::{
-    access::{AccessHost, Role, offered_actions},
+    access::{AccessHost, Allowed, Role, allowed, offered_actions},
     controls::{
         Point,
         actions::Tap,

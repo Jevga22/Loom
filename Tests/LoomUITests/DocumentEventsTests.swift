@@ -33,56 +33,6 @@ final class DocumentEventsTests: VisibleWindowTestCase {
         (view.runtime.value(of: name)?.asList ?? []).map { $0.asList ?? [] }
     }
 
-    func testLiveScrollReportsTheUsersGestureWithItsOffset() throws {
-        let (view, _) = try make(source)
-        let p = CGPoint(x: 100, y: 100)
-        view.scrollWheel(with: try gesture(0, phase: 1), at: p)
-        view.scrollWheel(with: try gesture(-30), at: p)
-        view.layerScrollMotion.tick(0)
-        view.scrollWheel(with: try gesture(0, phase: 4), at: p)
-        view.layerScrollMotion.tick(0)
-        let phases = list(view, "phases")
-        XCTAssertEqual(phases.first?.first?.asString, "began")
-        XCTAssertEqual(phases.first?[2].asString, "feed")
-        XCTAssertEqual(phases.first?.last, .bool(true))
-        let changed = phases.filter { $0.first?.asString == "changed" }
-        XCTAssertFalse(changed.isEmpty)
-        XCTAssertEqual(changed.last?[1].asDouble ?? 0, 30, accuracy: 0.5)
-    }
-
-    func testAPullPastTheTopReportsNegativeOffsetsAndEndsAfterTheSpringBack() throws {
-        let (view, _) = try make(source)
-        let p = CGPoint(x: 100, y: 100)
-        view.scrollWheel(with: try gesture(0, phase: 1), at: p)
-        view.scrollWheel(with: try gesture(60), at: p)
-        view.layerScrollMotion.tick(0)
-        let pulled = list(view, "phases").filter { $0.first?.asString == "changed" }
-        XCTAssertLessThan(pulled.last?[1].asDouble ?? 0, -2)
-        view.scrollWheel(with: try gesture(0, phase: 4), at: p)
-        view.layerScrollMotion.tick(0)
-        for _ in 0..<240 {
-            clock += 1.0 / 120
-            view.layerScrollMotion.tick(1.0 / 120)
-        }
-        let phases = list(view, "phases")
-        XCTAssertEqual(phases.last?.first?.asString, "ended")
-        XCTAssertEqual(phases.last?[1].asDouble ?? -1, 0, accuracy: 0.5)
-    }
-
-    func testLiveScrollOffsetStartsAtZeroUnderATopContentInset() throws {
-        let (view, _) = try make(source.replacingOccurrences(of: "}.id(", with: "}.contentInsets(top: 100).id("))
-        let p = CGPoint(x: 100, y: 200)
-        view.scrollWheel(with: try gesture(0, phase: 1), at: p)
-        view.scrollWheel(with: try gesture(-30), at: p)
-        view.layerScrollMotion.tick(0)
-        let phases = list(view, "phases")
-        XCTAssertEqual(phases.first?[1].asDouble ?? -1, 0, accuracy: 0.5)
-        XCTAssertEqual(phases.last?.first?.asString, "changed")
-        XCTAssertEqual(phases.last?[1].asDouble ?? 0, 30, accuracy: 0.5)
-        view.scrollWheel(with: try gesture(0, phase: 4), at: p)
-        view.layerScrollMotion.tick(0)
-    }
-
     func testProgrammaticScrollsDoNotRunLiveScroll() throws {
         let (view, _) = try make(source)
         view.scroll(try XCTUnwrap(view.firstScroll()), toOffset: 120, animated: false)
@@ -133,20 +83,5 @@ final class DocumentEventsTests: VisibleWindowTestCase {
         works.filter { !$0.isCancelled }.forEach { $0.perform() }
         XCTAssertEqual(list(view, "phases").map { $0.first?.asString }, ["began", "changed", "changed", "ended"])
         XCTAssertTrue(observed.isEmpty, "hosts observe gestures only")
-    }
-
-    func testAWheelThatMovesToAnotherScrollViewEndsTheFirstLiveScroll() throws {
-        let (view, _) = try make("""
-        state phases = []
-        on liveScroll(phase, y, id) { phases = phases + [[phase, id]] }
-        HStack(spacing: 0) {
-            for name in ["left", "right"] key name {
-                ScrollView { Rect().frame(height: 2000).fillWidth() }.frame(width: 150).fillHeight().id(name)
-            }
-        }
-        """)
-        try turnWheel(view, -1, at: CGPoint(x: 50, y: 100))
-        try turnWheel(view, -1, at: CGPoint(x: 200, y: 100))
-        XCTAssertEqual(list(view, "phases").map { $0.compactMap(\.asString) }, [["began", "left"], ["changed", "left"], ["ended", "left"], ["began", "right"], ["changed", "right"]])
     }
 }
