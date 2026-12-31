@@ -3490,7 +3490,10 @@ fn stationary_strips_pause_offscreen_arcs_and_particles_until_they_return() {
     let _guard = exclusive();
     crate::desktop::text::tests::install_bundled();
     let cut = r##"RadialProgress("fetching", progress: 0.3, cutout: true).background("#3390ec").frame(width: 40, height: 40)"##;
-    for page in [Page { document: ARC, ..PAGE }, Page { document: SMALL_DOTS, ..PAGE }, Page { open: open_words, document: cut, ..PAGE }] {
+    let words = r##"Text(spans: [["text": "private", "spoiler": true]]).frame(width: 100, height: 20)"##;
+    let photo = r##"Rect().frame(width: 100, height: 40).particles(style: "spoiler", revealed: false)"##;
+    let own = [cut, words, photo].map(|document| Page { open: open_words, document, ..PAGE });
+    for page in [Page { document: ARC, ..PAGE }, Page { document: SMALL_DOTS, ..PAGE }].into_iter().chain(own) {
         let mut stand = PageStand::new(page, 1.);
         for tick in 1..=90 { emoji_tick(&mut stand, tick); }
         let last = SHOWN.with_borrow(|s| s.as_ref().unwrap().scene.len() as usize);

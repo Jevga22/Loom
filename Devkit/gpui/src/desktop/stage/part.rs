@@ -624,13 +624,19 @@ impl Part {
     fn moving_area(&self) -> Option<Bounds<Pixels>> {
         match &self.draw {
             Draw::Arc(arc) => Some(arc.area()?.intersect(&self.clip)),
+            #[cfg(feature = "desktop")]
+            Draw::Dust(step, by) => Some((step.bounds() + *by).intersect(&self.clip)),
             _ => self.particle_area(),
         }
     }
 
     pub(super) fn overlay_area(&self) -> Option<Bounds<Pixels>> {
-        if matches!(&self.draw, Draw::Arc(arc) if arc.is_grouped()) { return None; }
-        self.moving_area()
+        match &self.draw {
+            Draw::Arc(arc) if arc.is_grouped() => None,
+            #[cfg(feature = "desktop")]
+            Draw::Dust(..) => None,
+            _ => self.moving_area(),
+        }
     }
 
     pub(super) fn paint_direct(&self, scene: &Scene, window: &mut gpui::Window) {

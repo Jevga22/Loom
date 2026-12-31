@@ -38,6 +38,11 @@ pub struct DustLoop {
 }
 
 impl DustLoop {
+    pub fn reach(&self) -> Frame {
+        let Frame { x, y, width, height } = self.frame;
+        Frame { x: x - OUTSET, y: y - OUTSET, width: width + OUTSET * 2., height: height + OUTSET * 2. }
+    }
+
     pub fn specks(&self, elapsed: f64, draw: impl FnMut(Speck)) {
         self.dust.specks(self.frame, self.time + elapsed, &self.holes, self.clip, draw);
     }

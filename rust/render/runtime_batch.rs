@@ -210,6 +210,16 @@ pub(super) enum Dust {
     Media(loom_render::drawing::DustLoop, f64),
 }
 
+impl Dust {
+    fn reach(&self) -> super::Frame {
+        match self {
+            Dust::Hosted(_, frame) => *frame,
+            Dust::Words(words) => words.reach(),
+            Dust::Media(cycle, _) => cycle.reach(),
+        }
+    }
+}
+
 pub(in super::super) struct DustStep {
     dust: Dust,
     start: f64,
@@ -219,6 +229,11 @@ pub(in super::super) struct DustStep {
 }
 
 impl DustStep {
+    pub(in super::super) fn bounds(&self) -> gpui::Bounds<gpui::Pixels> {
+        let [x, y, w, h] = placement(self.transform.bounds(self.dust.reach()));
+        host::rect(x, y, w, h)
+    }
+
     pub(in super::super) fn hosted(&self) -> bool {
         matches!(self.dust, Dust::Hosted(..))
     }

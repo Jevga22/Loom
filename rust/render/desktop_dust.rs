@@ -65,6 +65,14 @@ pub(super) struct Words {
 }
 
 impl Words {
+    pub(super) fn reach(&self) -> Frame {
+        let edges = self.visible.iter().map(|word| Edges::frame(*word));
+        let Edges { left, top, right, bottom } = edges.reduce(|a, b| Edges {
+            left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom),
+        }).unwrap_or_default();
+        Frame { x: left, y: top, width: right - left, height: bottom - top }
+    }
+
     pub(super) fn play(&self, batch: &mut Batch<'_>, transform: Affine, opacity: f64, elapsed: f64) -> f64 {
         paint_at(batch, self.visible.iter().copied(), self.density, transform, self.color, opacity, self.time + elapsed)
             .map_or(-1., |()| self.wait)
