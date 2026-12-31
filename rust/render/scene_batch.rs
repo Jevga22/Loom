@@ -243,7 +243,10 @@ impl ParticleStep {
             _ => {
                 batch.depth = self.clips.len();
                 batch.clips[..batch.depth].copy_from_slice(&self.clips);
-                host::part::carried(by, || self.leaf(&mut batch, self.canvas, time).unwrap_or(-1.))
+                host::part::carried(by, || {
+                    let leaf = |batch: &mut Batch<'_>| self.leaf(batch, self.canvas, time);
+                    if self.asset.is_some() { rounded(&mut batch, leaf) } else { leaf(&mut batch) }.unwrap_or(-1.)
+                })
             }
         }
     }
@@ -989,6 +992,19 @@ fn clipped(
     result
 }
 
+fn rounded<T>(batch: &mut Batch<'_>, draw: impl FnOnce(&mut Batch<'_>) -> Result<T, Error>) -> Result<T, Error> {
+    let (layer, depth) = (batch.marks.here(), batch.depth);
+    (0..depth).for_each(|_| layer::loom_round_begin());
+    let drawn = draw(batch);
+    let scale = stage(|s| f64::from(s.scale));
+    for at in (0..depth).rev() {
+        let points = batch.clips[at].points(scale);
+        let ([x, y, w, h], [a, b, c, d]) = (placement(points.frame), points.radii);
+        Marks::close_layer(batch, layer, |_| layer::finish_round(host::rect(x, y, w, h), host::corners(a, b, c, d), points.smooth));
+    }
+    drawn
+}
+
 fn blurred_pictures(
     batch: &mut Batch<'_>,
     resources: &dyn Bindings,
@@ -1375,7 +1391,7 @@ impl Painter<'_> {
                 };
                 let separate = end <= range_end && (canvas.alpha == 1. || matches!(playing, drawing::Playing::Shimmer(_))) && !canvas.mixing && canvas.t.straight()
                     && match playing {
-                        drawing::Playing::Particles(particles) => batch.depth == 0 || !batch.keeps_wholes || art.is_none_or(|art| uncut(reach(particles, art))),
+                        drawing::Playing::Particles(_) => true,
                         drawing::Playing::Shimmer(shimmer) => batch.depth == 0 || !batch.keeps_wholes || uncut(shimmer.shell().frame),
                         drawing::Playing::Leaf(leaf) => canvas.refused.is_none()
                             && (!between && matches!(leaf.step, Step::Fill { .. } | Step::Shade { .. }) || uncut(leaf.reach())),
@@ -1395,17 +1411,17 @@ impl Painter<'_> {
                         drawing::Playing::Shimmer(_) => true,
                         _ => false,
                     };
-                    let clips = if is_whole { Box::default() } else { batch.clips[..batch.depth].into() };
+                    let clips: Box<[RoundedRect]> = if is_whole { Box::default() } else { batch.clips[..batch.depth].into() };
                     let asset = art.cloned();
                     batch.spend(end - at - 1)?;
                     let outline = matches!(step, Step::Path { .. }).then(|| self.under_leaf(step, at..at + 1, canvas).t);
                     let outline = outline.map(|t| [t.tx - canvas.t.tx, t.ty - canvas.t.ty]);
+                    let is_cut = asset.is_some() && !clips.is_empty();
                     let mut draw = ParticleStep { playing: Played::Scene(playing.clone()), start, canvas, asset, between, clips, outline };
                     let wait = match playing {
                         drawing::Playing::Particles(_) | drawing::Playing::Voice(_) | drawing::Playing::Wave(_) | drawing::Playing::Chart(_) => {
-                            for i in at..end {
-                                self.step(batch, i, scene.commands[i].step, canvas)?;
-                            }
+                            let mut steps = |batch: &mut Batch<'_>| (at..end).try_for_each(|i| self.step(batch, i, scene.commands[i].step, canvas));
+                            if is_cut { rounded(batch, steps)? } else { steps(batch)? }
                             if let drawing::Playing::Particles(particles) = playing { particles.wait } else { 1. / 60. }
                         }
                         drawing::Playing::Shimmer(shimmer) => draw.shine(shimmer, batch, canvas, start)?,
@@ -1420,6 +1436,13 @@ impl Painter<'_> {
                         if s.frame.items.len() == first { s.frame.items.push(host::Item::blank()); }
                         s.add_part(draw, clip, first..s.frame.items.len(), wait);
                     });
+                    at = end;
+                    continue;
+                }
+                if separate && let drawing::Playing::Particles(particles) = playing && art.is_some_and(|art| !uncut(reach(particles, art))) {
+                    batch.spend(end - at - 1)?;
+                    batch.is_refused.set(true);
+                    rounded(batch, |batch| (at..end).try_for_each(|i| self.step(batch, i, scene.commands[i].step, canvas)))?;
                     at = end;
                     continue;
                 }

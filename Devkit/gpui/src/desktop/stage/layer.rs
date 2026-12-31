@@ -194,6 +194,30 @@ impl Round {
         sticks_out(item, &self.clip, &self.radii, self.curve, scale.max(1.))
     }
 
+    fn masks(&self, item: &Item) -> bool {
+        matches!(&item.shape, Shape::Quad(clip, radii, Fill::Solid(_), ..) if *clip == self.clip && *radii == self.radii) && item.curve == self.curve
+    }
+
+    pub(super) fn finds(&self, items: &[Item], mut reaches: impl FnMut(&Item) -> bool) -> bool {
+        if !items.iter().any(&mut reaches) { return false; }
+        let mut open = vec![false];
+        for (at, item) in items.iter().enumerate() {
+            let mut found = reaches(item);
+            if let Shape::Group(group, _) = &item.shape {
+                if matches!(group, Group::Keep { .. }) {
+                    open.push(found);
+                    continue;
+                }
+                let inside = open.split_off(open.len().saturating_sub(group.reads()).max(1));
+                let is_own = matches!(group, Group::Mask)
+                    && matches!(&items[..at], [.., Item { shape: Shape::Group(Group::Keep { .. }, _), .. }, shape] if self.masks(shape));
+                found = !is_own && (found || inside.contains(&true));
+            }
+            if let Some(last) = open.last_mut() { *last |= found; }
+        }
+        open.contains(&true)
+    }
+
     fn cuts_any(&self, items: &[Item], scale: f32) -> bool {
         let scale = scale.max(1.);
         let mut active = [None; 4];
@@ -206,7 +230,7 @@ impl Round {
             return false;
         }
         let edge = EDGE_PIXELS / scale;
-        items.iter().any(|item| {
+        self.finds(items, |item| {
             let ink = match &item.shape {
                 Shape::Quad(..) | Shape::Specks(_) | Shape::Blend(..) | Shape::Backdrop(_) | Shape::Pattern(_) | Shape::Group(..) => return false,
                 Shape::Turned(turned) if !turned.clips.is_empty() => return false,
@@ -506,6 +530,30 @@ mod tests {
     fn start() {
         begin(rect(0., 0., 400., 400.), 1.);
         set_window_effects(true);
+    }
+
+    #[test]
+    fn a_round_finds_all_that_no_mask_of_its_own_has_cut() {
+        let clip = rect(0., 0., 60., 40.);
+        let round = Round { clip, radii: corners(16., 16., 16., 16.), curve: CornerCurve::Circular };
+        let quad = |radii| Item {
+            clip,
+            shape: Shape::Quad(clip, radii, Fill::Solid(gpui::black()), Edges::default(), Hsla::transparent_black()),
+            curve: CornerCurve::Circular,
+        };
+        let (keep, mask) = (|| placed(Group::Keep { clears: true }, clip), || placed(Group::Mask, clip));
+        let (sharp, own) = (|| quad(corners(0., 0., 0., 0.)), || quad(round.radii));
+        for (at, (items, found)) in [
+            (vec![sharp()], true),
+            (vec![own()], false),
+            (vec![keep(), sharp(), keep(), own(), mask()], false),
+            (vec![keep(), sharp(), keep(), quad(corners(8., 8., 8., 8.)), mask()], true),
+            (vec![keep(), sharp(), keep(), sharp(), own(), mask()], true),
+            (vec![keep(), sharp(), keep(), own(), mask(), sharp()], true),
+        ].into_iter().enumerate() {
+            let is_sharp = |item: &Item| matches!(&item.shape, Shape::Quad(_, radii, ..) if *radii == corners(0., 0., 0., 0.));
+            assert_eq!(round.finds(&items, is_sharp), found, "{at}");
+        }
     }
 
     fn square(x: f32, y: f32) {

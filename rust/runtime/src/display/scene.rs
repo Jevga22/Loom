@@ -4409,6 +4409,9 @@ impl Traversal<'_> {
                     if kind == Kind::Particles && emitter.is_sprite() {
                         pen.open(Effect::Clip(Shell { frame, radii: [0.; 4], smooth: false }));
                     }
+                    if leaf && self.clips_children_with(e, kind, Some(effects)) {
+                        pen.open(Effect::Clip(shell));
+                    }
                     let first = pen.into.commands.len();
                     let wake = flow.emit(base, now, |spark| {
                         if pen.into.commands.len() >= MAX_LAYERS {
@@ -4440,7 +4443,6 @@ impl Traversal<'_> {
                         pen.close(depth);
                         true
                     });
-                    pen.close(emitter_depth);
                     if let Some(wake) = wake && runs && self.movers.loops().is_some() && flow.reaches(frame, clip, base) {
                         let end = pen.into.commands.len();
                         if !pen.unseen && emitter.loops_separately() && (first < end || !self.native_loops && first < MAX_LAYERS) {
@@ -4454,6 +4456,7 @@ impl Traversal<'_> {
                             pen.again(wake);
                         }
                     }
+                    pen.close(emitter_depth);
                     pen.into.emissions.put(view, emission);
                 }
                 let keyframes = effects.motions.as_ref().and_then(|motions| motions.keyframes.as_ref());

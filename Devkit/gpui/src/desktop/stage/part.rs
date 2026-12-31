@@ -558,16 +558,18 @@ impl Stage {
             return part.has_room(area) && !self.layers.reads_item(part.items.start, &area)
                 && !part.rounds.iter().any(|round| round.trims(&area, self.scale));
         }
-        items.iter().all(|item| {
+        let is_cut = |round: &Round| round.finds(items, |item| match &item.shape {
+            Shape::Group(_, area) => round.trims(&layer::whole_pixels(area.intersect(&item.clip), self.scale), self.scale),
+            _ => round.cuts(item, self.scale),
+        });
+        !part.rounds.iter().any(is_cut) && items.iter().all(|item| {
             if let Shape::Group(_, area) = &item.shape {
                 let area = layer::whole_pixels(area.intersect(&item.clip), self.scale);
-                return part.is_particle() && !self.layers.reads_item(part.items.start, &area) && part.has_room(area)
-                    && !part.rounds.iter().any(|round| round.trims(&area, self.scale));
+                return part.is_particle() && !self.layers.reads_item(part.items.start, &area) && part.has_room(area);
             }
             let is_plain = matches!(item.shape, Shape::Quad(..) | Shape::Path(..) | Shape::Image(_) | Shape::Specks(_))
                 || part.is_particle() && matches!(item.shape, Shape::Text(..) | Shape::Shadow(..));
             is_plain && layer::drawn(item).is_none_or(|area| !self.layers.reads_item(part.items.start, &area) && part.has_room(layer::whole_pixels(area, self.scale)))
-                && !part.rounds.iter().any(|round| round.cuts(item, self.scale))
         })
     }
 

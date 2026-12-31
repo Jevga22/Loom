@@ -6,7 +6,7 @@ use loom_runtime::{
         actions::Tap,
         batch::{Input, TimedInput},
     },
-    display::{Effect, Scene, Step},
+    display::{Effect, Scene, Shell, Step},
     layout::{
         box_model::Size,
         engine::TextAnswer,
@@ -186,5 +186,36 @@ fn the_modifier_emits_over_the_view_and_keeps_its_picture() {
         assert_eq!(at(1., true), before);
         assert_eq!(at(5., false), before);
         assert_ne!(at(5.25, false), before);
+    }
+}
+
+#[test]
+fn sparks_stay_inside_the_view_that_cuts_them() {
+    const DOTS: &str = "birthRate: 60, lifetime: 1, velocity: 40, emissionRange: 180, size: 6";
+    const STARS: &str = r#"image: "star", birthRate: 60, lifetime: 1, velocity: 40, emissionRange: 180, scale: 0.3"#;
+    let round = [([0., 0., 120., 80.], [15.; 4])];
+    for sparks in [DOTS, STARS] {
+        for (view, cut, expected) in [
+            (format!("Particles({sparks})"), ".cornerRadius(15).clip()", &round[..]),
+            (format!("Rect().particles({sparks})"), ".cornerRadius(15).clip()", &round[..]),
+            (format!("Particles({sparks})"), ".cornerRadius(15)", &[]),
+        ] {
+            let bytes = compiled(&format!("{view}.frame(width: 120, height: 80){cut}"));
+            let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], leaf(0., false), &mut Blank).unwrap();
+            page.step(&[], &[], leaf(0.5, false), &mut Blank).unwrap();
+            let scene = page.snapshot().unwrap().display.drawing().unwrap();
+            let is_spark = |step: &Step| matches!(step, Step::Spark { .. } | Step::Fill { shell: Shell { radii: [3., ..], .. }, .. });
+            let places: Vec<_> = scene.commands.iter().enumerate().filter(|(_, command)| is_spark(&command.step)).map(|(place, _)| place).collect();
+            assert!(!places.is_empty(), "{view}{cut}");
+            for place in places {
+                let clips: Vec<_> = scene.commands[..place].iter().filter_map(|command| match command.step {
+                    Step::Group { effect: Effect::Clip(shell), end } if end as usize > place => {
+                        Some(([shell.frame.x, shell.frame.y, shell.frame.width, shell.frame.height], shell.radii))
+                    }
+                    _ => None,
+                }).collect();
+                assert_eq!(clips, expected, "{view}{cut}");
+            }
+        }
     }
 }

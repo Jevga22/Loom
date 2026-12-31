@@ -5539,7 +5539,7 @@ fn a_light_in_a_group_moves_without_the_page_and_matches_full_frames() {
     assert!(report.is_empty(), "\n{report}");
 }
 
-const SPARKS_IN_ROUNDS: [(&str, bool); 9] = [
+const SPARKS_IN_ROUNDS: [(&str, bool); 11] = [
     (r##"ZStack { Rect().fill("#ffffff").frame(width: 110, height: 70) Rect().particles(size: 6, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 30, height: 20) }
         .frame(width: 110, height: 70).cornerRadius(16).clip()"##, true),
     (r##"state n = 0
@@ -5560,10 +5560,16 @@ const SPARKS_IN_ROUNDS: [(&str, bool); 9] = [
         .frame(width: 60, height: 40).cornerRadius(16).clip()"##, true),
     (r##"state n = 0
     ZStack { if n == 0 { ZStack { Rect().fill("#ffffff").frame(width: 60, height: 40) Rect().particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#0000ff", "#0000ff"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 50, height: 30) }
-        .frame(width: 60, height: 40).cornerRadius(16).clip().transition("|fade/1/linear") } }"##, false),
+        .frame(width: 60, height: 40).cornerRadius(16).clip().transition("|fade/1/linear") } }"##, true),
     (r##"state n = 0
     ZStack { if n == 0 { ZStack { ZStack { Rect().fill("#ffffff").frame(width: 100, height: 60) Rect().particles(size: 6, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 50, height: 30) }
         .frame(width: 100, height: 60).cornerRadius(24).clip() }.frame(width: 60, height: 60).cornerRadius(30).clip().transition("|fade/1/linear") } }"##, true),
+    (r##"state n = 0
+    ZStack { if n == 0 { ZStack { Rect().fill("#ee7e20").frame(width: 80, height: 40)
+        Particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#0000ff", "#0000ff"], shape: "circle", mode: "outline", x: 0.4, y: 0.5, width: 0.2, height: 0.2, birthRate: 40, lifetime: 1, velocity: 40, emissionRange: 360).frame(width: 60, height: 30).cornerRadius(15).clip() }
+        .transition("|fade/1/linear") } }"##, true),
+    (r##"ZStack { Rect().fill("#ffffff").frame(width: 80, height: 40)
+        Rect().particles(size: 6, colors: ["#ff000000", "#ff0000", "#ff000000"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 40, emissionRange: 360).frame(width: 60, height: 30).cornerRadius(15).clip() }"##, true),
 ];
 
 #[test]
@@ -5601,7 +5607,7 @@ fn sparks_in_a_rounded_view_move_without_the_page_and_match_full_frames() {
     assert!(report.is_empty(), "\n{report}");
 }
 
-const LEAVES_WHILE_IT_PLAYS: [&str; 12] = [
+const LEAVES_WHILE_IT_PLAYS: [&str; 13] = [
     r##"state n = 0
     ZStack { if n == 0 { Spinner().color("#ffffff").frame(width: 40, height: 40).transition("|fade/0.4/linear") } }"##,
     r##"state n = 0
@@ -5647,6 +5653,11 @@ const LEAVES_WHILE_IT_PLAYS: [&str; 12] = [
     r##"state n = 0
     ZStack { if n == 0 { Chart(type: .line, x: [1, 2, 3, 4], series: [["id": "a", "name": "A", "values": [1, 4, 2, 5]]], loading: true)
         .frame(width: 100, height: 80).transition("|fade/0.4/linear") } }"##,
+    r##"state n = 0
+    ZStack { if n == 0 { ZStack {
+        Rect().fill("#20a040").frame(width: 90, height: 40)
+        Rect().fill("#ffffff").frame(width: 60, height: 30).particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#0000ff", "#0000ff"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).cornerRadius(15).clip()
+    }.transition("|fade/0.4/linear") } }"##,
 ];
 
 #[test]
