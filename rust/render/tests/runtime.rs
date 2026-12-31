@@ -3339,7 +3339,7 @@ ZStack(alignment: .topLeading) {
 }
 
 #[test]
-fn a_played_bar_follows_the_clock_and_asks_for_a_frame_per_pixel() {
+fn a_played_bar_grows_by_the_pixel_and_wakes_the_page_at_its_end() {
     use loom_runtime::{
         display::Step,
         model::SlotId,
@@ -3366,15 +3366,15 @@ Slider(0.7, lineWidth: 4).linear(["align": "center"]).background("#00ff00").tint
             Step::Fill { shell, color } if color == [1., 0., 0., 1.] => Some(shell.frame.width),
             _ => None,
         });
-        (red.last(), scene.wake)
+        (red.last(), scene.wake, scene.next_wake())
     };
-    assert_eq!(shown(&[], 900.), (None, Some(90.)));
-    assert_eq!(shown(&[], 1000.), (Some(40.), Some(0.25)));
-    assert_eq!(shown(&[], 1010.), (Some(80.), Some(0.25)));
-    assert_eq!(shown(&[], 1040.), (Some(200.), None));
+    assert_eq!(shown(&[], 900.), (None, Some(90.), Some(90.)));
+    assert_eq!(shown(&[], 1000.), (Some(40.), Some(40.), Some(0.25)));
+    assert_eq!(shown(&[], 1010.), (Some(80.), Some(30.), Some(0.25)));
+    assert_eq!(shown(&[], 1040.), (Some(200.), None, None));
     let paused = [("duration", Input::Int(100)), ("begin", Input::Int(0)), ("offset", Input::Int(25)), ("speed", Input::Int(0))];
-    assert_eq!(shown(&[Event::Set(SlotId(0), Input::Record(&paused))], 1041.), (Some(50.), None));
-    assert_eq!(shown(&[Event::Set(SlotId(0), Input::Null)], 1042.), (Some(140.), None));
+    assert_eq!(shown(&[Event::Set(SlotId(0), Input::Record(&paused))], 1041.), (Some(50.), None, None));
+    assert_eq!(shown(&[Event::Set(SlotId(0), Input::Null)], 1042.), (Some(140.), None, None));
 }
 
 #[test]
