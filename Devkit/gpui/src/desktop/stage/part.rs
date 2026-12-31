@@ -559,11 +559,22 @@ impl Stage {
                 && !part.rounds.iter().any(|round| round.trims(&area, self.scale));
         }
         items.iter().all(|item| {
+            if let Shape::Group(_, area) = &item.shape {
+                let area = layer::whole_pixels(area.intersect(&item.clip), self.scale);
+                return part.is_particle() && !self.layers.reads_item(part.items.start, &area) && part.has_room(area)
+                    && !part.rounds.iter().any(|round| round.trims(&area, self.scale));
+            }
             let is_plain = matches!(item.shape, Shape::Quad(..) | Shape::Path(..) | Shape::Image(_) | Shape::Specks(_))
                 || part.is_particle() && matches!(item.shape, Shape::Text(..) | Shape::Shadow(..));
             is_plain && layer::drawn(item).is_none_or(|area| !self.layers.reads_item(part.items.start, &area) && part.has_room(layer::whole_pixels(area, self.scale)))
                 && !part.rounds.iter().any(|round| round.cuts(item, self.scale))
         })
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn moves_from(&self, start: usize) -> bool {
+        self.frame.cycles.iter().any(|cycling| cycling.item >= start) || self.frame.arcs.iter().any(|arc| arc.item >= start)
+            || self.parts.drawn.iter().any(|part| part.items.end > start)
     }
 
     pub(super) fn end_parts(&mut self) -> Vec<Part> {
@@ -593,7 +604,7 @@ pub(in crate::desktop) fn carried(by: gpui::Point<Pixels>, draw: impl FnOnce() -
         for item in s.frame.items.split_off(start) {
             let shape = match &item.shape {
                 Shape::Path(path, fill) if by != Default::default() => s.outline_at(path, by).map(|path| Shape::Path(path, *fill)),
-                shape => super::replay::moved(shape, by, |start, _| start),
+                shape => super::replay::set_down(shape, by, &outer, s.scale, |start, _| start),
             };
             let Some(shape) = shape else { return -1. };
             s.frame.items.push(Item { shape, clip: (item.clip + by).intersect(&outer), curve: item.curve });
@@ -766,8 +777,14 @@ impl Part {
 
     pub(super) fn can_move_in(&self, band: &Range<usize>) -> bool {
         self.items.end <= band.start || self.items.start >= band.end
-            || self.items.start >= band.start && self.items.end <= band.end
+            || self.items.start >= band.start && self.items.end <= band.end && !self.is_grouped()
                 && self.shown.as_ref().is_none_or(|scene| scene.items().iter().all(super::scroll::moves))
+    }
+
+    fn is_grouped(&self) -> bool {
+        #[cfg(feature = "desktop")]
+        if let Draw::Particles(step, _) = &self.draw { return step.is_grouped(); }
+        false
     }
 
     pub(super) fn is_loop(&self) -> bool {

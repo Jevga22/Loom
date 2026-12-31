@@ -1075,6 +1075,11 @@ impl Source {
         (open, closing)
     }
 
+    pub(super) fn holds_or_misses(&self, items: Range<usize>) -> bool {
+        self.saved.is_none() && self.items.start <= items.start && items.end <= self.items.end
+            || self.items.end <= items.start || items.end <= self.items.start
+    }
+
     fn fade(&self, local: usize, mut shape: &mut Shape, stops: &mut [(f32, gpui::Hsla)], factor: f64) {
         while let Shape::Masked(inner, _) = shape {
             shape = inner;
@@ -2184,7 +2189,8 @@ impl Groups {
                         if *children as usize == body.len() && !nested && scales && size == 1. && !transformed
                             && boost == 1. && is_plain && !blur && !frosted && source.fades.is_empty()
                             && source.matched.is_empty() && source.arrivals.is_empty() && source.joined.is_empty()
-                            && source.sweeps.is_empty() =>
+                            && source.sweeps.is_empty()
+                            && source.turns.shown.iter().all(|(place, _)| place.end < source.items.end) =>
                     {
                         let closing = source.dimmed(source.items.end - 1, sample.time).1.unwrap_or(1.);
                         (body, opacity * f64::from(1. - color.a) * closing)

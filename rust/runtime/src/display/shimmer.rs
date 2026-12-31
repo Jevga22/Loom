@@ -197,6 +197,11 @@ impl ShimmerLoop {
         self.shell
     }
 
+    pub fn is_filled(&self) -> bool {
+        let [base, _, fill] = self.colors;
+        fill[3] > 0.0 && (fill != base || base[3] < 1.0)
+    }
+
     fn band(&self, elapsed: f64) -> (Option<Band>, f64) {
         let (Self { shimmer, shell: Shell { frame, .. }, now, .. }, size) = (self, [self.shell.frame.width, self.shell.frame.height]);
         let (way, until_next) = match shimmer.moment(size, now + elapsed) {
@@ -229,8 +234,8 @@ impl ShimmerLoop {
     }
 
     fn lights(&self, mut shade: impl FnMut(&[(f64, Rgba)])) {
-        let [base, shine, fill] = self.colors;
-        if fill[3] > 0.0 && (fill != base || base[3] < 1.0) {
+        let [_, shine, fill] = self.colors;
+        if self.is_filled() {
             shade(&[(0.0, clear(fill)), (0.0, fill), (1.0, fill), (1.0, clear(fill))]);
         }
         shade(&light(shine));

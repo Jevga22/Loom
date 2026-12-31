@@ -136,9 +136,34 @@ pub(super) use kept_walk::{KeptWalk, Rows, note};
 mod scroll_edge;
 pub(super) use scroll_edge::Bending;
 
+struct Light {
+    place: std::ops::Range<usize>,
+    clip: gpui::Bounds<gpui::Pixels>,
+    step: ParticleStep,
+    wait: f64,
+}
+
+impl Light {
+    fn area(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.step.bounds().intersect(&self.clip)
+    }
+
+    fn cross(lights: &[Self], items: std::ops::Range<usize>) -> bool {
+        lights.iter().enumerate().any(|(at, light)| {
+            let area = light.area();
+            matches!(&light.step.playing, Played::Scene(drawing::Playing::Shimmer(shimmer)) if shimmer.is_filled())
+                || lights[..at].iter().any(|other| other.area().intersects(&area))
+                || stage(|s| items.clone().filter(|item| !light.place.contains(item)).any(|item| {
+                    host::layer::drawn(&s.frame.items[item]).is_none_or(|drawn| drawn.intersects(&area))
+                }))
+        })
+    }
+}
+
 enum Played {
     Scene(drawing::Playing),
     Sweep(std::rc::Rc<Sweep>, f64),
+    Lit(std::rc::Rc<host::Frame>, Vec<Light>, gpui::Bounds<gpui::Pixels>),
 }
 
 pub(in super::super) struct ParticleStep {
@@ -162,6 +187,7 @@ impl ParticleStep {
             Played::Scene(drawing::Playing::Voice(voice)) => voice.reach,
             Played::Scene(drawing::Playing::Wave(wave)) => wave.frame,
             Played::Sweep(sweep, _) => sweep.area,
+            Played::Lit(.., area) => return *area,
         };
         let [x, y, w, h] = placement(self.canvas.t.bounds(area));
         host::rect(x, y, w, h)
@@ -169,6 +195,10 @@ impl ParticleStep {
 
     pub(in super::super) fn is_leaf(&self) -> bool {
         matches!(self.playing, Played::Scene(drawing::Playing::Leaf(_)))
+    }
+
+    pub(in super::super) fn is_grouped(&self) -> bool {
+        matches!(self.playing, Played::Lit(..))
     }
 
     pub(in super::super) fn fixed_image(&self) -> bool {
@@ -205,6 +235,7 @@ impl ParticleStep {
         let mut batch = Batch::new(DisplayList::default(), false);
         let particles = match &self.playing {
             Played::Sweep(sweep, from) => return if sweep.put(from + time - self.start, by) { FRAME } else { -1. },
+            Played::Lit(record, lights, _) => return host::part::carried(by, || Self::through(record, lights, time)),
             Played::Scene(drawing::Playing::Particles(particles)) => particles,
             Played::Scene(drawing::Playing::Shimmer(shimmer)) => return self.shine(shimmer, &mut batch, canvas, time).unwrap_or(-1.),
             _ if self.clips.is_empty() => return self.leaf(&mut batch, canvas, time).unwrap_or(-1.),
@@ -218,6 +249,33 @@ impl ParticleStep {
         particles.sample(time - self.start, |spot, scale, side, tint, color| {
             Painter::spark(&mut batch, canvas, picture, spot, scale, side, tint, color).is_ok()
         }).unwrap_or(-1.)
+    }
+
+    fn through(record: &host::Frame, lights: &[Light], time: f64) -> f64 {
+        let mut places = Vec::with_capacity(record.items.len());
+        let still = |places: &mut Vec<usize>, items: std::ops::Range<usize>| stage(|s| record.items[items].iter().all(|item| {
+            let shape = super::exit_groups::copy_shape(&item.shape, record, &mut s.frame, 0, Default::default(), s.scale);
+            let Ok(mut shape) = shape else { return false };
+            let here = s.frame.items.len();
+            if let host::Shape::Quad(_, _, host::Fill::FadeSheet { children, .. }, ..) = &mut shape {
+                let first = places.len().checked_sub(*children as usize).and_then(|at| places.get(at));
+                *children = first.map_or(0, |first| (here - first) as u32);
+            }
+            places.push(here);
+            s.frame.items.push(host::Item { clip: item.clip, shape, curve: item.curve });
+            true
+        }));
+        let (mut at, mut wait) = (0, f64::INFINITY);
+        for Light { place, clip, step, .. } in lights {
+            if !still(&mut places, at..place.start) { return -1.; }
+            let here = stage(|s| { s.clips.push(*clip); s.frame.items.len() });
+            places.resize(place.end, here);
+            let next = step.play(time, Default::default());
+            stage(|s| s.clips.pop());
+            if next < 0. { return -1.; }
+            (at, wait) = (place.end, wait.min(next));
+        }
+        if still(&mut places, at..record.items.len()) { wait } else { -1. }
     }
 
     fn leaf(&self, batch: &mut Batch<'_>, canvas: Canvas, time: f64) -> Result<f64, Error> {
@@ -332,6 +390,8 @@ struct Painter<'a> {
     masked_by_keyframes: Option<u32>,
     tab_pass: Option<tab_marker::Pass>,
     mixed_fill: Option<(u32, host::Blend)>,
+    lights: Option<Vec<Light>>,
+    levels: (usize, usize),
 }
 
 struct MovingMask {
@@ -1153,6 +1213,8 @@ impl<'a> Painter<'a> {
             masked_by_keyframes: None,
             tab_pass: None,
             mixed_fill: None,
+            lights: None,
+            levels: (0, 0),
             departing: vec![false; frame.resources.departing_before().len()],
             blurs: 0,
             slides: !scene.exits.slides.is_empty() || !scene.exits.fades.is_empty(),
@@ -1293,7 +1355,7 @@ impl Painter<'_> {
                     drawing::Playing::Leaf(_) | drawing::Playing::Line(_) | drawing::Playing::Voice(_) => self.is_between(command.element, canvas),
                     drawing::Playing::Wave(wave) => self.between(command.element, wave.frame, canvas),
                 };
-                let separate = end <= range_end && canvas.alpha == 1. && !canvas.mixing && canvas.t.straight()
+                let separate = end <= range_end && (canvas.alpha == 1. || matches!(playing, drawing::Playing::Shimmer(_))) && !canvas.mixing && canvas.t.straight()
                     && match playing {
                         drawing::Playing::Particles(_) => batch.depth == 0 || !batch.keeps_wholes,
                         drawing::Playing::Shimmer(shimmer) => batch.depth == 0 || !batch.keeps_wholes || uncut(shimmer.shell().frame),
@@ -1337,6 +1399,20 @@ impl Painter<'_> {
                         if s.frame.items.len() == first { s.frame.items.push(host::Item::blank()); }
                         s.add_part(draw, clip, first..s.frame.items.len(), wait);
                     });
+                    at = end;
+                    continue;
+                }
+                if let drawing::Playing::Shimmer(shimmer) = playing
+                    && self.lights.is_some() && end <= range_end && !canvas.mixing && canvas.t.straight() && batch.blend.is_none()
+                    && batch.depth == self.levels.1 && uncut(shimmer.shell().frame)
+                    && stage(|s| s.depth() == self.levels.0 && !s.layers.is_open())
+                    && self.mixed_fill.as_ref().is_none_or(|(own, _)| *own != command.element)
+                {
+                    batch.spend(end - at - 1)?;
+                    let step = ParticleStep { playing: Played::Scene(playing.clone()), start, canvas, asset: None, between, clips: Box::default(), outline: None };
+                    let (first, clip) = stage(|s| (s.frame.items.len(), s.clips.last().copied().unwrap_or_default()));
+                    let wait = step.shine(shimmer, batch, canvas, start)?;
+                    if let Some(lights) = &mut self.lights { lights.push(Light { place: first..stage(|s| s.frame.items.len()), clip, step, wait }); }
                     at = end;
                     continue;
                 }
@@ -2205,11 +2281,14 @@ impl Painter<'_> {
             canvas.refused = mixes.then_some(look.own);
         }
         let stretch = look.picture.and_then(|(at, under)| self.stretch(batch, at, range.end, under));
+        let place = if stretch.is_none() && look.fades { self.gathers(batch) } else { None };
         if stretch.is_none() && look.fades && layer::loom_fade_begin() {
+            self.levels.0 += 1;
             let inner = Canvas {
                 alpha: 1.,
                 ..canvas
             };
+            let gathered = self.lights.as_ref().map_or(0, Vec::len);
             let (before, arrivals) = (batch.sources.len(), batch.arrivals.len());
             let joined = self.joined.clone();
             let (batch_joined, lenses, layer) = (batch.joined.len(), batch.lenses.len(), batch.marks.here());
@@ -2218,7 +2297,28 @@ impl Painter<'_> {
             let hosted = !self.frame.resources.hosted_pages().is_empty()
                 && self.scene.commands[range.clone()].iter().any(|cmd| self.frame.hosted(cmd.instance).is_some());
             let clock = range.start.checked_sub(1).filter(|_| hosted).and_then(|at| self.scene.fade_turn(at));
-            if Marks::close_layer(batch, layer, |batch| layer::fade_end(canvas.alpha as f32, batch.keeps_wholes || clock.is_some(), hosted)) {
+            self.levels.0 -= 1;
+            let drawn = super::stage(|s| s.frame.items.len());
+            let crosses = self.lights.as_ref().is_some_and(|lights| Light::cross(&lights[gathered..], layer.1..drawn));
+            if Marks::close_layer(batch, layer, |batch| layer::fade_end(canvas.alpha as f32, batch.keeps_wholes || clock.is_some(), hosted || crosses)) {
+                if let Some(lights) = self.lights.as_mut().filter(|lights| lights.len() > gathered) {
+                    let (is_kept, added) = super::stage(|s| {
+                        (matches!(s.frame.items.get(layer.1), Some(host::Item { shape: host::Shape::Group(host::Group::Keep { .. }, _), .. })), s.frame.items.len().wrapping_sub(drawn))
+                    });
+                    match added {
+                        1 => {}
+                        2 if is_kept => lights[gathered..].iter_mut().for_each(|light| light.place = light.place.start + 1..light.place.end + 1),
+                        _ => batch.is_refused.set(true),
+                    }
+                    let shown = super::stage(|s| s.frame.items.last().map(|item| item.clip)).unwrap_or_default();
+                    let is_apart = |light: &Light| light.place == (layer.1..layer.1) || light.area().intersect(&shown) != light.area();
+                    if clock.is_some() || lights[gathered..].iter().any(is_apart) { batch.is_refused.set(true); }
+                }
+                if let Some(lights) = self.lights.as_ref().filter(|_| gathered > 0) {
+                    let ground = super::stage(|s| s.frame.items.get(drawn).map(|item| item.clip));
+                    if ground.is_some_and(|ground| lights[..gathered].iter().any(|light| light.area().intersects(&ground))) { batch.is_refused.set(true); }
+                }
+                self.play_lights(batch, place);
                 #[cfg(test)]
                 media_fade(canvas.alpha);
                 if let Some(clock) = clock {
@@ -2232,6 +2332,9 @@ impl Painter<'_> {
                 }
                 return Ok(());
             }
+            if crosses { batch.is_refused.set(true); }
+            if let Some(lights) = &mut self.lights { lights.truncate(gathered); }
+            self.lights = self.lights.take().filter(|_| place.is_none());
             self.joined = joined;
             batch.joined.truncate(batch_joined);
             batch.lenses.truncate(lenses);
@@ -2244,6 +2347,7 @@ impl Painter<'_> {
                 return result;
             }
         }
+        self.lights = self.lights.take().filter(|_| place.is_none());
         let start = stage(|s| s.frame.items.len());
         self.dressed(batch, look.own, range, canvas)?;
         if let Some(stretch) = stretch {
@@ -3159,9 +3263,15 @@ impl Painter<'_> {
             return Ok(());
         }
         let layer = batch.marks.here();
+        let place = self.gathers(batch);
+        let gathered = self.lights.as_ref().map_or(0, Vec::len);
+        let depth = stage(|s| s.depth());
         if grouped(batch, extent, false).is_none() {
+            self.lights = self.lights.take().filter(|_| place.is_none());
             return Ok(());
         }
+        let opened = stage(|s| s.depth()) - depth;
+        self.levels.0 += opened;
         let before = batch.sources.len();
         let drawn = self.opened(batch, owner, body, canvas);
         super::exit_groups::preserve(&mut batch.sources[before..]);
@@ -3184,9 +3294,61 @@ impl Painter<'_> {
         });
         batch.blend = blend;
         let done = Marks::close_group(batch, layer, || host::loom_group_end(0, 1.));
-        drawn?;
-        cut?;
+        self.levels.0 -= opened;
+        if let Err(error) = drawn.and(cut) {
+            self.lights = self.lights.take().filter(|_| place.is_none());
+            return Err(error);
+        }
+        if let Some(lights) = self.lights.as_mut().filter(|lights| lights.len() > gathered)
+            && !stage(|s| matches!(s.frame.items.last(), Some(host::Item { shape: host::Shape::Group(..), .. })))
+        {
+            lights.truncate(gathered);
+            batch.is_refused.set(true);
+        }
+        self.play_lights(batch, place);
         done.then_some(()).ok_or(Error::Effect)
+    }
+
+    fn gathers(&mut self, batch: &Batch<'_>) -> Option<(usize, gpui::Bounds<gpui::Pixels>)> {
+        if self.lights.is_some() { return None; }
+        let place = stage(|s| {
+            #[cfg(test)]
+            if host::cycle::REFUSES.get() { return None; }
+            s.can_play().then_some((s.frame.items.len(), *s.clips.last()?))
+        });
+        self.lights = place.map(|_| Vec::new());
+        self.levels = (stage(|s| s.depth()), batch.depth);
+        place
+    }
+
+    fn play_lights(&mut self, batch: &Batch<'_>, place: Option<(usize, gpui::Bounds<gpui::Pixels>)>) {
+        let Some((start, clip)) = place else { return };
+        let lights = self.lights.take().unwrap_or_default();
+        if lights.is_empty() || batch.is_refused.get() { return; }
+        let end = stage(|s| s.frame.items.len());
+        let wait = lights.iter().fold(f64::INFINITY, |wait, light| wait.min(light.wait));
+        let mut at = start;
+        let is_inside = lights.iter().all(|light| light.place.start >= std::mem::replace(&mut at, light.place.end) && light.place.end < end)
+            && batch.sources.iter().all(|source| source.holds_or_misses(start..end));
+        let record = super::swap_groups::copied(start..end).filter(|_| is_inside);
+        let is_played = record.is_some_and(|record| {
+            let lights = lights.into_iter().map(|light| Light { place: light.place.start - start..light.place.end - start, ..light }).collect();
+            let area = record.items.iter().filter_map(|item| match &item.shape {
+                host::Shape::Group(_, area) => Some(area.intersect(&item.clip)),
+                _ => host::layer::drawn(item),
+            }).reduce(|whole, area| whole.union(&area)).unwrap_or_default();
+            let step = ParticleStep {
+                playing: Played::Lit(record, lights, area), start: crate::desktop::window::staged_at(),
+                canvas: Canvas { t: Affine::IDENTITY, alpha: 1., flat: true, mixing: false, shifted: false, transformed: None, refused: None },
+                asset: None, between: false, clips: Box::default(), outline: None,
+            };
+            stage(|s| {
+                if s.moves_from(start) || s.frame.items[start..end].iter().any(|item| item.covers_viewport(s.frame.viewport, s.scale)) { return false; }
+                s.add_part(host::part::Draw::Particles(std::rc::Rc::new(step), Default::default()), clip, start..end, wait);
+                true
+            })
+        });
+        if !is_played { batch.is_refused.set(true); }
     }
 
     fn path_mask(

@@ -3383,6 +3383,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_loading_light_moves_without_its_page_when_it_is_faded_or_masked() {
+        use super::super::{Capture, DisplayList};
+        use crate::desktop::{stage, window::{staged_at, tests::text_page_config}};
+        let _guard = exclusive();
+        crate::desktop::text::tests::install_bundled();
+        let options = loom_compiler::Options {
+            trust: loom_compiler::Trust::App, prelude: None, libraries: &loom_compiler::libraries::Libraries::standard(),
+            resolver: None, source_id: None, lints: false, pixels: false,
+        };
+        let light = r##".gradient(type: "shimmer", colors: ["#80404040", "#ff202020", "clear"], band: 180, duration: 2.0, within: [0, 0, 200, 100], at: [10, 10])"##;
+        let disc = format!("Rect().cornerRadius(25).frame(width: 50, height: 50){light}");
+        let line = format!(r##"Rect().frame(width: 90, height: 14){light}.mask {{ Path("M2 7 C8 1 14 1 20 7 C26 13 32 13 40 7 L88 5").border("#ffffff", 1.5).frame(width: 90, height: 14) }}"##);
+        let row = format!("ZStack(alignment: .topLeading) {{ {disc}.margin(leading: 10, top: 10) {line}.margin(leading: 70, top: 11) {line}.margin(leading: 70, top: 34) }}.frame(width: 200, height: 70)");
+        let late = r##"Rect().frame(width: 50, height: 30).gradient(type: "shimmer", colors: ["#80404040", "#ff202020", "clear"], band: 20, duration: 2.0)"##;
+        let shows = [
+            (disc.clone(), true),
+            (line.clone(), true),
+            (format!("ZStack {{ {disc} }}.opacity(0.7)"), true),
+            (format!("ZStack {{ {line} }}.opacity(0.7)"), true),
+            (format!("{row}.opacity(0.64)"), true),
+            (format!("{row}.frame(width: 120, height: 40).opacity(0.3).clip()"), true),
+            (format!(r#"{row}.opacity(0.64).transition("|fade/0.1/easeOut")"#), true),
+            (format!("ZStack {{ {late} }}.opacity(0.7)"), true),
+            (format!("ZStack {{ Rect().fill(\"#30a040\").frame(width: 60, height: 20) {late} }}.opacity(0.7)"), true),
+            (format!("ZStack {{ {disc} }}.blur(2)"), false),
+            (format!("{line}.blur(2)"), false),
+            (format!(r#"{line}.blend("multiply")"#), false),
+            (format!("ZStack {{ {line} {line}.offset(x: 9) }}.mask {{ Rect().fill(\"#ffffff\").cornerRadius(6).frame(width: 60, height: 40) }}"), true),
+            (format!("ZStack {{ {row}.opacity(0.64) }}.frame(width: 200, height: 90).cornerRadius(8).clip()"), true),
+            (format!("ZStack {{ {row}.opacity(0.64) }}.frame(width: 150, height: 60).cornerRadius(20).clip()"), false),
+        ];
+        let places = [(10.5, [0_f32, 0.], [0_f32, 0., 200., 100.]), (12.5, [10.4, 3.2], [60., 0., 70., 100.])];
+        let mut report = String::new();
+        for (scale, effects) in [(1_f32, true), (1.5, true), (1., false), (1.5, false)] {
+            for (part, plays) in &shows {
+                let plays = *plays && (effects || !part.contains(".mask"));
+                let source = format!(r##"ZStack {{ Rect().fill("#ffffff").frame(width: 200, height: 100) {part} }}.frame(width: 200, height: 100)"##);
+                let document = loom_compiler::compile(&source, &options).unwrap().document.encoded().unwrap();
+                let config = text_page_config(f64::from(scale), 0, "", &[]);
+                let page = loom_bridge::loom_page_open(document.as_ptr(), document.len(), 2, config.as_ptr(), config.len());
+                assert_eq!(page.state, 0, "{part}");
+                let handle = page.id;
+                let surface = Surface { width: 200., height: 100., scale, effects };
+                let mut capture = Capture::open(200., 100., scale).unwrap();
+                capture.render(Revision { session: 1, display: 1, resources: 1 }, DisplayList::default()).unwrap();
+                let drawn = |time: f64, is_whole: bool, [x, y]: [f32; 2], [left, top, width, height]: [f32; 4]| {
+                    let tick = [b"LPI0".as_slice(), &time.to_le_bytes()].concat();
+                    assert_eq!(loom_bridge::loom_page_advance(handle, tick.as_ptr(), tick.len()).state, 0);
+                    let mut pages = DesktopPages::default();
+                    pages.frame();
+                    pages.begin_at(time);
+                    stage::cycle::REFUSES.set(is_whole);
+                    pages.draw(handle, surface).unwrap();
+                    stage::begin(stage::rect(0., 0., 200., 100.), scale);
+                    stage::loom_clip_push(left, top, width, height);
+                    let placing = Placing { x, y, zoom: 1., opacity: 1., is_flat: true, background: 0 };
+                    assert!(pages.place(handle, surface, placing).unwrap());
+                    stage::loom_clip_pop();
+                    stage::cycle::REFUSES.set(false);
+                    (stage::end(), pages.wait(handle, time))
+                };
+                for (now, at, clip) in places {
+                    let (first, wait) = drawn(now, false, at, clip);
+                    let still = capture.present(first.clone()).unwrap();
+                    let (mut same, mut changes) = (usize::from(still == capture.present(drawn(now, true, at, clip).0).unwrap()), 0);
+                    for step in [0.3, 0.7, 1.1].into_iter().filter(|_| first.has_parts()) {
+                        let moved = first.step(staged_at() + step).map(|scene| capture.present(scene).unwrap());
+                        same += usize::from(moved.as_ref() == Some(&capture.present(drawn(now + step, true, at, clip).0).unwrap()));
+                        changes += usize::from(moved.is_some_and(|moved| moved != still));
+                    }
+                    let is_right = if plays { first.has_parts() && wait.is_infinite() && same == 4 && changes > 0 } else { !first.has_parts() && (!effects || !wait.is_infinite() || part.ends_with("cornerRadius(20).clip()")) && same == 1 };
+                    if !is_right { report += &format!("{part:.60}…{} at {scale} {effects} {at:?}: parts {} wait {wait:.3} same {same} changes {changes}\n", &part[part.len().saturating_sub(40)..], first.has_parts()); }
+                }
+                assert!(loom_bridge::loom_bridge_free(handle));
+            }
+        }
+        crate::desktop::glass::reset();
+        assert!(report.is_empty(), "\n{report}");
+    }
+
     #[cfg(feature = "capture")]
     fn check_dust_composite(effect: &str, blink: Option<f64>) {
         use super::super::{Capture, DisplayList};
