@@ -74,11 +74,11 @@ final class ContractAndRecordingPortableTests: XCTestCase {
     func testSharedContractsValidationRecordingAndPreviewAssembly() throws {
         let dir = try temporaryFolder()
 
-        let versioned = dir.appendingPathComponent("versioned.json")
-        try Data(#"{"version":1,"contracts":{"Btn":{"component":"RealBtn","family":"test","version":1,"summary":"","parameters":[],"events":{},"ids":[],"roles":[],"sample":""}}}"#.utf8).write(to: versioned)
-        let loaded = try LoomHostProfileFile.loadContracts(versioned, selecting: "Btn")
-        XCTAssertEqual(loaded["Btn"]?.name, "RealBtn")
-        XCTAssertThrowsError(try LoomHostProfileFile.loadContracts(versioned, selecting: "Missing"))
+        try Data(#"{"name":"Kit","contracts":"versioned.json","libraries":[]}"#.utf8).write(to: dir.appendingPathComponent(LoomHostProfileFile.fileName))
+        try Data(#"{"version":1,"contracts":{"Btn":{"component":"RealBtn","family":"test","version":1,"summary":"","parameters":[],"events":{},"ids":[],"roles":[],"sample":""}}}"#.utf8).write(to: dir.appendingPathComponent("versioned.json"))
+        let loaded = try LoomHostProfileFile.load(dir)
+        XCTAssertEqual(loaded.previewContracts["Btn"]?.name, "RealBtn")
+        XCTAssertEqual(loaded.contractNames, ["Btn"])
 
         for bad in [Double.nan, .infinity, 0, 4097] {
             XCTAssertThrowsError(try LoomTestState.validateWidth(bad))

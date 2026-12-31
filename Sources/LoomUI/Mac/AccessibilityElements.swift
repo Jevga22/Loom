@@ -84,8 +84,10 @@ final class LoomSegmentAccessibilityItem: NSAccessibilityElement {
     override func isAccessibilitySelected() -> Bool { tab.selected }
     override func accessibilityValue() -> Any? { rust == nil ? nil : NSNumber(value: isAccessibilitySelected()) }
     override func accessibilityFrame() -> NSRect {
+        guard rust != nil, let view, let window = view.window else { return .zero }
+        view.refreshAccessibilityGroupsIfNeeded()
         let r = tab.frame
-        guard let rust, r.width > 0 && r.height > 0, let view, let window = view.window, let base = view.rustPage?.spokenRect(rust.item, clipped: false) else { return .zero }
+        guard let rust, r.width > 0 && r.height > 0, let base = view.rustPage?.spokenRect(rust.item, clipped: false) else { return .zero }
         return window.convertToScreen(view.convert(r.offsetBy(dx: base.minX, dy: base.minY), to: nil))
     }
     override func accessibilityPerformPress() -> Bool {
@@ -199,22 +201,23 @@ final class LoomAccessibilityElement: NSAccessibilityElement {
 
     private func frame(forHit hit: Bool) -> NSRect {
         if let direct, let item = rustItem, let window = direct.window, direct.session.handle?.id == item.page {
-            var part = CGRect.zero
+            var part: CGRect?
             if let link {
                 guard var reply = direct.session.handle?.observe([.string("linkFrame"), .int(Int(truncatingIfNeeded: item.revision)),
-                    .int(Int(item.place.instance)), .int(link.range.location), .int(NSMaxRange(link.range))]),
+                    .int(Int(item.instance)), .int(link.range.location), .int(NSMaxRange(link.range))]),
                       let box = reply.rect(), !box.isEmpty else { return .zero }
                 part = box
+            } else {
+                guard var reply = direct.session.handle?.observe([.string("revision")]), reply.integer(8) == item.revision else { return .zero }
             }
-            let r = loom_access_bounds(item.place, direct.spokenSurface, hit || !item.rights.unclipped, .init(part))
-            guard r.width > 0 && r.height > 0 else { return .zero }
-            return window.convertToScreen(direct.convert(CGRect(x: r.x, y: r.y, width: r.width, height: r.height), to: nil))
+            guard let r = item.rect(clipped: hit || !item.rights.unclipped, in: direct.visibleRect, part: part) else { return .zero }
+            return window.convertToScreen(direct.convert(r, to: nil))
         }
         let proxy = mountedRowProxy
         guard proxy != false, let view, let element, isCurrentLink(element) else { return .zero }
         let parent = accessibilityParent() as? LoomAccessibilityElement
         if !hit && (isDetachedVisibleRowProxy || parent?.isDetachedVisibleRowProxy == true) { return CGRect(origin: .zero, size: view.rect(of: element).size) }
-        if !hit && rustItem != nil { view.refreshAccessibilityGroupsIfNeeded() }
+        if !hit && (rustItem != nil || parent?.rustItem != nil) { view.refreshAccessibilityGroupsIfNeeded() }
         guard self.view != nil, let page = view.rustPage, page.isLive, let item = rustItem ?? spokenLink?.item ?? parent?.rustItem else { return .zero }
         let isPart = rustItem == nil && (spokenLink == nil || view.usesAccessibilityLinkFrames)
         let part = isPart ? linkRect(in: view, element: element) : nil
@@ -428,7 +431,10 @@ extension LoomView {
         if documentTextInput != nil { return window != nil ? superview.flatMap { NSAccessibility.unignoredAncestor(of: $0) } : nil }
         return hostedListHidesAccessibilityParent ? nil : super.accessibilityParent()
     }
-    private var currentAccessibilityGroupContext: LoomAccessibilityGroupContext { .init(voiceOver: readsSensitive, segmentParent: segmentAccessibilityParent.map(ObjectIdentifier.init), focus: rustPage?.tabFocus) }
+    private var currentAccessibilityGroupContext: LoomAccessibilityGroupContext {
+        let slide = rustPage?.scrollSlide
+        return .init(voiceOver: readsSensitive, segmentParent: segmentAccessibilityParent.map(ObjectIdentifier.init), focus: rustPage?.tabFocus, slide: slide?.scroll, shown: CGFloat(slide?.distance ?? 0))
+    }
     func refreshAccessibilityGroupsIfNeeded() {
         if runtime.pageSession?.dirty == true { rustPage?.sync(.update); rustPage?.flushPendingSync() }
         if accessibilityRowProxyPolicy != nil || accessibilityGroupContext != currentAccessibilityGroupContext { _ = spokenChildren() }

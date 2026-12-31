@@ -82,6 +82,11 @@ impl Window {
         self.roll(y, [0., dy], Phase::Changed, Phase::None);
     }
 
+    fn lines(&mut self, [dx, dy]: [f64; 2]) {
+        let point = Point { x: 100., y: self.middle() };
+        self.send(Touch::Wheel { point, dx, dy, phase: Phase::None, momentum: Phase::None, precise: false, modifiers: 0, inverted: false });
+    }
+
     fn hover(&mut self, x: f64, y: f64) {
         self.send(Touch::Hover { point: Point { x, y }, leave_local: None, content_changed: false });
     }
@@ -186,6 +191,12 @@ fn a_sideways_or_broken_wheel_leaves_the_tokens_in_place() {
     assert_eq!(window.tokens(), 10.);
     let (_, row) = window.find(Kind::HScroll);
     assert!(window.page.snapshot().unwrap().layout.layout.tree.offset(row).x > 0.);
+    let mut window = Window::open(ROW);
+    window.wheel(-10.);
+    window.lines([-1., -0.025]);
+    assert_eq!(window.tokens(), 10.);
+    let (_, row) = window.find(Kind::HScroll);
+    assert!(window.page.snapshot().unwrap().layout.layout.tree.offset(row).x > 0.);
 }
 
 #[test]
@@ -223,21 +234,23 @@ fn a_gesture_stays_with_the_view_it_began_over() {
 
 #[test]
 fn the_text_is_shown_again_when_it_is_typed_and_not_when_the_wheel_moves_on() {
-    let mut window = Window::open(PLAIN);
-    let (field, _) = window.find(Kind::TokenField);
-    window.send(Touch::Focus(Some(field)));
-    assert_eq!(window.tokens(), 0.);
-    window.send(Touch::Focus(None));
-    let point = Point { x: 2., y: window.middle() };
-    window.send(Touch::ClickPress { point, clicks: 1 });
-    window.send(Touch::Focus(Some(field)));
-    window.send(Touch::Release { point, window_local: None, cancelled: false });
-    assert_eq!(window.tokens(), OVERFLOW);
-    window.wheel(30.);
-    window.page.step(&[], &[], window.surface, &mut Host).unwrap();
-    assert_eq!(window.tokens(), OVERFLOW - 30.);
-    window.write("a");
-    assert_eq!(window.tokens(), OVERFLOW);
+    for precise in [true, false] {
+        let mut window = Window::open(PLAIN);
+        let (field, _) = window.find(Kind::TokenField);
+        window.send(Touch::Focus(Some(field)));
+        assert_eq!(window.tokens(), 0.);
+        window.send(Touch::Focus(None));
+        let point = Point { x: 2., y: window.middle() };
+        window.send(Touch::ClickPress { point, clicks: 1 });
+        window.send(Touch::Focus(Some(field)));
+        window.send(Touch::Release { point, window_local: None, cancelled: false });
+        assert_eq!(window.tokens(), OVERFLOW);
+        if precise { window.wheel(30.) } else { window.lines([0., 0.75]) }
+        window.page.step(&[], &[], window.surface, &mut Host).unwrap();
+        assert_eq!(window.tokens(), OVERFLOW - 30.);
+        window.write("a");
+        assert_eq!(window.tokens(), OVERFLOW);
+    }
 }
 
 #[test]

@@ -5,6 +5,9 @@ mod audio;
 mod border;
 mod code_editor;
 mod compiler;
+mod context;
+#[cfg(target_os = "macos")]
+mod core_text;
 mod editor_history;
 mod labels;
 mod language_server;

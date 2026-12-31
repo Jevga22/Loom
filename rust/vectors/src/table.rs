@@ -229,6 +229,10 @@ impl Table {
         Ok(Self { bytes, index, kept, limits })
     }
 
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub fn len(&self) -> usize {
         self.index.len()
     }

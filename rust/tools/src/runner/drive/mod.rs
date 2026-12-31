@@ -60,7 +60,7 @@ impl From<String> for InspectionError {
 impl From<InspectionError> for String {
     fn from(error: InspectionError) -> Self {
         match error {
-            InspectionError::Compile(e) => e.to_string(),
+            InspectionError::Compile(e) => super::placed(&e),
             InspectionError::Request(e) => e,
         }
     }

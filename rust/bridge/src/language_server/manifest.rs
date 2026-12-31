@@ -24,22 +24,7 @@ fn list(bytes: &mut Vec<u8>, value: &Value, write: impl Fn(&mut Vec<u8>, &Value)
     }
 }
 
-pub(super) fn read(input: &[u8]) -> Result<Vec<u8>, String> {
-    if input.is_empty() {
-        return standard().ok_or_else(|| "Invalid JSON".into());
-    }
-    if input.len() > 2 << 20 {
-        return Err("File exceeds its size limit".into());
-    }
-    let source = std::str::from_utf8(input).map_err(|_| "Invalid JSON")?;
-    let root = json::read(input, 65_536, 24, true).ok_or("Invalid JSON")?;
-    super::schema::validate(&root, source)?;
-    let mut bytes = vec![0];
-    pack(&mut bytes, &root);
-    Ok(bytes)
-}
-
-fn standard() -> Option<Vec<u8>> {
+pub(super) fn standard() -> Option<Vec<u8>> {
     let libraries = loom_compiler::libraries::STANDARD;
     let mut bytes = Vec::with_capacity(libraries.len());
     bytes.push(0);

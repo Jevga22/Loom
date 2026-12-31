@@ -82,6 +82,24 @@ fn pictures_join_and_flags_go_in_pairs() {
 }
 
 #[test]
+fn pieces_side_by_side_count_as_in_swift() {
+    let pieces = ["a", " ", "\r", "\n", "e\u{301}", "\u{301}", "\u{200d}", "👩", "🏽", "💻", "👩🏽\u{200d}💻", "🇫", "🇫🇮"];
+    // `(start + piece).count` in Swift 6.4.4 on Linux: a row per start, a digit per piece.
+    let starts = pieces.into_iter().chain(["👩\u{200d}", "🇫🇮🇫"]);
+    let counts = [
+        "2222211212222", "2222211212222", "2221222222222", "2222222222222", "2222211212222",
+        "2222211212222", "2222211212222", "2222211212222", "2222211212222", "2222211212222",
+        "2222211212222", "2222211212212", "2222211212222", "2222211111122", "3333322323323",
+    ];
+    for (start, counts) in starts.zip(counts) {
+        for (piece, count) in pieces.into_iter().zip(counts.bytes()) {
+            let text = format!("{start}{piece}");
+            assert_eq!(characters(&text).count(), usize::from(count - b'0'), "{text:?}");
+        }
+    }
+}
+
+#[test]
 fn controls_stand_alone() {
     check(&["a", "\r\n", "\n", "\r", "\u{301}"]);
     check(&["a", "\u{200e}", "\u{301}"]);

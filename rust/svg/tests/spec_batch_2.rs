@@ -17,6 +17,21 @@ fn rect(css: &str, attrs: &str) -> Node {
 }
 
 #[test]
+fn an_unsupported_extension_excludes_shapes_and_clips_outside_switch() {
+    let svg = "<svg viewBox='0 0 10 10'>
+        <clipPath id='half'>
+            <rect width='5' height='10'/>
+            <rect width='10' height='10' requiredExtensions='urn:custom:ink'/>
+        </clipPath>
+        <rect width='10' height='10' fill='blue' clip-path='url(#half)'/>
+        <g requiredExtensions='urn:custom:ink'><rect width='10' height='10' fill='red'/></g>
+    </svg>";
+    let picture = compile(svg, &Limits::APP).unwrap().vector;
+    let fills: Vec<_> = picture.nodes.iter().filter(|n| !n.group).map(|n| n.fill).collect();
+    assert_eq!((fills, picture.clip_nodes.len()), (vec![Color(0x0000_ffff)], 1));
+}
+
+#[test]
 fn fill_initial_resets_inherited_color() {
     assert_eq!(
         rect("svg{fill:red}rect{fill:initial}", "").fill,

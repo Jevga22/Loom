@@ -169,6 +169,15 @@ fn at_most_three_dictionaries_are_used_and_english_keeps_its_place() {
 }
 
 #[test]
+fn listing_english_fourth_does_not_drop_it_from_spell_checking() {
+    let files = ["de_DE", "fr_FR", "it_IT", "en_US", "en_GB"];
+    let latin = |languages: &[&str]| chosen(&files, Script::Latin, languages);
+    assert_eq!(latin(&["de", "fr", "it"]), ["de_DE", "fr_FR", "en_US"]);
+    assert_eq!(latin(&["de", "fr", "it", "en_GB"]), ["de_DE", "fr_FR", "en_GB"]);
+    assert_eq!(latin(&["de", "en_GB", "it", "fr"]), ["de_DE", "en_GB", "it_IT"]);
+}
+
+#[test]
 fn a_dictionary_of_another_script_is_not_near() {
     let files = ["sr_Latn_RS", "sr_RS"];
     assert_eq!(chosen(&files, Script::Latin, &["sr_Latn"]), ["sr_Latn_RS"]);

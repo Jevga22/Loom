@@ -11,47 +11,8 @@ class PaintStage {
     var time = 0.0
     var paper: Ink?
     var before: ((Double) -> Void)?
-    private var transitionOwners: [ObjectIdentifier: Int] = [:]
-
-    func trackTransitions(_ elements: [Element]) {
-        for handle in screen.hostedPage?.handles(elements) ?? [] {
-            transitionOwners[ObjectIdentifier(handle.element)] = handle.id
-        }
-    }
-
-    func transitionID(_ element: Element) -> Int? {
-        transitionOwners[ObjectIdentifier(element)]
-    }
-
-    func lifts(_ id: Int, child: Int) -> Bool? {
-        guard var answer = screen.hostedPage?.observe([.string("transitionState"), .int(id), .int(child)]),
-              let held = answer.byte() else { return nil }
-        return held != 0
-    }
-
-    func transition(_ element: Element, over own: Double = 0) -> (opacity: Double, blur: Double)? {
-        guard let id = transitionOwners[ObjectIdentifier(element)],
-              var answer = screen.hostedPage?.observe([.string("transitionState"), .int(id), .double(own)]),
-              let opacity = answer.double(), let blur = answer.double() else { return nil }
-        return (opacity, blur)
-    }
 
     var hasTransitions: Bool? { screen.hostedPage.map { $0.observe([.string("transitioning")])?.firstFlag == true } }
-
-    func leavingOpacity(_ element: Element, name: String) -> (local: Double, group: Double, composed: Double)? {
-        guard let id = transitionOwners[ObjectIdentifier(element)],
-              var answer = screen.hostedPage?.observe([.string("transitionState"), .int(id), .string(name)]),
-              let local = answer.double(), let group = answer.double(), let composed = answer.double() else { return nil }
-        return (local, group, composed)
-    }
-
-    func leavingPicture(_ element: Element, name: String) -> Drawn? {
-        guard let id = transitionOwners[ObjectIdentifier(element)],
-              var answer = screen.hostedPage?.observe([.string("transitionState"), .int(id), .double(0)]),
-              answer.double() != nil, answer.double() != nil, let opacity = answer.double(),
-              let rect = answer.rect() else { return nil }
-        return Drawn(name: name, alpha: opacity, rect: rect)
-    }
 
     init(_ source: String, _ size: CGSize = CGSize(width: 200, height: 160), theme: String = "Day", paper: Ink? = nil, media: URL? = nil, trust: LoomTrust? = nil, follows: Bool = false, visibleRowsOnly: Bool? = nil) throws {
         let images = try Images(icons: nil, media: media), palette = try Palette(file: nil, name: theme)

@@ -74,16 +74,48 @@ struct LoomSpokenSegment {
 }
 
 struct LoomSpokenItem {
-    let place: LoomSpokenPlace, focused: Bool, shown: Bool, sized: Bool, sensitive: Bool, rights: LoomSpokenRights, commands: [(kind: UInt8, name: String)]
-    var page: UInt64 { place.page }
-    var identity: UInt64 { place.identity }
-    var revision: UInt64 { place.revision }
+    let page: UInt64, identity: UInt64, revision: UInt64, instance: UInt32
+    let frame: CGRect?, clip: CGRect?
+    let focused: Bool, shown: Bool, sensitive: Bool, rights: LoomSpokenRights, commands: [(kind: UInt8, name: String)]
+    var sized: Bool { frame.map { $0.width > 0 && $0.height > 0 } == true }
+
+    func rect(clipped: Bool, in bounds: CGRect, part: CGRect? = nil) -> CGRect? {
+        guard let base = frame else { return nil }
+        let hasPart = part.map { $0.width > 0 && $0.height > 0 } == true
+        let rect: CGRect
+        if hasPart, let part {
+            rect = part.offsetBy(dx: base.minX, dy: base.minY)
+        } else {
+            guard base.width > 0 && base.height > 0 else { return nil }
+            rect = base
+        }
+        if !clipped && !hasPart { return rect }
+        let within = clip.map { Self.intersect(rect, $0) } ?? rect
+        guard let within, let shown = Self.intersect(within, bounds) else { return nil }
+        return clipped ? shown : rect
+    }
+
+    private static func intersect(_ a: CGRect, _ b: CGRect) -> CGRect? {
+        let x = max(a.minX, b.minX), y = max(a.minY, b.minY)
+        let w = min(a.maxX, b.maxX) - x, h = min(a.maxY, b.maxY) - y
+        return w > 0 && h > 0 ? CGRect(x: x, y: y, width: w, height: h) : nil
+    }
 
     static func read(_ reader: inout LoomRustReader, _ page: UInt64, _ revision: UInt64, _ sensitive: Bool, _ recital: LoomRecital)
         -> (UInt64, Int, LoomAccessibilityInfo, Self, [LoomSpokenSegment], [LoomAccessibilityElement.Link])? {
         guard let node = reader.integer(4),
               let identity = reader.integer(8), let index = reader.count(), let parent = reader.count(), let role = reader.byte().flatMap(LoomAccessibilityRole.init(rawValue:)),
-              let enabled = reader.byte(), let focused = reader.byte(), let kinds = reader.byte(), let help = reader.text(), let label = reader.text(), let type = reader.byte() else { return nil }
+              let enabled = reader.byte(), let focused = reader.byte(), let kinds = reader.byte() else { return nil }
+        var frame: CGRect?, clip: CGRect?
+        if kinds & 8 != 0 {
+            guard let read = reader.rect() else { return nil }
+            frame = read
+            if kinds & 16 != 0 {
+                guard let read = reader.rect() else { return nil }
+                clip = read
+            }
+        }
+        guard let help = reader.text(), let label = reader.text(), let type = reader.byte() else { return nil }
         let value: LoomAccessibilityValue?
         switch type {
         case 0: value = nil
@@ -111,8 +143,7 @@ struct LoomSpokenItem {
                 tabs.append(.init(title: title, frame: frame, present: true, hit: state & 1 != 0, selected: state & 2 != 0, press: state & 4 != 0, menu: state & 8 != 0))
             } else { return nil }
         }
-        let place = LoomSpokenPlace(page: page, identity: identity, revision: revision, instance: UInt32(index))
-        return (node, parent, info, .init(place: place, focused: focused != 0, shown: kinds & 4 != 0, sized: kinds & 8 != 0, sensitive: sensitive, rights: rights, commands: commands), tabs, links)
+        return (node, parent, info, .init(page: page, identity: identity, revision: revision, instance: UInt32(index), frame: frame, clip: clip, focused: focused != 0, shown: kinds & 4 != 0, sensitive: sensitive, rights: rights, commands: commands), tabs, links)
     }
 }
 
@@ -1881,9 +1912,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     private var spokenSurface: LoomSpokenSurface { .init(bounds: .init(view.visibleRect), shown: shown, slide: slid.map(UInt32.init) ?? .max) }
     func ownsSpoken(_ item: LoomSpokenItem) -> Bool { isLive && view.ownsSpoken(item) }
     func spokenRect(_ item: LoomSpokenItem, clipped: Bool, part: CGRect? = nil) -> CGRect? {
-        guard ownsSpoken(item) else { return nil }
-        let r = loom_access_bounds(item.place, spokenSurface, clipped, .init(part ?? .zero))
-        return r.width > 0 && r.height > 0 ? CGRect(x: r.x, y: r.y, width: r.width, height: r.height) : nil
+        guard ownsSpoken(item), view.isCurrent(item) else { return nil }
+        return item.rect(clipped: clipped, in: view.visibleRect, part: part)
     }
     func spokenBounds(_ item: LoomSpokenItem, clipped: Bool, part: CGRect? = nil) -> CGRect {
         guard let window = view.window, let r = spokenRect(item, clipped: clipped, part: part) else { return .zero }
@@ -3062,7 +3092,7 @@ extension LoomView {
         var answered: [Int: Value] = [:], answeredRows: [(node: Int, index: Int, identity: UInt64)] = []
         for _ in 0..<count {
             guard let (node, parent, info, item, tabs, links) = LoomSpokenItem.read(&reader, page.id, revision, sensitive, recital) else { return nil }
-            let identity = item.identity, index = Int(item.place.instance)
+            let identity = item.identity, index = Int(item.instance)
             let above = kept.indices.contains(parent) ? kept[parent] : -1
             guard let element = (moved ? nil : recalled[identity]) ?? resolve(Int(node), index, identity) else { kept.append(above); continue }
             if readsHosted, isHostedText(element), let text = (moved ? nil : sent[index]) ?? shownText(element, at: index) {

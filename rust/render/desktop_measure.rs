@@ -65,7 +65,9 @@ pub(super) fn page_text(host: &loom_bridge::Hosted, instance: u32, width: f64, s
                 }
                 request.spans = Value::Null;
                 Flow::Private
-            } else { Flow::Page(host) };
+            } else {
+                Flow::Page(Some(host))
+            };
             let empty = request.text.is_empty();
             if empty && (private.is_some() || super::desktop_text::kerning(&request) != 0.) {
                 request.text.push('\u{200b}');

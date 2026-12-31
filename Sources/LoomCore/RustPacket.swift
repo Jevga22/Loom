@@ -306,7 +306,7 @@ package struct LoomRustReader {
         for _ in 0..<total { guard let item = read(&self) else { return nil }; items.append(item) }
         return items
     }
-    mutating func take(_ n: Int) -> [UInt8]? { slice(n).map { Array($0.bytes[$0.at..<$0.end]) } }
+    package mutating func take(_ n: Int) -> [UInt8]? { slice(n).map { Array($0.bytes[$0.at..<$0.end]) } }
     package mutating func counts() -> [Int]? { items(minimum: 4) { $0.count() } }
     package mutating func double() -> Double? { integer(8).map { Double(bitPattern: $0) } }
 

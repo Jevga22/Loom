@@ -100,7 +100,7 @@ pub fn bytes(path: &Path, limit: usize, allow_empty: bool) -> Result<Vec<u8>, St
 
 pub fn profile_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
     let fail = || format!("{raw} is outside the profile");
-    if raw.is_empty() || raw.starts_with(['/', '\\']) || raw.as_bytes().get(1) == Some(&b':') {
+    if raw.is_empty() || raw.starts_with(['/', '\\']) || raw.chars().nth(1) == Some(':') {
         return Err(fail());
     }
     let mut depth = 0usize;
@@ -113,7 +113,7 @@ pub fn profile_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
         }
     }
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let path = root.join(raw).canonicalize().map_err(|e| e.to_string())?;
+    let path = root.join(raw).canonicalize().map_err(|e| format!("{raw}: {e}"))?;
     if path == root || !path.starts_with(root) {
         return Err(fail());
     }

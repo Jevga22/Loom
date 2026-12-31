@@ -1850,6 +1850,18 @@ impl<'doc> Page<'doc> {
         (immediate, frame, due)
     }
 
+    pub fn spoken_box(
+        &mut self,
+        instance: u32,
+        identity: crate::identity::InstanceId,
+        slide: (u32, f64),
+    ) -> Result<Option<(crate::model::Frame, Option<crate::model::Frame>)>> {
+        self.sync_controls()?;
+        Ok(self.interaction.as_ref().and_then(|state| {
+            state.view.spoken_box(instance, identity, slide)
+        }))
+    }
+
     pub fn spoken_frame(
         &mut self,
         instance: u32,

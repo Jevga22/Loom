@@ -191,15 +191,27 @@ pub fn seam(text: &[u16], from: usize) -> Option<usize> {
     let letters = Letters::new(text);
     (from.max(1)..text.len().saturating_sub(1)).rev().find(|&at| {
         let (before, unit) = (text[at - 1], text[at]);
-        let apart = alone(before) && alone(unit)
-            || matches!(before, 0x20 | 0x0A) && {
-                let (letter, range) = letters.scalar(at);
-                range.start == at
-                    && !unicode::extends(letter.into())
-                    && !unicode::joins_letter_before(letter)
-                    && !unicode::is_private_mark(letter)
-            };
+        let apart = alone(before) && alone(unit) || matches!(before, 0x20 | 0x0A) && opens_letter(&letters, at);
         apart && !hinted(&text[at.saturating_sub(6)..at + 2])
+    })
+}
+
+fn opens_letter(letters: &Letters, at: usize) -> bool {
+    let (letter, range) = letters.scalar(at);
+    range.start == at
+        && !unicode::extends(letter.into())
+        && !unicode::joins_letter_before(letter)
+        && !unicode::is_private_mark(letter)
+}
+
+pub fn word_seam(text: &[u16], before: usize) -> Option<usize> {
+    let letters = Letters::new(text);
+    let ideograph = |unit: u16| matches!(unit, 0x3041..0x3097 | 0x30A1..0x30FB | 0x4E00..0xA000);
+    (1..before.min(text.len())).rev().find(|&at| {
+        let (last, unit) = (text[at - 1], text[at]);
+        let apart = ideograph(last) && ideograph(unit)
+            || matches!(last, 0x20 | 0x0A) && unit != 0x20 && opens_letter(&letters, at);
+        apart && !hinted(&text[at.saturating_sub(6)..text.len().min(at + 2)])
     })
 }
 
@@ -567,6 +579,18 @@ mod tests {
         assert_eq!(seam(&units("ab"), 0), None);
         assert_eq!(seam(&units("abc"), 0), Some(1));
         assert_eq!(seam(&units("abc"), 2), None);
+    }
+
+    #[test]
+    fn a_word_seam_is_only_before_a_word_or_between_ideographs() {
+        let found = |text: &str, before| word_seam(&text.encode_utf16().collect::<Vec<_>>(), before);
+        assert_eq!(found("ab cd ef", 8), Some(6));
+        assert_eq!(found("ab cd ef", 6), Some(3));
+        assert_eq!(found("ab  cd", 6), Some(4));
+        assert_eq!(found("abcdef", 6), None);
+        assert_eq!(found("ab \u{301}x", 5), None);
+        assert_eq!(found("ab \u{F862}xy z", 7), None);
+        assert_eq!(found("\u{65E5}\u{672C}\u{8A9E}", 3), Some(2));
     }
 
     #[test]

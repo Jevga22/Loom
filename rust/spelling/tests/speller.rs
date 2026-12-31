@@ -356,6 +356,18 @@ fn invisible_and_unbreakable_hyphens_and_loose_marks_are_no_mistakes() {
 }
 
 #[test]
+fn a_cyrillic_fallback_uses_the_cyrillic_dictionary_of_the_language() {
+    let folder = Folder::new(&[
+        ("uz.aff", "SET UTF-8\n"),
+        ("uz.dic", "1\nsalom\n"),
+        ("uz_Cyrl_UZ.aff", "SET UTF-8\n"),
+        ("uz_Cyrl_UZ.dic", "1\nсалом\n"),
+    ]);
+    let speller = folder.speller();
+    assert_eq!(marked(&speller, "салом саолм"), ["саолм"]);
+}
+
+#[test]
 fn nothing_is_marked_until_the_dictionary_is_there() {
     let speller = Speller::of(Script::Latin, english());
     let (line, word) = (units("wrold and wrold"), units("wrold"));
@@ -526,6 +538,19 @@ fn right_words_announce_nothing() {
     assert_eq!(speller.work(false).revision, 1);
     assert_eq!(marked(&speller, "wrold"), ["wrold"]);
     assert_eq!(speller.work(false).revision, 2);
+}
+
+#[test]
+fn a_waiting_check_finishes_joined_words_on_first_use() {
+    let (folder, system) = (Folder::new(&[]), Arc::new(fake()));
+    system.right.lock().unwrap().insert("en-US", vec!["pel", "pel·lícula", "well"]);
+    let speller = folder.served(&system);
+    let line = units("pel·licula pel·lícula-well");
+    let (check, faults) = speller.settled(&line, &Turn::whole(&line));
+    assert!(faults.is_empty());
+    assert_eq!(check.misspellings, [4..10]);
+    assert!(!check.is_waiting);
+    assert_eq!(check.jobs, 0);
 }
 
 #[test]

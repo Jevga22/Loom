@@ -1331,7 +1331,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     func followOpacity(_ view: LoomHostView, of element: Element, pathOnly: Double? = nil) {
         let id = ObjectIdentifier(view), known = followedOpacity[id].flatMap { $0.view === view ? $0.levels : nil }
-        let path = [element, nil, presentation(of: element)?.element], shown = [element.style.opacity, pageSlots.mount(of: element)?.opacity ?? 1, path[2]?.style.opacity ?? 1]
+        let path: [Element?] = [element, nil, presentation(of: element)?.element], shown: [CGFloat] = [element.style.opacity, pageSlots.mount(of: element)?.opacity ?? 1, path[2]?.style.opacity ?? 1]
         let levels = pathOnly.map { [$0] } ?? shown.map { Double(min(1, max(0, $0))) }
         guard levels != known, pathOnly == nil || known != nil || levels.contains(where: { $0 != 1 }) else { return }
         followedOpacity[id] = FollowedOpacity(view: view, levels: levels)

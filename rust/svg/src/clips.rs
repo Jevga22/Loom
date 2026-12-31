@@ -225,7 +225,7 @@ impl<'a> Builder<'a> {
         depth: usize,
     ) -> Result<(), Error> {
         self.spend_visit(1)?;
-        if !self.tree[e].is_for_english() {
+        if !self.tree[e].passes_conditions() {
             return Ok(());
         }
         let p = self.props(e);

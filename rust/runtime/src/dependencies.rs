@@ -41,7 +41,12 @@ impl Consumer {
     }
 
     pub(crate) fn reads_any(&self, slots: &[SlotId]) -> bool {
-        self.reads.slots().iter().any(|slot| slots.contains(slot))
+        let own = self.reads.slots();
+        if own.len() > 8 {
+            slots.iter().any(|slot| own.binary_search_by_key(&slot.0, |known| known.0).is_ok())
+        } else {
+            own.iter().any(|slot| slots.contains(slot))
+        }
     }
 
     pub(crate) fn updated_reads(&self, reads: &mut Vec<SlotId>) -> Option<Reads> {
@@ -288,7 +293,27 @@ impl Dependencies {
         if let [slot] = slots {
             return affected(slot).into();
         }
-        let mut consumers: Vec<_> = slots.iter().flat_map(affected).copied().collect();
+        let mut single: Option<&[usize]> = None;
+        let mut total = 0usize;
+        let mut non_empty = 0usize;
+        for slot in slots {
+            let slice = affected(slot);
+            if !slice.is_empty() {
+                single = Some(slice);
+                total += slice.len();
+                non_empty += 1;
+            }
+        }
+        if non_empty == 0 {
+            return Cow::Borrowed(&[]);
+        }
+        if non_empty == 1 {
+            return Cow::Borrowed(single.unwrap());
+        }
+        let mut consumers = Vec::with_capacity(total);
+        for slot in slots {
+            consumers.extend_from_slice(affected(slot));
+        }
         consumers.sort_unstable();
         consumers.dedup();
         consumers.into()
@@ -307,7 +332,9 @@ impl Dependencies {
             if self.by_slot.len() <= s {
                 self.by_slot.resize_with(s + 1, Vec::new);
             }
-            self.by_slot[s].push(id);
+            let list = &mut self.by_slot[s];
+            let pos = list.partition_point(|&c| c < id);
+            list.insert(pos, id);
         }
         self.consumers[id].reads = updated;
     }
@@ -453,5 +480,24 @@ mod tests {
     fn redraws(left: &[u32], right: &[u32]) -> usize {
         let union: BTreeSet<_> = left.iter().chain(right).collect();
         3 * union.len() - usize::from(!union.is_empty())
+    }
+
+    #[test]
+    fn replace_keeps_affected_by_sorted() {
+        let mut dependencies = Dependencies::default();
+        let mut first = slots(&[0]);
+        let mut second = slots(&[1]);
+        dependencies.add(0, 0, PropertyValue::Constant(Value::Null), &mut first);
+        dependencies.add(1, 0, PropertyValue::Constant(Value::Null), &mut second);
+        let updated = dependencies
+            .consumer(0)
+            .updated_reads(&mut slots(&[1]))
+            .unwrap();
+        dependencies.replace(0, updated);
+        assert_eq!(dependencies.affected_by(&[SlotId(1)]).as_ref(), &[0, 1]);
+        assert_eq!(
+            dependencies.affected_by(&[SlotId(1), SlotId(99)]).as_ref(),
+            &[0, 1]
+        );
     }
 }

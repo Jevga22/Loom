@@ -66,35 +66,32 @@ pub(super) fn prepare_source<'a>(
     libraries: &'a loom_compiler::libraries::Libraries,
     include_tree: bool,
 ) -> Result<Prepared<'a>, String> {
-    let root = file.map(files::module_root);
-    let resolve = |name: &str, from: Option<&str>| match root {
-        Some(root) => env.resolve(root, name, from),
-        None => env
-            .modules
-            .get(name)
-            .map(|text| loom_compiler::ModuleSource {
-                id: name.into(),
-                text: text.clone(),
-            })
-            .ok_or_else(|| format!("module {name} not found")),
+    let compiled = match file {
+        Some(file) => super::compiled_with(file, source, env, libraries, include_tree)?,
+        None => {
+            let resolve = |name: &str, _: Option<&str>| {
+                env.modules
+                    .get(name)
+                    .map(|text| loom_compiler::ModuleSource {
+                        id: name.into(),
+                        text: text.clone(),
+                    })
+                    .ok_or_else(|| format!("module {name} not found"))
+            };
+            let options = loom_compiler::Options {
+                libraries,
+                trust: env.trust,
+                prelude: env.prelude.as_ref(),
+                resolver: Some(&resolve),
+                source_id: None,
+                lints: false,
+                pixels: false,
+            };
+            files::compile_file(source.trim_start_matches('\u{feff}'), &options, false)
+                .map_err(|error| error.to_string())?
+        }
     };
-    let options = loom_compiler::Options {
-        libraries,
-        trust: env.trust,
-        prelude: env.prelude.as_ref(),
-        resolver: Some(&resolve),
-        source_id: file.and_then(Path::to_str),
-        lints: false,
-        pixels: false,
-    };
-    let source = source.trim_start_matches('\u{feff}');
-    let symbols_file = file.filter(|_| include_tree);
-    let compiled = match symbols_file {
-        Some(file) => files::compile_symbols(file, source, &options),
-        None => files::compile_file(source, &options, false),
-    }
-    .map_err(|error| error.to_string())?;
-    let source_sites = symbols_file.map(|file| {
+    let source_sites = file.filter(|_| include_tree).map(|file| {
         sites(&compiled, |module| {
             let path = module.map_or(file, Path::new);
             let relative = file
@@ -823,9 +820,10 @@ fn command_using(
     }
     let include_tree =
         parsed.flags.contains("--tree") || std::env::var("LOOM_SHOT_TREE").as_deref() == Ok("1");
-    let configured = parsed.runtime_environment()?;
+    let mut configured = parsed.runtime_environment()?;
     let file = files::screen(configured.root.as_deref(), parsed.words[0])
         .ok_or_else(|| format!("screen or path not found: {}", parsed.words[0]))?;
+    super::strings::load_nearby(&file, &mut configured.env)?;
     let protected = if include_tree {
         protected_inputs(Some(&file), &parsed, &configured)
     } else {

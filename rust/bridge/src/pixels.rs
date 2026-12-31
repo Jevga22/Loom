@@ -68,36 +68,6 @@ fn drawn(mut program: &[f64], mut bytes: &[u8], mask: &[f32], pixels: &mut [u8])
     loom_pixels::draw(pixels, &page, program, &images, Some(&clip)).ok()
 }
 
-pub(crate) fn coverage(mut program: &[f64], mask: &[f32], values: &mut [f32]) -> bool {
-    let Some([width, height, even_odd, is_crisp]) = sizes(&mut program) else {
-        return false;
-    };
-    let is_whole = mask.is_empty() || mask.len() == values.len();
-    if !is_whole || loom_pixels::coverage(program, width, height, even_odd == 1, values).is_err() {
-        return false;
-    }
-    if is_crisp == 1 {
-        for value in values.iter_mut() {
-            *value = if *value > 1.0 / 512.0 { 1.0 } else { 0.0 };
-        }
-    }
-    for (value, part) in values.iter_mut().zip(mask) {
-        *value *= part;
-    }
-    true
-}
-
-pub(crate) fn bounds(path: &[f64], bounds: &mut [f64]) -> bool {
-    let Ok(Some(found)) = loom_pixels::bounds(path) else {
-        return false;
-    };
-    let is_whole = bounds.len() == found.len();
-    if is_whole {
-        bounds.copy_from_slice(&found);
-    }
-    is_whole
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,32 +161,6 @@ mod tests {
             assert!(!draw(&red(&page), &[1; 4], &[], &mut pixels), "{image:?}");
         }
         assert_eq!(pixels, [9; 8]);
-    }
-
-    #[test]
-    fn coverage_is_cut_by_the_mask() {
-        let program = |crisp| [&[2.0, 1.0, 0.0, crisp], &PLACES[..], &LEFT].concat();
-        let mut values = [0.0; 2];
-        assert!(coverage(&program(0.0), &[], &mut values));
-        assert_eq!(values, [1.0, 0.0]);
-        assert!(coverage(&program(1.0), &[0.25, 1.0], &mut values));
-        assert_eq!(values, [0.25, 0.0]);
-        assert!(!coverage(&program(0.0), &[1.0], &mut values));
-        assert!(!coverage(&program(0.0), &[], &mut [0.0; 3]));
-        assert!(!coverage(&program(0.0)[..20], &[], &mut values));
-        assert!(!coverage(&[], &[], &mut values));
-    }
-
-    #[test]
-    fn a_path_without_points_has_no_bounds() {
-        let mut found = [0.0; 4];
-        let line = [0.0, 2.0, 0.0, 1.0, 2.0, 1.0, 4.0, 8.0];
-        assert!(bounds(&line, &mut found));
-        assert_eq!(found, [1.0, 2.0, 3.0, 6.0]);
-        assert!(!bounds(&line, &mut [0.0; 3]));
-        assert!(!bounds(&[0.0, 0.0], &mut found));
-        assert!(!bounds(&line[..7], &mut found));
-        assert_eq!(found, [1.0, 2.0, 3.0, 6.0]);
     }
 }
 

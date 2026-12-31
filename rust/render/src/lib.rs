@@ -39,6 +39,7 @@ pub mod text;
 pub mod token_field;
 pub mod vector;
 
+pub mod context;
 pub mod picture;
 pub mod picture_layer;
 pub mod scene_drawing;

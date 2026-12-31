@@ -1927,7 +1927,29 @@ fn diff_and_ast_go_through_the_history() {
         failure(&repo, "diff", r#"{"id":"shop.home"}"#),
         "Missing version"
     );
-    assert!(!std::env::temp_dir().join(format!("loom-diff-{}-shop.home-version", std::process::id())).exists());
+    let own = format!("loom-diff-{}-", std::process::id());
+    let left = fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|entry| {
+        entry.file_name().to_string_lossy().starts_with(&own)
+            && fs::read_to_string(entry.path().join("shop.home.loom")).is_ok_and(|text| text.contains("padding(3)"))
+    });
+    assert_eq!(left.count(), 0);
+}
+
+#[test]
+fn versions_of_one_screen_are_compared_side_by_side() {
+    std::thread::scope(|scope| {
+        for name in ["Green", "Black", "White", "Mint"] {
+            scope.spawn(move || {
+                let repo = Repo::new(&format!("diff-{name}"));
+                let edit = format!(r#"{{"id":"shop.home","edits":[{{"old":"\"Tea\"","new":"\"{name}\""}}]}}"#);
+                assert_eq!(repo.tool("edit_screen", &edit).integer("version"), Some(1));
+                for _ in 0..20 {
+                    let result = repo.tool("diff", r#"{"id":"shop.home","version":0,"to":1}"#);
+                    assert_eq!(result.field("changes").as_list().unwrap()[0].field("text"), &list(["Tea", name].into_iter()));
+                }
+            });
+        }
+    });
 }
 
 #[test]

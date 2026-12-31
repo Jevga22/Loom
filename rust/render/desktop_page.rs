@@ -22,6 +22,8 @@ mod desktop_range;
 mod desktop_rows;
 #[path = "desktop_text.rs"]
 pub(super) mod desktop_text;
+#[path = "desktop_typeset.rs"]
+mod desktop_typeset;
 #[path = "desktop_text_cache.rs"]
 mod desktop_text_cache;
 #[path = "desktop_edit_menu.rs"]

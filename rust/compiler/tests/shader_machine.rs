@@ -483,7 +483,7 @@ fn every_point_keeps_special_values() {
     check("fmod(a, b)", |a, b| a - b * (a / b).trunc());
     check("sin(a)", |a, _| a.sin());
     check("pow(a, b)", |a, b| a.powf(b));
-    check("atan2(a, b)", |a, b| a.atan2(b));
+    check("atan2(a, b)", |a, b| f64::from(a).atan2(f64::from(b)) as f32);
     check("smoothstep(a, b, 1.0)", |a, b| {
         let t = fmin(fmax((1.0 - a) / (b - a), 0.0), 1.0);
         t * t * (3.0 - 2.0 * t)

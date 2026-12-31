@@ -810,6 +810,25 @@ final class LayerStageTests: LayerWindowTestCase {
         func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) { sizes.append(size) }
     }
 
+    func testAHostedLayerIsFoundByTheElementItStandsFor() throws {
+        let films = ["a": Sized(), "b": Sized()]
+        let page = try page("""
+        state shows = true
+        HStack(spacing: 0) { if shows { Media("a").frame(width: 40, height: 20).id("a") } Media("b").frame(width: 40, height: 20).id("b") }
+        """) { films[$0.style.image] }
+        try show(page)
+        draw()
+        let first = try XCTUnwrap(page.element(id: "a")), second = try XCTUnwrap(page.element(id: "b"))
+        XCTAssertNotNil(page.layer(of: first))
+        XCTAssertTrue(page.layer(of: first) === films["a"]?.layer.superlayer)
+        XCTAssertTrue(page.layer(of: second) === films["b"]?.layer.superlayer)
+        page.set("shows", .bool(false))
+        page.updateNow()
+        draw()
+        XCTAssertNil(page.layer(of: first))
+        XCTAssertNotNil(page.layer(of: second))
+    }
+
     func testAPageShowsEveryNewPictureOfALayerThatComesAndGoes() throws {
         hold(RustHostedPage.isOn, true) { RustHostedPage.isOn = $0 }
         let (red, blue) = try (tile([0, 0, 255, 255]), tile())

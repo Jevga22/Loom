@@ -1,5 +1,5 @@
 use super::line_fit::{Cluster, Shaped};
-use loom_runtime::layout::text::{BaselineFont, LineGrid};
+use loom_runtime::layout::text::LineGrid;
 
 const STANDARD: u8 = 0;
 const COMPACT: u8 = 1;
@@ -64,11 +64,6 @@ pub struct Stacking {
     pub rtl: f64,
     pub contains_at: isize,
     pub skip_leading: bool,
-}
-
-pub fn lift(height: f64, spacing: f64, cap: f64, reference_height: f64, reference_cap: f64) -> f64 {
-    let font = |line_height, cap_height| BaselineFont { name: "", monospaced: false, line_height, cap_height };
-    font(height, cap).lift(height, spacing, Some(font(reference_height, reference_cap)))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -139,6 +134,12 @@ pub fn clip(clusters: &[Shaped], levels: &[isize], room: f64, truncation: u8, rt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loom_runtime::layout::text::BaselineFont;
+
+    fn lift(height: f64, spacing: f64, cap: f64, reference_height: f64, reference_cap: f64) -> f64 {
+        let font = |line_height, cap_height| BaselineFont { name: "", monospaced: false, line_height, cap_height };
+        font(height, cap).lift(height, spacing, Some(font(reference_height, reference_cap)))
+    }
 
     fn rows(mode: u8, limit: isize, wraps: bool) -> Stack {
         Stack { mode, limit, wraps }

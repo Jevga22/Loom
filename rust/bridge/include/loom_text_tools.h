@@ -110,17 +110,25 @@ typedef struct {
     bool skipLeading;
 } LoomLabelStacking;
 
-#define LOOM_LABEL_WHOLE 1u
-#define LOOM_LABEL_LAST 2u
-#define LOOM_LABEL_FIT 3u
-
-LoomLabelStacking loom_label_stack(LoomLabelStack stack, uint8_t alignment, double height, double spacing, double lift);
 typedef struct {
     intptr_t start, length;
     double width, height, spacing, lift;
     LoomLabelStack stack;
     uint8_t alignment, truncation;
 } LoomLabelAsk;
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <CoreFoundation/CoreFoundation.h>
+typedef struct { LoomLabelAsk label; bool exact, hardBreaks, prose; } LoomStackedAsk;
+typedef struct { double width; bool truncated; LoomLabelStacking stacking; } LoomStacked;
+CFArrayRef _Nullable loom_label_stacked(CFAttributedStringRef _Nonnull text, CFStringRef _Nonnull ellipsis, CFStringRef _Nonnull filler,
+                                       CFDictionaryRef _Nonnull attributes, CFStringRef _Nonnull fontKey, CFTypeRef _Nonnull font,
+                                       CFStringRef _Nullable tokenKey, CFTypeRef _Nullable tokenValue,
+                                       CFStringRef _Nullable colourKey, CFArrayRef _Nullable colours, const intptr_t *_Nullable starts,
+                                       size_t count, LoomStackedAsk ask, LoomStacked *_Nonnull found) CF_RETURNS_RETAINED;
+#endif
+#endif
 typedef struct { uint64_t id; intptr_t start, length; } LoomLabelMark;
 typedef struct {
     double width, height;
@@ -161,7 +169,6 @@ LoomBlockFlow loom_block_begin(LoomBlockOptions options, const LoomLayoutBlock *
 bool loom_block_advance(LoomBlockFlow *_Nonnull flow, LoomBlockOptions options, const LoomLayoutBlock *_Nonnull blocks,
                         size_t count, intptr_t length, double width, bool rtl);
 
-double loom_label_lift(double height, double spacing, double cap, double referenceHeight, double referenceCap);
 typedef struct { double primary, secondary; } LoomLabelCaret;
 typedef struct { double min, max; bool found; } LoomLabelExtent;
 typedef struct { intptr_t character, location; bool found; } LoomLabelHit;

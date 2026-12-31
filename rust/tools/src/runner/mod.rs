@@ -369,7 +369,15 @@ fn compiled_with(
     libraries: &Libraries,
     symbols: bool,
 ) -> Result<loom_compiler::Compiled, String> {
-    compiled_with_observer(file, source, env, libraries, symbols, &|_| {}).map_err(|e| e.to_string())
+    compiled_with_observer(file, source, env, libraries, symbols, &|_| {})
+        .map_err(|error| placed(&error))
+}
+
+fn placed(error: &loom_compiler::CompileError) -> String {
+    match &error.file {
+        Some(file) => format!("{}:{error}", files::report_path(file.into()).display()),
+        None => error.to_string(),
+    }
 }
 
 fn compiled_with_observer(
@@ -385,7 +393,10 @@ fn compiled_with_observer(
         observe(&path);
         let source = crate::profile::read_text(&path)
             .map_err(|e| loom_compiler::CompileError::new(format!("{}: {e}", path.display()), 1, 1))?;
-        local = loom_compiler::Prelude::parse(&source)?;
+        local = loom_compiler::Prelude::parse(&source).map_err(|mut error| {
+            error.file.get_or_insert_with(|| path.to_string_lossy().into_owned());
+            error
+        })?;
         Some(&local)
     } else {
         env.prelude.as_ref()

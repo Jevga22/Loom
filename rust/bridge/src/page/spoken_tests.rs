@@ -91,7 +91,9 @@ fn rows(source: &str, sensitive: bool) -> Vec<Row> {
         reply.take::<12>();
         let instance = reply.count();
         reply.take::<4>();
-        let [role, enabled, _, _] = reply.take();
+        let [role, enabled, _, kinds] = reply.take();
+        if kinds & 8 != 0 { reply.take::<32>(); }
+        if kinds & 16 != 0 { reply.take::<32>(); }
         let (help, label) = (reply.text(), reply.text());
         let value = match reply.take() {
             [0] => None,
@@ -599,7 +601,9 @@ fn acts(id: u64, sensitive: bool) -> Vec<Acts> {
     let rows = (0..count).map(|_| {
         reply.take::<12>();
         reply.take::<8>();
-        reply.take::<4>();
+        let [_, _, _, kinds] = reply.take();
+        if kinds & 8 != 0 { reply.take::<32>(); }
+        if kinds & 16 != 0 { reply.take::<32>(); }
         let (_, label) = (reply.text(), reply.text());
         match reply.take() {
             [1] => drop(reply.text()),

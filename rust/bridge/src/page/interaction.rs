@@ -3689,6 +3689,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn modified_keys_at_the_start_of_the_text_choose_no_token() {
+        use loom_runtime::controls::keyboard::COMMAND;
+
+        let id = token_field(3, "abc", "");
+        send_to_field(id, &[Input::Int(5), Input::Bool(true)]);
+        press_in_field(id, "home", 0);
+        for (name, flags) in [("left", SHIFT), ("backspace", COMMAND)] {
+            press_in_field(id, name, flags);
+            assert_eq!(field_state(id).2.unwrap().1, None, "{name}");
+        }
+        assert_eq!(field_state(id).0, "");
+        press_in_field(id, "left", 0);
+        assert_eq!(field_state(id).2.unwrap().1, Some(3));
+        assert!(crate::free(id));
+    }
+
+    #[test]
     fn return_stays_in_a_token_field_with_a_tap_as_in_swift() {
         for (more, answer) in [("", 17), (r#".onTap { log += "tap, " }"#, 1)] {
             let id = token_field(2, "", more);
@@ -3697,7 +3714,29 @@ pub(crate) mod tests {
             assert_eq!([0, SHIFT].map(|flags| press_in_field(id, "enter", flags)), [answer; 2], "{more}");
             assert_eq!(field_state(id), (String::new(), String::new(), Some((0..0, Some(2)))));
             assert!(crate::free(id));
+            let id = token_field(2, "", more);
+            send_to_field(id, &[Input::Int(5), Input::Bool(true)]);
+            assert_eq!(press_in_field(id, "enter", 0), answer, "{more}");
+            send_to_field(id, &[Input::Int(12), Input::Text("a")]);
+            assert_eq!([0, SHIFT].map(|flags| press_in_field(id, "enter", flags)), [answer; 2], "{more}");
+            assert_eq!(field_state(id), ("change a, ".into(), "a".into(), Some((1..1, None))));
+            assert!(crate::free(id));
         }
+    }
+
+    #[test]
+    fn backspace_after_the_last_token_deletes_from_the_end_of_the_text() {
+        let id = token_field(2, "abc", "");
+        send_to_field(id, &[Input::Int(5), Input::Bool(true)]);
+        let (x, y) = token_point(id);
+        click_token_field(id, x, y);
+        assert_eq!(field_state(id).2.unwrap().1, Some(1));
+        for _ in 0..3 {
+            press_in_field(id, "backspace", 0);
+        }
+        let (log, query, _) = field_state(id);
+        assert_eq!((log.as_str(), query.as_str()), ("remove 1, remove 2, change ab, ", "ab"));
+        assert!(crate::free(id));
     }
 
     #[test]

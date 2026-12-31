@@ -524,4 +524,135 @@ mod tests {
         assert!(widths(&cs, 0, &[3, 5], 30.).is_none());
         assert!(widths(&shaped("a\tb", None), 0, &[3], 40.).is_none());
     }
+
+    fn ends(cs: &[Shaped], width: f64) -> Vec<isize> {
+        let total = cs.last().map_or(0, |c| c.location + c.length);
+        let (mut start, mut ends) = (0, Vec::new());
+        while start < total {
+            start += line_range(cs, &[], total, start, width.max(f64::from_bits(1)), true, cs.len()).length;
+            ends.push(start);
+        }
+        ends
+    }
+
+    fn keeping(cs: &[Shaped], width: f64) -> Option<(f64, f64)> {
+        widths(cs, 0, &ends(cs, width), width).map(|w| (w.lower, w.upper))
+    }
+
+    #[test]
+    fn a_text_names_the_widths_that_keep_its_breaks() {
+        let named = |text: &str, width| keeping(&shaped(text, None), width);
+        assert_eq!(named("one two three four", 75.), Some((70., 100.)));
+        assert_eq!(named("one two three four", 180.), Some((180., f64::INFINITY)));
+        assert_eq!(named("one two\nthree", 75.), Some((70., f64::INFINITY)));
+        assert_eq!(named("one two-three", 100.), Some((80., 130.)));
+        assert_eq!(named("one two three", 45.), None);
+        assert_eq!(named("one\ttwo three", 100.), None);
+        assert_eq!(named("a b b\u{a0}", 80.), Some((60., f64::INFINITY)));
+        assert_eq!(named("a b b \u{a0} ", 80.), Some((70., f64::INFINITY)));
+        assert_eq!(named("a b b ", 80.), Some((50., f64::INFINITY)));
+        let mut cs = shaped("a bcd", Some(&[2, 5]));
+        for (cluster, advance) in cs.iter_mut().zip([10., 10., -12., 8., 6.]) {
+            cluster.advance = advance;
+        }
+        assert_eq!([ends(&cs, 21.), ends(&cs, 14.)], [vec![2, 5], vec![2, 5]]);
+        assert_eq!(keeping(&cs, 21.), None);
+        let texts: [(&str, Option<&[isize]>); 7] = [
+            ("one two three four five six", None),
+            ("one  two\n\nthree - four-five", None),
+            ("日本語、テキスト one 日本", None),
+            ("שלום one two עולם", None),
+            ("a bc def ghij klmno pq r", None),
+            ("one two :) a bc  ! def ... gh", Some(&[4, 11, 13, 19, 27, 29])),
+            ("( a ) bc / d", Some(&[6, 11, 12])),
+        ];
+        for (text, breaks) in texts {
+            let cs = shaped(text, breaks);
+            let all: Vec<_> = (0..=300).map(|width| (f64::from(width), ends(&cs, f64::from(width)))).collect();
+            for (width, kept) in &all {
+                let Some(range) = widths(&cs, 0, kept, *width) else { continue };
+                for (other, made) in &all {
+                    let holds = *other >= range.lower && *other < range.upper;
+                    if holds || breaks.is_none() {
+                        assert_eq!(holds, made == kept, "{text} {width} {other}");
+                    }
+                }
+                if range.upper < f64::INFINITY {
+                    assert_ne!(&ends(&cs, range.upper), kept, "{text} {width}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lines_kept_for_other_widths_are_the_lines_of_a_fresh_layout() {
+        const SAMPLES: [&str; 36] = [
+            "word",
+            "a",
+            "и",
+            "דג",
+            "7",
+            "12",
+            "https://t.me/a/2",
+            "a/b-c",
+            "кто-то",
+            "בן-אדם",
+            "f(x)$",
+            "$(5)",
+            "天气",
+            "。",
+            "👍",
+            ":)",
+            "...",
+            "!",
+            "( a )",
+            "(",
+            "->",
+            "-v",
+            "№5",
+            "\u{a0}",
+            "\u{202f}",
+            "\u{2007}",
+            "\u{ad}",
+            "co\u{ad}op",
+            "\u{200b}",
+            "\u{3000}",
+            "\u{2009}",
+            "\t",
+            "\n",
+            "\r\n",
+            "a\u{a0}",
+            " \u{a0} ",
+        ];
+        let mut state = 5_u64;
+        let mut random = move |count: u64| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (mixed ^ (mixed >> 31)) % count
+        };
+        let mut served = 0;
+        for _ in 0..4000 {
+            let text: String = (0..1 + random(9))
+                .map(|_| {
+                    let sample = SAMPLES[random(SAMPLES.len() as u64) as usize];
+                    [sample, ["", "", " ", " ", "  "][random(5) as usize]].concat()
+                })
+                .collect();
+            let mut cs = shaped(&text, None);
+            for cluster in cs.iter_mut().filter(|cluster| cluster.tab == 0) {
+                cluster.advance = 3. + random(1000) as f64 / 100.;
+            }
+            let width = 1. + random(25900) as f64 / 100.;
+            let made = ends(&cs, width);
+            let Some(range) = widths(&cs, 0, &made, width) else { continue };
+            served += 1;
+            let last = range.upper.next_down().min(range.lower + 400.);
+            let others = (0..12).map(|_| range.lower + (last - range.lower) * random(1_000_001) as f64 / 1_000_000.);
+            for other in [range.lower, last].into_iter().chain(others.collect::<Vec<_>>()) {
+                assert_eq!(ends(&cs, other), made, "{text:?} {width} {other}");
+            }
+        }
+        assert!(served > 1000, "{served}");
+    }
 }

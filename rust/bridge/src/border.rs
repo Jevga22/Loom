@@ -13,6 +13,10 @@ use crate::{
 };
 use loom_asset_values::document::{Limits, read as read_document};
 use loom_physics_2d::Kernels;
+#[cfg(target_os = "macos")]
+use crate::core_text;
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
 use std::{
     mem::forget,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -1408,33 +1412,6 @@ extern "C" fn loom_pixels_draw(
     )
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn loom_pixels_coverage(
-    program: *const f64,
-    count: usize,
-    mask: *const f32,
-    mask_count: usize,
-    values: *mut f32,
-    length: usize,
-) -> u32 {
-    fill_from_two(
-        (program, count),
-        (mask, mask_count),
-        (values, length),
-        pixels::coverage,
-    )
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn loom_pixels_bounds(
-    path: *const f64,
-    count: usize,
-    bounds: *mut f64,
-    length: usize,
-) -> u32 {
-    fill(path, count, bounds, length, pixels::bounds)
-}
-
 numbers!(pixels::LoomPixelBlur);
 
 #[unsafe(no_mangle)]
@@ -1645,6 +1622,356 @@ fn edit_from_two<I: Number, J: Number, O: Number>(
     change(first, second, (no_input(), 0), output, |a, b, _, out| {
         work(a, b, out)
     })
+}
+
+#[cfg(target_os = "macos")]
+numbers!(core_text::Found);
+
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn loom_label_stacked(
+    text: *const c_void,
+    ellipsis: *const c_void,
+    filler: *const c_void,
+    attributes: *const c_void,
+    font_key: *const c_void,
+    font: *const c_void,
+    token_key: *const c_void,
+    token_value: *const c_void,
+    colour_key: *const c_void,
+    colours: *const c_void,
+    starts: *const isize,
+    count: usize,
+    ask: core_text::Ask,
+    found: *mut core_text::Found,
+) -> *const c_void {
+    guard(std::ptr::null(), || {
+        if overlaps(starts, count, found, 1) {
+            return std::ptr::null();
+        }
+        fn held<'a, K>(object: &'a *const c_void) -> Option<&'a system::Object<K>> {
+            unsafe { system::Object::lent(object) }
+        }
+        lend(starts, count, |starts| {
+            lend_written(found, 1, |found| {
+                let colours = held(&colour_key).zip(held(&colours)).zip(starts);
+                let marks = core_text::Marks {
+                    ellipsis: held(&ellipsis)?,
+                    filler: held(&filler)?,
+                    attributes: held(&attributes)?,
+                    font: (held(&font_key)?, held(&font)?),
+                    styled: held(&token_key).zip(held(&token_value)),
+                    colours: colours.map(|((key, values), starts)| core_text::Colours {
+                        key,
+                        values,
+                        starts,
+                    }),
+                };
+                let (lines, answer) = core_text::stack(held(&text)?, &marks, ask)?;
+                *found?.first_mut()? = answer;
+                Some(lines.into_raw())
+            })
+        })
+        .unwrap_or(std::ptr::null())
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) mod system {
+    use std::{ffi::c_void, marker::PhantomData, ptr};
+
+    type Raw = *const c_void;
+    const FLOAT64: isize = 6;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Span {
+        location: isize,
+        length: isize,
+    }
+
+    #[repr(C)]
+    struct ArrayCallbacks {
+        version: isize,
+        retain: Raw,
+        release: Raw,
+        description: Raw,
+        equal: Raw,
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFTypeArrayCallBacks: ArrayCallbacks;
+        fn CFRetain(object: Raw) -> Raw;
+        fn CFRelease(object: Raw);
+        fn CFAttributedStringGetLength(text: Raw) -> isize;
+        fn CFAttributedStringGetString(text: Raw) -> Raw;
+        fn CFAttributedStringGetAttributes(text: Raw, at: isize, effective: *mut Span) -> Raw;
+        fn CFAttributedStringCreate(allocator: Raw, string: Raw, attributes: Raw) -> Raw;
+        fn CFAttributedStringCreateWithSubstring(allocator: Raw, text: Raw, span: Span) -> Raw;
+        fn CFAttributedStringCreateMutableCopy(allocator: Raw, longest: isize, text: Raw) -> Raw;
+        fn CFAttributedStringReplaceAttributedString(text: Raw, span: Span, replacement: Raw);
+        fn CFStringGetCharacters(string: Raw, span: Span, into: *mut u16);
+        fn CFStringGetLineBounds(
+            string: Raw,
+            span: Span,
+            begin: *mut isize,
+            end: *mut isize,
+            contents_end: *mut isize,
+        );
+        fn CFStringGetRangeOfComposedCharactersAtIndex(string: Raw, at: isize) -> Span;
+        fn CFDictionaryCreateMutableCopy(allocator: Raw, capacity: isize, source: Raw) -> Raw;
+        fn CFDictionarySetValue(dictionary: Raw, key: Raw, value: Raw);
+        fn CFNumberCreate(allocator: Raw, kind: isize, value: Raw) -> Raw;
+        fn CFArrayCreate(
+            allocator: Raw,
+            values: *const Raw,
+            count: isize,
+            callbacks: *const ArrayCallbacks,
+        ) -> Raw;
+        fn CFArrayGetCount(array: Raw) -> isize;
+        fn CFArrayGetValueAtIndex(array: Raw, at: isize) -> Raw;
+    }
+
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        static kCTKernAttributeName: Raw;
+        fn CTTypesetterCreateWithAttributedString(text: Raw) -> Raw;
+        fn CTTypesetterSuggestLineBreak(typesetter: Raw, start: isize, width: f64) -> isize;
+        fn CTTypesetterSuggestClusterBreak(typesetter: Raw, start: isize, width: f64) -> isize;
+        fn CTTypesetterCreateLineWithOffset(typesetter: Raw, span: Span, offset: f64) -> Raw;
+        fn CTLineCreateWithAttributedString(text: Raw) -> Raw;
+        fn CTLineCreateTruncatedLine(line: Raw, width: f64, kind: u32, token: Raw) -> Raw;
+        fn CTLineGetTypographicBounds(
+            line: Raw,
+            ascent: *mut f64,
+            descent: *mut f64,
+            leading: *mut f64,
+        ) -> f64;
+        fn CTLineGetTrailingWhitespaceWidth(line: Raw) -> f64;
+    }
+
+    pub enum Text {}
+    pub enum Chars {}
+    pub enum Attributes {}
+    pub enum Value {}
+    pub enum List {}
+    pub enum Typesetter {}
+    pub enum Line {}
+
+    #[repr(transparent)]
+    pub struct Object<K>(ptr::NonNull<c_void>, PhantomData<K>);
+
+    impl<K> Object<K> {
+        fn created(object: Raw) -> Option<Self> {
+            ptr::NonNull::new(object.cast_mut()).map(|held| Self(held, PhantomData))
+        }
+
+        pub(super) unsafe fn retained(object: Raw) -> Option<Self> {
+            (!object.is_null()).then(|| unsafe { CFRetain(object) }).and_then(Self::created)
+        }
+
+        pub(super) unsafe fn lent(object: &Raw) -> Option<&Self> {
+            (!object.is_null()).then(|| unsafe { &*ptr::from_ref(object).cast() })
+        }
+
+        fn raw(&self) -> Raw {
+            self.0.as_ptr()
+        }
+
+        pub(super) fn into_raw(self) -> Raw {
+            std::mem::ManuallyDrop::new(self).raw()
+        }
+    }
+
+    impl<K> Clone for Object<K> {
+        fn clone(&self) -> Self {
+            unsafe { CFRetain(self.raw()) };
+            Self(self.0, PhantomData)
+        }
+    }
+
+    impl<K> Drop for Object<K> {
+        fn drop(&mut self) {
+            unsafe { CFRelease(self.raw()) }
+        }
+    }
+
+    impl Object<Text> {
+        pub fn len(&self) -> isize {
+            unsafe { CFAttributedStringGetLength(self.raw()) }
+        }
+
+        pub fn characters(&self, start: isize, into: &mut [u16]) -> bool {
+            let length = into.len() as isize;
+            if start < 0 || length > self.len() - start {
+                return false;
+            }
+            let span = Span { location: start, length };
+            unsafe {
+                CFStringGetCharacters(
+                    CFAttributedStringGetString(self.raw()),
+                    span,
+                    into.as_mut_ptr(),
+                )
+            };
+            true
+        }
+
+        pub fn composed_length(&self, at: isize) -> Option<isize> {
+            (0..self.len()).contains(&at).then(|| unsafe {
+                let string = CFAttributedStringGetString(self.raw());
+                CFStringGetRangeOfComposedCharactersAtIndex(string, at).length
+            })
+        }
+
+        pub fn line_bounds(&self, at: isize) -> Option<(isize, isize)> {
+            (0..self.len()).contains(&at).then(|| {
+                let (mut end, mut contents_end) = (0, 0);
+                let span = Span { location: at, length: 0 };
+                unsafe {
+                    CFStringGetLineBounds(
+                        CFAttributedStringGetString(self.raw()),
+                        span,
+                        ptr::null_mut(),
+                        &mut end,
+                        &mut contents_end,
+                    )
+                };
+                (contents_end, end)
+            })
+        }
+
+        pub fn attributes(&self, at: isize) -> Option<Object<Attributes>> {
+            if !(0..self.len()).contains(&at) {
+                return None;
+            }
+            unsafe {
+                Object::retained(CFAttributedStringGetAttributes(self.raw(), at, ptr::null_mut()))
+            }
+        }
+
+        pub fn new(string: &Object<Chars>, attributes: &Object<Attributes>) -> Option<Self> {
+            Self::created(unsafe {
+                CFAttributedStringCreate(ptr::null(), string.raw(), attributes.raw())
+            })
+        }
+
+        pub fn prefix(&self, count: isize) -> Option<Self> {
+            if !(0..=self.len()).contains(&count) {
+                return None;
+            }
+            let span = Span { location: 0, length: count };
+            Self::created(unsafe {
+                CFAttributedStringCreateWithSubstring(ptr::null(), self.raw(), span)
+            })
+        }
+
+        pub fn followed_by(&self, tail: &Self) -> Option<Self> {
+            let joined = Self::created(unsafe {
+                CFAttributedStringCreateMutableCopy(ptr::null(), 0, self.raw())
+            })?;
+            let span = Span { location: self.len(), length: 0 };
+            unsafe { CFAttributedStringReplaceAttributedString(joined.raw(), span, tail.raw()) };
+            Some(joined)
+        }
+    }
+
+    impl Object<Attributes> {
+        pub fn with(&self, key: &Object<Chars>, value: &Object<Value>) -> Option<Self> {
+            self.set(key.raw(), value.raw())
+        }
+
+        pub fn with_kern(&self, kern: f64) -> Option<Self> {
+            let number = Object::<Value>::created(unsafe {
+                CFNumberCreate(ptr::null(), FLOAT64, (&raw const kern).cast())
+            })?;
+            self.set(unsafe { kCTKernAttributeName }, number.raw())
+        }
+
+        fn set(&self, key: Raw, value: Raw) -> Option<Self> {
+            let copy = Self::created(unsafe {
+                CFDictionaryCreateMutableCopy(ptr::null(), 0, self.raw())
+            })?;
+            unsafe { CFDictionarySetValue(copy.raw(), key, value) };
+            Some(copy)
+        }
+    }
+
+    impl Object<List> {
+        pub fn of<'a>(lines: impl Iterator<Item = &'a Object<Line>>) -> Option<Self> {
+            let values: Vec<Raw> = lines.map(Object::raw).collect();
+            Self::created(unsafe {
+                CFArrayCreate(
+                    ptr::null(),
+                    values.as_ptr(),
+                    values.len() as isize,
+                    &raw const kCFTypeArrayCallBacks,
+                )
+            })
+        }
+
+        pub fn value(&self, at: usize) -> Option<Object<Value>> {
+            let at = isize::try_from(at).ok()?;
+            if at >= unsafe { CFArrayGetCount(self.raw()) } {
+                return None;
+            }
+            unsafe { Object::retained(CFArrayGetValueAtIndex(self.raw(), at)) }
+        }
+    }
+
+    pub struct Setter {
+        held: Object<Typesetter>,
+        length: isize,
+    }
+
+    impl Setter {
+        pub fn new(text: &Object<Text>) -> Option<Self> {
+            let held = Object::created(unsafe { CTTypesetterCreateWithAttributedString(text.raw()) })?;
+            Some(Self { held, length: text.len() })
+        }
+
+        pub fn suggest_line(&self, start: isize, width: f64) -> Option<isize> {
+            (0..self.length)
+                .contains(&start)
+                .then(|| unsafe { CTTypesetterSuggestLineBreak(self.held.raw(), start, width) })
+        }
+
+        pub fn suggest_cluster(&self, start: isize, width: f64) -> Option<isize> {
+            (0..self.length)
+                .contains(&start)
+                .then(|| unsafe { CTTypesetterSuggestClusterBreak(self.held.raw(), start, width) })
+        }
+
+        pub fn line(&self, start: isize, count: isize, offset: f64) -> Option<Object<Line>> {
+            if start < 0 || count <= 0 || count > self.length - start {
+                return None;
+            }
+            let span = Span { location: start, length: count };
+            Object::created(unsafe {
+                CTTypesetterCreateLineWithOffset(self.held.raw(), span, offset)
+            })
+        }
+    }
+
+    impl Object<Line> {
+        pub fn new(text: &Object<Text>) -> Option<Self> {
+            Self::created(unsafe { CTLineCreateWithAttributedString(text.raw()) })
+        }
+
+        pub fn truncated(&self, width: f64, kind: u32, mark: &Self) -> Option<Self> {
+            Self::created(unsafe { CTLineCreateTruncatedLine(self.raw(), width, kind, mark.raw()) })
+        }
+
+        pub fn width(&self) -> f64 {
+            let none = ptr::null_mut();
+            unsafe { CTLineGetTypographicBounds(self.raw(), none, none, none) }
+        }
+
+        pub fn trailing(&self) -> f64 {
+            unsafe { CTLineGetTrailingWhitespaceWidth(self.raw()) }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3658,6 +3985,15 @@ extern "C" fn loom_picture_tiles_read(id: u64, key: u64, out: *mut u8, length: u
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn loom_picture_context_render(packet: *const u8, length: usize) -> LoomBridgeAnswer {
+    guard(REFUSED_ANSWER, || {
+        lend(packet, length, |bytes| {
+            bytes.map_or(REFUSED_ANSWER, crate::context::render)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn loom_picture_layer_open(frame: crate::picture_layer::Rect, requested: f64, fit: bool) -> crate::picture_layer::Canvas {
     guard(None, || crate::picture_layer::open(frame, fit.then_some(requested))).unwrap_or_default()
 }
@@ -5016,11 +5352,6 @@ control_calls! {
             })).unwrap_or(Found { line: Laid { kept: -1, ..Default::default() }, ..Default::default() })
         }
     };
-    fn loom_label_stack(stack:label_stack::Stack, alignment:u8, height:f64, spacing:f64, lift:f64)
-        -> label_stack::Stacking = Default::default(),
-        stack.stacking(alignment, height, spacing, lift);
-    fn loom_label_lift(height:f64, spacing:f64, cap:f64, reference_height:f64, reference_cap:f64) -> f64 = 0.,
-        label_stack::lift(height, spacing, cap, reference_height, reference_cap);
     fn loom_label_lay(id:u64, ask:label::Ask, mark:labels::Marked, wanted_start:isize, wanted_length:isize,
                       letters:*const label::Letter, count:usize, rows:*mut label::Row, row_room:usize,
                       placed:*mut Placed, places:usize, runs:*mut Run, run_room:usize)
@@ -5135,6 +5466,10 @@ fn loom_label_line_uses_only_the_requested_slice() {
     assert_eq!((measure(3, &mut placed).count, measure(3, &mut placed).line.width), (1, 20.));
     assert_eq!((measure(isize::MAX, &mut placed).count, measure(isize::MAX, &mut placed).line.width), (0, 0.));
     assert_eq!(measure(1, &mut placed[..1]).line, Laid { kept: -1, ..Default::default() });
+    let mut measured = label::Row::default();
+    let found = held_line(text.id, 1, 2, &mut measured, &mut [], &mut []);
+    assert_eq!(found.line.width, measure(1, &mut placed).line.width);
+    assert_eq!(measured, label::Row { logical: 0, glyphs: 0, runs: 0, ..row });
     let plain = held(&[5., 7., 8., 20.], &[]);
     let found = held_line(plain.id, 0, 2, &mut row, &mut [], &mut []);
     assert_eq!((found.line.width, found.line.kept), (12., 0));
@@ -5346,10 +5681,6 @@ control_calls! {
 #[unsafe(no_mangle)]
 extern "C" fn loom_access_tree(id: u64, sensitive: bool, surface: crate::page::SpokenSurface, x: f64, y: f64, focus: u64, recited: *const u32, count: usize, shown: *const u8, length: usize) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || lend(recited, count, |recited| lend(shown, length, |shown| crate::page::recited_tree(id, sensitive, surface, x, y, focus, recited.unwrap_or_default(), shown.unwrap_or_default()))))
-}
-
-control_calls! {
-    fn loom_access_bounds(item:crate::page::SpokenPlace,surface:crate::page::SpokenSurface,clipped:bool,part:ControlRect) -> ControlRect = ControlRect::default(), crate::page::spoken_bounds(item,surface,clipped,part).unwrap_or_default();
 }
 
 #[unsafe(no_mangle)]

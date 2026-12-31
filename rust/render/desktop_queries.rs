@@ -10,7 +10,7 @@ use loom_render::{
     page_text::{FieldLines, TextRequest, requested_alone},
     runtime::Theme,
     text::{
-        EvaluatedProperty, TextCluster, TextFacts, TextFont, TextFrame, TextQuery, TextRow, Value, Values, characters, plain_text, span_text,
+        EvaluatedProperty, FirstLineIndent, TextCluster, TextFacts, TextFont, TextFrame, TextQuery, TextRow, Value, Values, characters, plain_text, span_text,
     },
 };
 
@@ -209,7 +209,18 @@ fn facts(query: &TextQuery<'_>) -> Result<TextFacts, Error> {
             limit => limit,
         };
         let base = runs.first().ok_or(Error::Index)?.face;
-        let laid = desktop_rows::faces(&mut paragraphs, &text, runs, base, query.max_width, limit, cut, flow)?;
+        let laid = desktop_rows::faces(
+            &mut paragraphs,
+            &text,
+            runs,
+            base,
+            query.max_width,
+            FirstLineIndent::new(0., query.max_width, false),
+            Default::default(),
+            limit,
+            cut,
+            flow,
+        )?;
         return Reader { laid: &laid, text: &text, request: None, is_one_line, flow }.facts(query);
     }
     if limit > 0 {

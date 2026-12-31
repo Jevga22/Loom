@@ -45,7 +45,14 @@ pub(crate) fn command_with_fonts(
     let (runs, targets) = targets(
         &parsed.words,
         parsed.values.get("--runs").copied(),
-        |name| files::screen(configured.root.as_deref(), name),
+        |name| {
+            files::screen(configured.root.as_deref(), name).or_else(|| {
+                Path::new(name)
+                    .canonicalize()
+                    .ok()
+                    .filter(|path| path.is_dir())
+            })
+        },
     )?;
     let folder = parsed.values.get("--snapshots");
     if folder.is_some() && matches!(fonts, Fonts::Fixed) {
@@ -54,11 +61,11 @@ pub(crate) fn command_with_fonts(
     if folder.is_some() && parsed.values.contains_key("--fixture") {
         return Err("--snapshots does not take --fixture".into());
     }
-    let fixture = parsed.values.get("--fixture").map(std::path::absolute);
-    let fixture = fixture
-        .transpose()
-        .map_err(|e| e.to_string())?
-        .map(|file| file.with_extension("").with_extension("loom"));
+    let fixture = parsed
+        .values
+        .get("--fixture")
+        .map(|name| fixture_screen(name));
+    let fixture = fixture.transpose()?;
     let runner = Runner::new(&configured.env)?;
     let mut report = measure(&targets, fixture.as_deref(), &runner, runs);
     report.process_samples = before.zip(process_instructions());
@@ -121,6 +128,29 @@ fn snapshots(
     Ok(())
 }
 
+fn fixture_screen(name: &str) -> Result<PathBuf, String> {
+    let file = std::path::absolute(name).map_err(|error| error.to_string())?;
+    let screen = file.with_extension("").with_extension("loom");
+    if Scenarios::sidecars(&screen).any(|sidecar| sidecar == file) {
+        Ok(screen)
+    } else {
+        Err(format!(
+            "mock file not found: {name}. --fixture takes a .mock.json or .mock.loom file"
+        ))
+    }
+}
+
+fn target<'a>(
+    word: &'a str,
+    resolve: &mut impl FnMut(&str) -> Option<PathBuf>,
+) -> Option<(PathBuf, &'a str)> {
+    if let Some(path) = resolve(word) {
+        return Some((path, ""));
+    }
+    word.rmatch_indices('@')
+        .find_map(|(at, _)| Some((resolve(&word[..at])?, &word[at + 1..])))
+}
+
 pub fn targets<'a>(
     words: &[&'a str],
     runs: Option<&str>,
@@ -134,12 +164,15 @@ pub fn targets<'a>(
         .ok_or("bench takes screens or folders and a positive --runs")?;
     let mut targets = Vec::new();
     for word in words {
-        let word = word.trim_start_matches('@');
-        let (name, scenario) = word.split_once('@').unwrap_or((word, ""));
-        let path = resolve(name).ok_or_else(|| format!("screen or path not found: {name}"))?;
+        let (path, scenario) = target(word, &mut resolve)
+            .or_else(|| target(word.trim_start_matches('@'), &mut resolve))
+            .ok_or_else(|| format!("screen or path not found: {word}"))?;
         if path.is_dir() {
             let mut found = Vec::new();
             mocked(&path, &mut found);
+            if found.is_empty() {
+                return Err(format!("no screens with a mock file in {word}"));
+            }
             found.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
             targets.extend(found.into_iter().map(|file| (file, None)));
         } else {
@@ -178,7 +211,6 @@ fn mocked(folder: &Path, found: &mut Vec<PathBuf>) {
             && ["mock.json", "mock.loom"]
                 .iter()
                 .any(|kind| path.with_extension(kind).exists())
-            && Scenarios::load(&path).is_ok()
         {
             found.push(path)
         }
@@ -556,7 +588,7 @@ mod target_tests {
     #[test]
     fn accepts_distinct_scenarios() {
         let result = targets(&["a@first", "b@second"], None, |name| {
-            Some(PathBuf::from(format!("{name}/card.loom")))
+            (!name.contains('@')).then(|| PathBuf::from(format!("{name}/card.loom")))
         });
         assert!(result.is_ok());
     }

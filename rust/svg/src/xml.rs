@@ -40,6 +40,10 @@ impl<'a> Element<'a> {
         }
     }
 
+    pub fn passes_conditions(&self) -> bool {
+        self.attrs.named("requiredExtensions").is_none() && self.is_for_english()
+    }
+
     pub fn is_for_english(&self) -> bool {
         if let Some(known) = self.english.get() {
             return known;

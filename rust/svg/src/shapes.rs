@@ -68,9 +68,7 @@ impl<'a> Builder<'a> {
     fn chosen(&self, e: usize) -> Option<usize> {
         let mut eligible = self.tree[e].children.iter().copied().filter(|&c| {
             let child = &self.tree[c];
-            child.attrs.named("requiredExtensions").is_none()
-                && child.is_for_english()
-                && !IGNORED.contains(&child.name.as_ref())
+            child.passes_conditions() && !IGNORED.contains(&child.name.as_ref())
         });
         let first = eligible.clone().next();
         eligible
@@ -88,7 +86,7 @@ impl<'a> Builder<'a> {
     ) -> Result<(), Error> {
         self.spend_visit(1)?;
         let name = self.tree[e].name.clone();
-        if IGNORED.contains(&name.as_ref()) || !self.tree[e].is_for_english() {
+        if IGNORED.contains(&name.as_ref()) || !self.tree[e].passes_conditions() {
             return Ok(());
         }
         if let Some(message) = unsupported(&name) {

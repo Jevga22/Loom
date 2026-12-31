@@ -84,7 +84,7 @@ Reading `x` or `y` also triggers the block on each move over the view, including
 
 Runs during a drag over the view after 3 pt of movement (see `dragThreshold`). `dx`, `dy` give translation since mouse down, `ended` is true once on release, and `x`, `y` give the mouse-down point in the view. Use state to follow the pointer and settle on `ended`. A drag never taps.
 
-`modifiers` lists held keys as in `on key` (`"shift"`, `"cmd"`, `"option"`, `"ctrl"`), so Shift can unlock an aspect ratio. `vx`, `vy` give the `NSPanGestureRecognizer` velocity estimate in points per second over the last 80 ms of moves. `vx` follows reading direction like `dx`.
+`modifiers` lists held keys as in `on key`, so Shift can unlock an aspect ratio. `vx`, `vy` give the `NSPanGestureRecognizer` velocity estimate in points per second over the last 80 ms of moves. `vx` follows reading direction like `dx`.
 Release reports 0 velocity after more than 80 ms at rest. `began` is true only on the first call, even if that call is the release. Use velocity to fling on release:
 
     state pos = 0
@@ -337,7 +337,7 @@ Host only. `on swipe(direction)` runs on a three-finger swipe in the window (`di
 
 ## Focus
 
-Tab and Shift-Tab visit buttons, tappable views, toggles, sliders and enabled text fields in document order, with a focus ring; Space or Return activates the focused control, arrows move a focused slider, and Escape clears focus. A host focuses a field with `ui.focus(id)`; tests use `focus("id")`.
+Tab and Shift-Tab visit buttons, tappable views, toggles, sliders and enabled text fields in document order, with a focus ring; Escape clears focus. A host focuses a field with `ui.focus(id)`; tests use `focus("id")`.
 
 The controls inside a tappable view follow it; a `Button` is one stop. Disabled views and those under `accessibility(role: "none")` are no stops, except text fields.
 Only the chosen `ViewThatFits` alternative and `Pager` page have stops; switching clears focus in the old one.

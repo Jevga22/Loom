@@ -2984,14 +2984,6 @@ pub struct SpokenSurface {
     slide: u32,
 }
 
-#[repr(C)]
-pub struct SpokenPlace {
-    page: u64,
-    identity: u64,
-    revision: u64,
-    instance: u32,
-}
-
 const SPOKEN_ADJUSTS: u8 = 1;
 const SPOKEN_HAS_MENU: u8 = 2;
 const SPOKEN_FOCUSES: u8 = 4;
@@ -3073,19 +3065,6 @@ fn command_list(snapshot: &loom_runtime::page::Snapshot<'_, '_>, instance: u32, 
     Some(commands)
 }
 
-pub(crate) fn spoken_bounds(item: SpokenPlace, surface: SpokenSurface, clipped: bool, part: crate::scroll::ControlRect) -> Option<crate::scroll::ControlRect> {
-    let handle = find::<PageHandle>(item.page)?;
-    let mut guard = handle.try_lock().ok()?;
-    let live = guard.as_mut()?;
-    let part = (part.width > 0. && part.height > 0.).then(|| part.into());
-    if part.is_none() && live.page.revision().ok()? != item.revision { return None; }
-    let rect = live.page.spoken_frame(
-        item.instance, loom_runtime::identity::InstanceId(item.identity),
-        (surface.slide, surface.shown), surface.bounds.into(), clipped, part,
-    ).ok()??;
-    Some(crate::scroll::ControlRect { x: rect.x, y: rect.y, width: rect.width, height: rect.height })
-}
-
 #[cfg(test)]
 pub(crate) fn spoken_tree(id:u64,sensitive:bool,surface:SpokenSurface,x:f64,y:f64,focus:u64)->LoomBridgeAnswer {
     recited_tree(id, sensitive, surface, x, y, focus, &[], &[])
@@ -3116,12 +3095,17 @@ pub(crate) fn recited_tree(id:u64,sensitive:bool,surface:SpokenSurface,x:f64,y:f
             let instances = live.page.snapshot().ok()?.session.instances();
             nodes.iter().map(|node| Some(instances.get(node.instance as usize)?.identity)).collect::<Option<Vec<_>>>()?
         };
-        let frames = nodes.iter().zip(&identities).map(|(node, &identity)| {
-            let mut frame = |clipped| live.page.spoken_frame(node.instance, identity, (surface.slide, surface.shown), surface.bounds.into(), clipped, None).ok();
-            let full = frame(false)?;
-            let crosses = full.is_some_and(|r| loom_runtime::controls::popover::clipped_anchor(r, surface.bounds.into()).is_some());
-            let shown = if crosses { frame(true)? } else { None };
-            Some((shown, full.is_some_and(|r| r.width > 0. && r.height > 0.)))
+        let viewport: loom_runtime::model::Frame = surface.bounds.into();
+        let boxes = nodes.iter().zip(&identities).map(|(node, &identity)| {
+            let placed = live.page.spoken_box(node.instance, identity, (surface.slide, surface.shown)).ok()?;
+            let shown = placed.and_then(|(full, clip)| {
+                let visible = match clip {
+                    Some(clip) => loom_runtime::controls::popover::clipped_anchor(full, clip)?,
+                    None => full,
+                };
+                loom_runtime::controls::popover::clipped_anchor(visible, viewport)
+            });
+            Some((placed, shown))
         }).collect::<Option<Vec<_>>>()?;
         let mut hit = u32::MAX;
         let mut local = None;
@@ -3130,7 +3114,7 @@ pub(crate) fn recited_tree(id:u64,sensitive:bool,surface:SpokenSurface,x:f64,y:f
             let mut candidates = HashMap::new();
             for (i, node) in nodes.iter().enumerate() {
                 let offered = node.parent.is_none_or(|parent| inside.get(parent as usize) == Some(&true));
-                let found = offered && frames[i].0.is_some_and(|r| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height);
+                let found = offered && boxes[i].1.is_some_and(|r| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height);
                 inside.push(found);
                 if found {
                     hit = i.try_into().ok()?;
@@ -3142,9 +3126,8 @@ pub(crate) fn recited_tree(id:u64,sensitive:bool,surface:SpokenSurface,x:f64,y:f
                     if let Some(&row) = candidates.get(&instance) { hit = row; }
                 });
             }
-            if let Some(node) = nodes.get(hit as usize) {
-                local = live.page.spoken_frame(node.instance, identities[hit as usize], (surface.slide, surface.shown), surface.bounds.into(), false, None)
-                    .ok()?.map(|f| (x - f.x, y - f.y));
+            if let Some((Some((frame, _)), _)) = boxes.get(hit as usize) {
+                local = Some((x - frame.x, y - frame.y));
             }
         }
         let snapshot=live.page.snapshot().ok()?;
@@ -3173,8 +3156,15 @@ pub(crate) fn recited_tree(id:u64,sensitive:bool,surface:SpokenSurface,x:f64,y:f
                 Some((true, text, links)) => loom_runtime::access::is_shown_link(snapshot.session, node.instance, text, links).ok()?,
                 _ => false,
             };
-            let (shown, is_sized) = frames[row];
-            out.byte(u8::from(is_link) | u8::from(lists_tabs) << 1 | u8::from(shown.is_some()) << 2 | u8::from(is_sized) << 3)?;
+            let (placed, shown) = boxes[row];
+            let clip = placed.and_then(|(_, clip)| clip);
+            out.byte(u8::from(is_link) | u8::from(lists_tabs) << 1 | u8::from(shown.is_some()) << 2 | u8::from(placed.is_some()) << 3 | u8::from(clip.is_some()) << 4)?;
+            if let Some((frame, _)) = placed {
+                out.floats(&[frame.x, frame.y, frame.width, frame.height])?;
+                if let Some(clip) = clip {
+                    out.floats(&[clip.x, clip.y, clip.width, clip.height])?;
+                }
+            }
             out.string(&node.help)?;
             if let Some(on)=node.on {
                 out.string(&spoken_label(node))?;
@@ -4207,37 +4197,39 @@ HStack {{
 
     #[test]
     fn spoken_bounds_clip_to_the_view_and_reject_discarded_rows() {
-        use crate::scroll::ControlRect;
+        use loom_runtime::identity::InstanceId;
+        use loom_runtime::model::Frame;
         let id = test_page("Rect().frame(width: 80, height: 80)");
         let handle = find::<PageHandle>(id).unwrap();
         let identity = handle.try_lock().unwrap().as_ref().unwrap().page
-            .snapshot().unwrap().session.instances()[0].identity.0;
-        let revision = crate::with_page_snapshot(id, |s| s.revision).unwrap();
-        let item = |identity| SpokenPlace { page: id, identity, revision, instance: 0 };
+            .snapshot().unwrap().session.instances()[0].identity;
         let (press, flags) = crate::with_page_snapshot(id, |s| spoken_rights(&s, 0, false, false)).unwrap().unwrap();
         assert_eq!((press, flags & (SPOKEN_ADJUSTS | SPOKEN_HAS_MENU | SPOKEN_STATES_SELECTION)), (0, 0));
-        let mut surface = SpokenSurface {
-            bounds: ControlRect { width: 400., height: 400., ..Default::default() },
-            slide: u32::MAX, shown: 0.,
+        let bounds = |identity, viewport, clipped, part| {
+            handle.try_lock().unwrap().as_mut().unwrap().page
+                .spoken_frame(0, identity, (u32::MAX, 0.), viewport, clipped, part).unwrap()
         };
-        let full = spoken_bounds(item(identity), surface, false, Default::default()).unwrap();
+        let mut viewport = Frame { x: 0., y: 0., width: 400., height: 400. };
+        let full = bounds(identity, viewport, false, None).unwrap();
         assert!(full.width > 0. && full.height > 0.);
-        surface.bounds = ControlRect { width: full.width / 2., ..full };
-        assert_eq!(spoken_bounds(item(identity), surface, true, Default::default()).unwrap().width, full.width / 2.);
-        surface.bounds.x = full.x + full.width * 2.;
-        assert!(spoken_bounds(item(identity), surface, true, Default::default()).is_none());
-        assert_eq!(spoken_bounds(item(identity), surface, false, Default::default()).unwrap().width, full.width);
-        assert!(spoken_bounds(item(u64::MAX), surface, true, Default::default()).is_none());
-        assert!(spoken_bounds(SpokenPlace { revision: revision + 1, ..item(identity) }, surface, false, Default::default()).is_none());
-        let part = ControlRect { x: 20., y: 20., width: 40., height: 40. };
-        let shown = |surface, clipped| spoken_bounds(item(identity), surface, clipped, part).map(|shown| (shown.x, shown.y, shown.width, shown.height));
+        viewport = Frame { width: full.width / 2., ..full };
+        assert_eq!(bounds(identity, viewport, true, None).unwrap().width, full.width / 2.);
+        viewport.x = full.x + full.width * 2.;
+        assert!(bounds(identity, viewport, true, None).is_none());
+        assert_eq!(bounds(identity, viewport, false, None).unwrap().width, full.width);
+        assert!(bounds(InstanceId(u64::MAX), viewport, true, None).is_none());
+        let part = Some(Frame { x: 20., y: 20., width: 40., height: 40. });
+        let shown = |viewport, clipped| bounds(identity, viewport, clipped, part).map(|shown| (shown.x, shown.y, shown.width, shown.height));
         let whole = Some((full.x + 20., full.y + 20., 40., 40.));
-        surface.bounds = ControlRect { width: 40., ..full };
-        assert_eq!(shown(surface, true), Some((full.x + 20., full.y + 20., 20., 40.)));
-        assert_eq!(shown(surface, false), whole);
-        surface.bounds.x = full.x + full.width * 2.;
-        assert_eq!(shown(surface, true), None);
-        assert_eq!(shown(surface, false), None);
+        viewport = Frame { width: 40., ..full };
+        assert_eq!(shown(viewport, true), Some((full.x + 20., full.y + 20., 20., 40.)));
+        assert_eq!(shown(viewport, false), whole);
+        viewport.x = full.x + full.width * 2.;
+        assert_eq!(shown(viewport, true), None);
+        assert_eq!(shown(viewport, false), None);
+        let box_pair = handle.try_lock().unwrap().as_mut().unwrap().page
+            .spoken_box(0, identity, (u32::MAX, 0.)).unwrap().unwrap();
+        assert_eq!(box_pair, (full, None));
         assert_eq!(crate::with_page_snapshot(id, |s| command_list(&s, 0, true).map(|commands| commands.len())).unwrap(), Some(0));
         assert!(crate::free(id));
     }
@@ -4805,6 +4797,8 @@ mod sliding_rows;
 mod split_frames;
 #[cfg(test)]
 mod row_transitions;
+#[cfg(test)]
+mod side_transitions;
 #[cfg(test)]
 mod slanted_views;
 #[cfg(test)]

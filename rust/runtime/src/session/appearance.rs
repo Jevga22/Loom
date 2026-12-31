@@ -1,11 +1,11 @@
 use super::*;
 use crate::controls::{Point, batch::Pinch, tab_session::Report};
+use crate::hashing::Set;
 use crate::layout::{
     box_model::Size,
     page::{PageLayout, TextHost},
     tree::Kind,
 };
-use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LazyAnchor {
@@ -426,9 +426,10 @@ impl Session<'_> {
         if self.appeared == Some(check) {
             return Ok(false);
         }
-        let known: HashSet<_> = self.frame.views.iter().map(|v| v.id).collect();
+        let mut known = Set::with_capacity_and_hasher(self.frame.views.len(), Default::default());
+        known.extend(self.frame.views.iter().map(|v| v.id));
         let mut remaining = crate::values::STATE_BYTES;
-        let mut active = HashSet::new();
+        let mut active = Set::with_capacity_and_hasher(self.frame.views.len(), Default::default());
         let mut views = Vec::new();
         let mut events = Vec::new();
         for (i, item) in self.instances().iter().enumerate() {

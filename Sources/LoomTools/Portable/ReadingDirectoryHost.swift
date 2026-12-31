@@ -98,11 +98,10 @@ public class LoomReadingDirectoryHost: LoomReadingHost {
     public func screens() -> [(id: String, origin: String)] {
         let overridden = Set(overrideFiles())
         let ids = Set(bundled().keys).union(overridden)
-        let tracked = resolver.tracksVersions
+        let refused = resolver.tracksVersions ? "bundled, change waiting to be redone" : "override, not used"
         return ids.sorted().map { id in
             guard overridden.contains(id) else { return (id, bundledOrigin(id)) }
-            guard tracked else { return (id, "override") }
-            return (id, resolver.activeOverrideSource(id: id) == nil ? "bundled, change waiting to be redone" : "override")
+            return (id, resolver.activeOverrideSource(id: id) == nil ? refused : "override")
         }
     }
 
@@ -110,12 +109,7 @@ public class LoomReadingDirectoryHost: LoomReadingHost {
 
     public func source(of id: String) -> String? {
         guard LoomScreenResolver.isValidScreenId(id) else { return nil }
-        if resolver.tracksVersions {
-            return resolver.activeOverrideSource(id: id) ?? bundledSource(of: id)
-        }
-        let url = overrides.appendingPathComponent("\(id).loom")
-        if let text = try? String(contentsOf: url, encoding: .utf8) { return text }
-        return bundledSource(of: id)
+        return resolver.activeOverrideSource(id: id) ?? bundledSource(of: id)
     }
 
     public func bundledSource(of id: String) -> String? {
@@ -142,7 +136,7 @@ public class LoomReadingDirectoryHost: LoomReadingHost {
     }
 
     public func components() -> String {
-        resolver.componentsURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        resolver.userComponents()?.source ?? ""
     }
 
     public func strings(matching query: String, limit: Int) -> [(key: String, value: String)] {

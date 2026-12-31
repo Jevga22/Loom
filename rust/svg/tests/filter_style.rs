@@ -12,6 +12,16 @@ fn effect(sheet: &str, filter: &str, primitives: &str) -> Effect {
 }
 
 #[test]
+fn a_filter_title_does_not_replace_the_referenced_blur() {
+    let svg = "<svg viewBox='0 0 100 100'>
+        <filter id='base'><feGaussianBlur stdDeviation='3'/></filter>
+        <filter id='soft' href='#base'><title>Soft focus</title></filter>
+        <rect width='40' height='40' filter='url(#soft)'/></svg>";
+    let compiled = compile(svg, &Limits::APP).unwrap();
+    assert_eq!(compiled.vector.effects.first().map(|effect| effect.blur), Some(3.0));
+}
+
+#[test]
 fn last_inline_declaration_wins() {
     let shadow = effect(
         "",

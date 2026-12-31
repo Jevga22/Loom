@@ -225,12 +225,16 @@ impl Speller {
     pub fn settled(&self, text: &[u16], turn: &Turn) -> (Check, Vec<String>) {
         self.state().is_promised = false;
         let (mut check, mut faults) = (self.look(text, turn), Vec::new());
-        for _ in 0..2 {
+        for _ in 0..4 {
             if self.state().jobs.is_empty() {
                 break;
             }
+            let revision = check.revision;
             faults.extend(self.finish());
             check = self.look(text, turn);
+            if check.revision == revision {
+                break;
+            }
         }
         (check, faults)
     }

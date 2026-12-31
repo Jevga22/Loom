@@ -50,12 +50,7 @@ mod deliveries;
 mod scenarios;
 pub(crate) mod live;
 mod mockups;
-pub(crate) mod manifest;
-#[cfg(not(feature = "language-server"))]
-#[path = "../../tools/src/profile/manifest.rs"]
-mod schema;
-#[cfg(feature = "language-server")]
-use loom_tools::profile::manifest as schema;
+mod manifest;
 mod sheets;
 #[cfg(feature = "language-server")]
 use loom_tools::budget;
@@ -71,6 +66,8 @@ use loom_tools::find as matching;
 #[cfg(all(test, feature = "page-tests"))]
 #[path = "../../tools/tests/support/mod.rs"]
 mod support;
+#[cfg(feature = "page-tests")]
+mod profiles;
 #[cfg(feature = "page-tests")]
 mod runs;
 
@@ -199,11 +196,7 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
             return live::input(input);
         }
         if kind == 2 {
-            return Some(manifest::read(input).unwrap_or_else(|message| {
-                let mut bytes = vec![1];
-                bytes.extend_from_slice(message.as_bytes());
-                bytes
-            }));
+            return manifest::standard();
         }
         let result = if kind == 3 {
             fixtures::plan(input)?
@@ -255,6 +248,10 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
                         }
                         if request.string("operation") == Some("matches") {
                             return Some(matches(&request));
+                        }
+                        #[cfg(feature = "page-tests")]
+                        if let Some(result) = profiles::call(&request) {
+                            return Some(result);
                         }
                         #[cfg(feature = "page-tests")]
                         if let Some(result) = runs::call(&request, &questions) {

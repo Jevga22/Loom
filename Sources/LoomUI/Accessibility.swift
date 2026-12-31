@@ -2,7 +2,7 @@ import Foundation
 import LoomCore
 
 struct LoomAccessibilityGroupContext: Equatable {
-    let voiceOver: Bool, segmentParent: ObjectIdentifier?, focus: UInt64?
+    let voiceOver: Bool, segmentParent: ObjectIdentifier?, focus: UInt64?, slide: Int?, shown: CGFloat
 }
 
 extension LoomView: LoomAccessibilityHost {
