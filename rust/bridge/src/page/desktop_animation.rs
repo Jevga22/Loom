@@ -1506,3 +1506,28 @@ VStack(alignment: .leading) { Text("128").roll(pending: waits, at: start, delay:
     assert_eq!(frame(6., &[("start", Double(6.))]), (false, 6.5));
     assert_eq!(frame(6.7, &[("start", Double(0.))]), idle);
 }
+
+#[test]
+fn a_view_moves_to_its_match_beside_a_light_the_window_plays() {
+    let lights = [
+        "",
+        r##"Rect().gradient(type: "shimmer", colors: ["#dddddd", "#ffffff"]).frame(width: 60, height: 20)"##,
+    ];
+    for light in lights {
+        let mut stage = Stage::ready(&format!(r##"state on = false
+            ZStack(alignment: .topLeading) {{
+                {light}
+                if on {{ Rect().fill("#0000ff").frame(width: 40, height: 20).margin(leading: 100, top: 90).matchedGeometry("m").animation("linear", duration: 1).id("new") }}
+                else {{ Rect().fill("#0000ff").frame(width: 40, height: 20).margin(leading: 10, top: 40).matchedGeometry("m").animation("linear", duration: 1).id("old") }}
+            }}.fillWidth().fillHeight()"##));
+        stage.draw(1., &[]);
+        assert!(!stage.page(|live| live.page.schedule_without(true).0), "{light}");
+        stage.draw(2., &[("on", Bool(true))]);
+        for time in [2.25, 2.5, 2.75] {
+            stage.draw(time, &[]);
+            assert!(stage.page(|live| live.page.schedule_without(true).0), "{light} at {time}");
+        }
+        stage.draw(4., &[]);
+        assert!(!stage.page(|live| live.page.schedule_without(true).0), "{light}");
+    }
+}
