@@ -554,7 +554,7 @@ impl Scene {
             || frames && now > shown && self.next_wake().is_some_and(|wake| wake <= FRAME)
     }
 
-    fn combined_wake(&self) -> Option<f64> {
+    pub(super) fn combined_wake(&self) -> Option<f64> {
         self.wake.into_iter().chain(self.paint_wake).reduce(f64::min)
     }
 

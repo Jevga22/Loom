@@ -1,5 +1,5 @@
 use super::{
-    Affine, Effect, Grid, Loop, Mixing, Paint, Rgba, Shell, Step, Theme, effects::Fields, infinite::arc_path, keyframes::Channel,
+    Affine, Effect, Grid, Loop, Mixing, Paint, Rgba, Shell, Step, Theme, effects::Fields, infinite::{Endless, arc_path}, keyframes::Channel,
     motion::FRAME, scene::Pen,
 };
 use crate::{
@@ -9,12 +9,30 @@ use crate::{
 };
 use super::outline::Tracer;
 use loom_motion::policy::PausedLoop;
-use loom_motion::{Content, FlowPath, Glyph, KeyframeOptions, RadialProgress, RadialState, RingCurve, Spin, Timing};
+use loom_motion::{Content, FlowPath, Glyph, KeyframeOptions, RadialProgress, RadialState, RingCurve, RingTrack, Spin, Timing};
 use std::sync::Arc;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 const ARC: f64 = 0.5522847498;
 const SHORTEST_ARC: f64 = 0.001;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Loading {
+    spin: Option<Spin>,
+    spin_time: f64,
+    progress: f64,
+    track: Option<RingTrack>,
+    time: f64,
+    clockwise: bool,
+}
+
+impl Loading {
+    pub fn ends(&self, later: f64) -> [f64; 2] {
+        let turn = self.spin.map_or(0., |spin| spin.angle(self.spin_time + later)) - FRAC_PI_2;
+        let end = self.track.map_or(self.progress, |track| track.value(self.time + later)) * TAU;
+        if self.clockwise { [turn, turn + end] } else { [turn + end, turn + TAU] }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Meter {
@@ -354,6 +372,8 @@ pub(super) fn draw(
         );
     }
     let spin = now.filter(|_| model.twist).and_then(|_| Spin::new(&model.frames(time)));
+    let changes = model.morph_track().is_some() || model.swap_track().is_some() || model.flow_track().is_some() || model.ring().alpha_track().is_some();
+    let mut plays = false;
     let native = pen.native_cycle() && now.is_some()
         && (spin.is_some() || !model.state().force || model.ring().progress_track().is_some());
     if native && shot.ring_alpha > 0. && model.ring_radius() > 0. {
@@ -361,13 +381,9 @@ pub(super) fn draw(
         ink[3] *= shot.ring_alpha;
         native_arc(&model, spin, frame, ink, pen);
     } else if shot.ring_alpha > 0. && (shot.progress > 0. || !model.clockwise) && model.ring_radius() > 0. {
-        let turn = spin.as_ref().map_or(0., |s| s.angle(spin_time)) - FRAC_PI_2;
-        let end = shot.progress * TAU;
-        let (start, stop) = if model.clockwise {
-            (turn, turn + end)
-        } else {
-            (turn + end, turn + TAU)
-        };
+        let track = model.ring().progress_track().copied();
+        let loading = Loading { spin, spin_time, progress: shot.progress, track, time, clockwise: model.clockwise };
+        let [start, stop] = loading.ends(0.);
         let shape = Frame {
             height: model.ring_center().y * 2.,
             ..frame
@@ -376,6 +392,10 @@ pub(super) fn draw(
         ink[3] *= shot.ring_alpha;
         let radius = model.ring_radius();
         if (stop - start).abs() > SHORTEST_ARC {
+            plays = spins && !changes && !has_holes && !pen.native_cycle() && spin.is_some_and(|spin| spin.duration == f64::INFINITY);
+            if plays {
+                pen.arc(Endless::loading(shape, radius, loading), FRAME);
+            }
             let ring = pen.trace(|tracer| arc_path(shape, radius, start, stop, tracer));
             pen.round_stroke(frame, ring, model.line_width, ink);
         }
@@ -398,9 +418,9 @@ pub(super) fn draw(
         pen.close(level);
     }
     if now.is_some() {
-        if model.morph_track().is_some() || model.swap_track().is_some() || model.flow_track().is_some() || model.ring().alpha_track().is_some() {
+        if changes {
             pen.again(FRAME);
-        } else if spin.is_some() && spins || model.ring().progress_track().is_some() {
+        } else if !plays && (spin.is_some() && spins || model.ring().progress_track().is_some()) {
             pen.endless(FRAME);
         }
     }
@@ -667,6 +687,38 @@ mod tests {
         let (paint, theme) = (Paint::default(), Theme::standard(false));
         draw(model, spin_time, spins, &motion.icons(), motion.holes(), disc, &paint, &theme, Some(time), &mut scene.pen(7, 3));
         scene.commands.iter().filter(|command| matches!(command.step, Step::Path { .. })).count()
+    }
+
+    fn ring(clockwise: bool, time: f64) -> (Option<Endless>, Option<f64>, Vec<[f64; 2]>) {
+        let mut motion = Motion::default();
+        let meter = |progress| Meter { twist: true, clockwise, ..loading(progress) };
+        for (known, progress) in [(0., 0.1), (1., 0.3), (2., 0.7)] {
+            strokes(&mut motion, meter(progress), known);
+        }
+        let mut scene = crate::display::Scene::default();
+        let disc = Frame { x: 10., y: 20., width: 44., height: 44. };
+        let (model, spin_time, spins) = motion.sample(meter(0.7), 44., Grid::default(), Some(time), false);
+        let (paint, theme) = (Paint::default(), Theme::standard(false));
+        draw(model, spin_time, spins, &motion.icons(), motion.holes(), disc, &paint, &theme, Some(time), &mut scene.pen(7, 3));
+        let at = scene.commands.iter().rposition(|command| matches!(command.step, Step::Path { .. })).unwrap();
+        let points = drawn(&scene).pop().unwrap().points;
+        (scene.arc_at(at), scene.combined_wake(), points)
+    }
+
+    #[test]
+    fn a_loading_ring_goes_on_as_the_page_would_draw_it() {
+        for clockwise in [true, false] {
+            for start in [2., 2.05, 2.5] {
+                let (arc, wake, _) = ring(clockwise, start);
+                let arc = arc.unwrap();
+                assert_eq!(wake, None);
+                for later in [0., 0.05, 0.1, 0.19, 0.3, 1.7, 9.] {
+                    let points = arc.path(later).unwrap().points;
+                    let expected = ring(clockwise, start + later).2;
+                    assert!(near(&points, &expected, 1e-6), "{clockwise} {start} {later}: {points:?} {expected:?}");
+                }
+            }
+        }
     }
 
     #[test]

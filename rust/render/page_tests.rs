@@ -8233,19 +8233,18 @@ fn step_hosted_ring(source: &str, side: f32, background: u32, start: f64, paced:
     Some(picture)
 }
 
-fn check_radial_ring(marks: &str, advance: bool) {
-    let source = format!(r#"ZStack {{ RadialProgress("impossible", progress: 0.3{marks} }}.frame(width: 60, height: 60)"#);
-    let _ = step_hosted_ring(&source, 60., 0, 1.5, Some(1. / 60.), false, advance);
-}
-
 #[test]
 fn the_host_turns_the_radial_ring_without_the_screen() {
-    check_radial_ring(", clockwise: false)", true);
+    for marks in ["", ", clockwise: false"] {
+        let source = format!(r#"ZStack {{ RadialProgress("impossible", progress: 0.3{marks}) }}.frame(width: 60, height: 60)"#);
+        step_hosted_ring(&source, 60., 0, 1.5, None, true, true).unwrap();
+    }
 }
 
 #[test]
 fn the_cutout_ring_asks_for_frames() {
-    check_radial_ring(", cutout: true)", false);
+    let source = r#"ZStack { RadialProgress("impossible", progress: 0.3, cutout: true) }.frame(width: 60, height: 60)"#;
+    let _ = step_hosted_ring(source, 60., 0, 1.5, Some(1. / 60.), false, false);
 }
 
 #[test]

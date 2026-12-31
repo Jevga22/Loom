@@ -1,5 +1,6 @@
 use super::motion::FRAME;
 use super::outline::{Tracer, Traces};
+use super::radial::Loading;
 use super::scene::Pen;
 use super::{Cap, Join, Rgba, Step, Stroke, View};
 use crate::layout::style::Input;
@@ -19,8 +20,14 @@ pub(super) struct Ring {
 pub struct Endless {
     frame: Frame,
     radius: f64,
-    cycle: f64,
     ahead: f64,
+    kind: Ends,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    Cycle(f64),
+    Loading(Loading),
 }
 
 impl Endless {
@@ -31,9 +38,16 @@ impl Endless {
         Self { ahead: self.ahead - start, ..self }
     }
 
+    pub(super) fn loading(frame: Frame, radius: f64, ring: Loading) -> Self {
+        Self { frame, radius, ahead: 0., kind: Ends::Loading(ring) }
+    }
+
     pub fn path(&self, time: f64) -> Option<Path> {
         let time = time + self.ahead;
-        let [start, end] = around(turn(time), sweep_at(time - self.cycle));
+        let [start, end] = match self.kind {
+            Ends::Cycle(cycle) => around(turn(time), sweep_at(time - cycle)),
+            Ends::Loading(ring) => ring.ends(time),
+        };
         is_shown(start, end).then(|| self.trace(start, end))?
     }
 
@@ -137,7 +151,7 @@ impl Ring {
                 return;
             }
         } else if let Some(seconds) = wake {
-            if shown && self.progress.is_none() { pen.arc(Endless { frame: bounds, radius, cycle, ahead }, seconds) } else { pen.again(seconds) }
+            if shown && self.progress.is_none() { pen.arc(Endless { frame: bounds, radius, ahead, kind: Ends::Cycle(cycle) }, seconds) } else { pen.again(seconds) }
         }
         if !shown {
             return;
