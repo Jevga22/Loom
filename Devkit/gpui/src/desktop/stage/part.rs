@@ -471,6 +471,10 @@ impl Stage {
         Vec::with_capacity(capacity)
     }
 
+    pub(super) fn part_count(&self) -> usize {
+        self.parts.drawn.len()
+    }
+
     pub(super) fn can_play(&self) -> bool {
         self.can_play_in(!self.keeps_groups())
     }
@@ -546,8 +550,9 @@ impl Stage {
                 && !part.rounds.iter().any(|round| round.trims(&area, self.scale));
         }
         items.iter().all(|item| {
-            matches!(item.shape, Shape::Quad(..) | Shape::Path(..) | Shape::Image(_) | Shape::Specks(_))
-                && layer::drawn(item).is_none_or(|area| !self.layers.reads_item(part.items.start, &area) && part.has_room(layer::whole_pixels(area, self.scale)))
+            let is_plain = matches!(item.shape, Shape::Quad(..) | Shape::Path(..) | Shape::Image(_) | Shape::Specks(_))
+                || part.is_particle() && matches!(item.shape, Shape::Text(..) | Shape::Shadow(..));
+            is_plain && layer::drawn(item).is_none_or(|area| !self.layers.reads_item(part.items.start, &area) && part.has_room(layer::whole_pixels(area, self.scale)))
                 && !part.rounds.iter().any(|round| round.cuts(item, self.scale))
         })
     }

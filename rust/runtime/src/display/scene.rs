@@ -337,6 +337,7 @@ pub struct Scene {
     pub front: usize,
     pub masks: Vec<MaskOperand>,
     pub mask_bands: Vec<(u32, super::MaskBand)>,
+    pub masked_at: f64,
     pub reveals: Vec<(u32, super::TextReveal)>,
     moving_masks: Vec<u32>,
     pub filters: Vec<super::Morphology>,
@@ -1994,7 +1995,8 @@ impl PageLayout {
             }
         }
         if let Some(stage) = stage && !into.sample_masks(stage.time).is_empty() && !into.native_loops {
-            into.wake = Some(into.wake.map_or(FRAME, |wake| wake.min(FRAME)));
+            into.masked_at = stage.time;
+            into.turns_at = Some(into.turns_at.map_or(FRAME, |at| at.min(FRAME)));
         }
         if !into.sprite_notes.is_empty() && self.sprite_notes.is_empty() {
             std::mem::swap(&mut self.sprite_notes, &mut into.sprite_notes);

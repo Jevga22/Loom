@@ -577,7 +577,7 @@ fn visible_sweeps_follow_frame_time_and_stop_requesting_frames_after_removal() {
         scene.commands[group as usize].step,
         Step::Group { effect: Effect::Mask { kind: MaskKind::Sweep, .. }, .. }
     ));
-    assert_eq!(scene.wake, Some(1. / 60.));
+    assert_eq!(scene.frame_wake(), Some(1. / 60.));
     let mut display = loom_runtime::display::Display::default();
     page.layout.display(VIEWPORT, Grid::default(), &mut display);
     let mut snapshot_scene = Scene::default();
@@ -589,7 +589,7 @@ fn visible_sweeps_follow_frame_time_and_stop_requesting_frames_after_removal() {
     page.set(3, Input::Text("circle"));
     assert!(render(&mut page, 1., &mut scene));
     assert!(scene.mask_bands.is_empty());
-    assert_eq!(scene.wake, None);
+    assert_eq!(scene.frame_wake(), None);
     assert!(!render(&mut page, 2., &mut scene));
 }
 
