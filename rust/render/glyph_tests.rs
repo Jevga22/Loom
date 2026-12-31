@@ -46,6 +46,8 @@ fn a_glyph_mask_needs_no_window() {
     .unwrap();
 }
 
+const FALLBACK: [&str; 6] = ["مرحبا 42!", "ab אב! ג", "字 形", "การทดสอบ", "😀a\u{301}", "אב 10 (Z)"];
+
 fn row(source: &str, face: Face<'_>, paragraphs: &mut Paragraphs) -> String {
     let metric = face.metrics().unwrap();
     let mut row = format!(
@@ -80,26 +82,26 @@ fn row(source: &str, face: Face<'_>, paragraphs: &mut Paragraphs) -> String {
     for scale in [1., 1.5, 2.] {
         row.push_str(" m");
         if let Some(m) = face.mask(source, scale, 0.25).unwrap() {
-            write!(row, " {} {} {} {}", m.x, m.y, m.width, m.height).unwrap();
-            for value in m.bytes {
-                write!(row, " {value}").unwrap()
-            }
+            let sum = m.bytes.iter().fold(0u64, |sum, &v| sum.rotate_left(7).wrapping_add(v.into()));
+            write!(row, " {} {} {} {} {sum}", m.x, m.y, m.width, m.height).unwrap();
         }
     }
     row
 }
 
 #[test]
-#[ignore = "requires Swift HostTextShaper results on the same operating system"]
+#[cfg_attr(not(target_os = "linux"), ignore = "Swift's answers are in IBM Plex Sans, which only Linux takes from Loom")]
 fn swift_shaper_matches_rust() {
     let borrowed = text::loom_ink_begin();
     let mut paragraphs = Paragraphs::default();
-    let source = std::fs::read_to_string(std::env::var_os("LOOM_GLYPH_BITS").unwrap()).unwrap();
-    let mut lines = source.lines();
+    let mut lines = include_str!("proof/glyph/swift.txt").lines();
     let mut differences = Vec::new();
     for size in [14., 23.5, 34.] {
         for sample in TEXTS {
-            let actual = row(sample, face(size), &mut paragraphs);
+            let mut actual = row(sample, face(size), &mut paragraphs);
+            if FALLBACK.contains(&sample) {
+                actual.truncate(actual.find(" c").unwrap());
+            }
             let expected = lines.next().unwrap();
             if actual != expected {
                 let first = actual

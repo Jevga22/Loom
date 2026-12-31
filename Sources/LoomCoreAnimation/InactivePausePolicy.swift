@@ -18,7 +18,3 @@ public enum LoomInactivePausePolicy {
         now - pausedOffset / Double(speed)
     }
 }
-
-public struct LoomPausedLoop {
-    public init() {}
-}

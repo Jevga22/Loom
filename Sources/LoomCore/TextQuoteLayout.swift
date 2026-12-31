@@ -12,7 +12,6 @@ public enum TextQuoteMetrics {
     public static let codeFillAlpha: CGFloat = 0.25
     public static let headerFillAlpha: CGFloat = 0.2
     @inlinable public static func backgroundAlpha(code: Bool) -> CGFloat { code ? codeFillAlpha : fillAlpha }
-    @inlinable public static func opensHeader(link: String?, header: String?) -> Bool { link != nil && header?.isEmpty == false }
     @inlinable public static func headerFrame(in frame: CGRect, hasHeader: Bool) -> CGRect? { hasHeader ? CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: headerBar) : nil }
     @inlinable public static func headerOrigin(in frame: CGRect, ascent: CGFloat, height: CGFloat) -> CGPoint { CGPoint(x: frame.minX + headerInset, y: frame.minY + headerBaseline(ascent: ascent, height: height)) }
     @inlinable public static func barFrame(in frame: CGRect, width: CGFloat = bar) -> CGRect { CGRect(x: frame.minX, y: frame.minY, width: width, height: frame.height) }

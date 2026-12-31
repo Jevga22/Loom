@@ -101,7 +101,6 @@ public class LoomTextEditor: NSObject {
     var dropCaretIndex: Int?
     var pendingDrag: (event: LoomInputEvent, range: NSRange, index: Int)?
     var draggedRange: NSRange?
-    var textChecking = LoomTextCheckingSession()
     var ownedStorageEdits = 0
     var characterRevision = 0
     var externalRefreshPending = false
@@ -460,7 +459,7 @@ public class LoomTextEditor: NSObject {
     }
 
     func clamp(_ range: NSRange) -> NSRange {
-        LoomTextCheckingSession.clamp(range, length: length)
+        NSRange(loom_checking_clamp(range.checking, length))
     }
 
     func mutateText(_ body: () -> Void) {

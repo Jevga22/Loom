@@ -2,59 +2,13 @@
 import XCTest
 
 final class ShaderArgumentsRulesTests: XCTestCase {
-    func testLimitsAndInstanceClamping() {
-        XCTAssertEqual(LoomShaderArguments.limit(trusted: false), Double(LoomShaderCode.maxUntrustedArgument))
-        XCTAssertEqual(LoomShaderArguments.limit(trusted: false, unlimited: true), Double(LoomShaderCode.maxUntrustedArgument))
-        XCTAssertEqual(LoomShaderArguments.limit(trusted: true), 1e6)
-        XCTAssertEqual(LoomShaderArguments.limit(trusted: true, unlimited: true), Double(Float.greatestFiniteMagnitude))
-    }
-
-    func testPackClampsInDoublePrecisionBeforeFloat() {
-        let untrusted = LoomShaderArguments.limit(trusted: false)
-        let values: [Value] = [
-            .double(1e300),
-            .double(-1e300),
-            .double(.nan),
-            .double(.infinity),
-            .bool(true),
-            .list([.double(1e300), .double(.nan), .int(3), .double(-99), .int(999)]),
-            .string("accent"),
-            .int(7),
-            .int(8),
-        ]
-        let packed = LoomShaderArguments.pack(values, limit: untrusted) { _ in SIMD4(0.1, 0.2, 0.3, 1.0) }
-        XCTAssertEqual(packed.count, 8)
-        XCTAssertEqual(packed[0], SIMD4(64, 0, 0, 0))
-        XCTAssertEqual(packed[1], SIMD4(-64, 0, 0, 0))
-        XCTAssertEqual(packed[2], .zero)
-        XCTAssertEqual(packed[3], .zero)
-        XCTAssertEqual(packed[4], SIMD4(1, 0, 0, 0))
-        XCTAssertEqual(packed[5], SIMD4(64, 0, 3, -64))
-        XCTAssertEqual(packed[6], SIMD4(0.1, 0.2, 0.3, 1.0))
-        XCTAssertEqual(packed[7], SIMD4(7, 0, 0, 0))
-
-        let scalars = LoomShaderArguments.packScalars(values, limit: LoomShaderArguments.builtinLimit) { _ in SIMD4(1, 0, 0, 1) }
-        XCTAssertEqual(scalars.count, 32)
-        XCTAssertEqual(scalars[0], 1e6)
-        XCTAssertEqual(scalars[4], -1e6)
-        XCTAssertEqual(scalars[8], 0)
-        XCTAssertEqual(scalars[12], 0)
-    }
-
-    func testUnpack() {
-        XCTAssertEqual(LoomShaderArguments.unpack([0, 0, 0, 0, 1, 2, 3, 4])[1], SIMD4(1, 2, 3, 4))
-        XCTAssertEqual(LoomShaderArguments.unpack([]), [])
-    }
-
     func testSpecScatterPassAndMosaicRules() {
-        let spec = LoomShaderSpec(.record(["value": .string("wave"), "fill": .bool(true), "still": .bool(true), "animatesArgs": .bool(true), "fps": .double(300)]))
+        let spec = LoomShaderSpec(.record(["value": .string("wave"), "fill": .bool(true), "still": .bool(true), "fps": .double(300)]))
         XCTAssertEqual(spec.name, "wave")
-        XCTAssertTrue(spec.fill && spec.still && spec.animatesArgs)
+        XCTAssertTrue(spec.fill && spec.still)
         XCTAssertEqual(spec.clampedFps, 240)
         XCTAssertEqual(LoomShaderSpec(.string("tint")).name, "tint")
         XCTAssertEqual(LoomShaderSpec.seconds(from: 12.5, still: true, moving: false), 0)
         XCTAssertEqual(LoomShaderSpec.seconds(from: 3602.5, still: true, moving: true), 2.5)
-        XCTAssertNil(LoomScatterGrid(name: "wave", width: 100, height: 100, block: 2, requestedLimit: 100, trusted: true))
-        XCTAssertEqual(LoomScatterGrid(name: "scatter", width: 100, height: 100, block: 2, requestedLimit: 100, trusted: false)?.count, 100)
     }
 }

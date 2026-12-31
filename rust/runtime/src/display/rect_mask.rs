@@ -216,7 +216,8 @@ impl RectMask {
             let segment = self.segments.sample(progress)?;
             let a = self.frames.get(segment.from)?;
             let b = self.frames.get(segment.to)?;
-            std::array::from_fn(|i| a[i] + (b[i] - a[i]) * segment.fraction)
+            let by = segment.fraction;
+            std::array::from_fn(|i| if (b[i] - a[i]).is_finite() { a[i] + (b[i] - a[i]) * by } else { a[i] * (1. - by) + b[i] * by })
         } else {
             *self.frames.last()?
         };

@@ -1,6 +1,6 @@
 public struct LoomShaderSpec {
-    public var name = "", args: [Value] = [], animated = false, fill = false, still = false, animatesArgs = false
-    public var passes: Value = .null, instances: Value = .null, clock: Value = .null, textures: Value = .null
+    public var name = "", animated = false, fill = false, still = false
+    public var clock: Value = .null, textures: Value = .null
     public var place: String?, fps: Double = 0
 
     public init(_ value: Value) {
@@ -8,14 +8,10 @@ public struct LoomShaderSpec {
         case let .string(text): name = text
         case let .record(fields):
             name = fields["value"]?.asString ?? ""
-            args = fields["args"]?.asList ?? []
             animated = fields["animated"]?.isTruthy ?? false
             fill = fields["fill"]?.isTruthy ?? false
-            passes = fields["passes"] ?? .null
-            instances = fields["instances"] ?? .null
             place = fields["place"]?.asString
             still = fields["still"]?.isTruthy ?? false
-            animatesArgs = fields["animatesArgs"]?.isTruthy ?? false
             clock = fields["clock"] ?? .null
             fps = fields["fps"]?.asDouble ?? 0
             textures = fields["textures"] ?? .null
@@ -27,55 +23,5 @@ public struct LoomShaderSpec {
 
     public static func seconds(from elapsed: Double, still: Bool, moving: Bool) -> Float {
         still && !moving ? 0 : Float(elapsed.truncatingRemainder(dividingBy: 3600))
-    }
-}
-
-public enum LoomShaderArguments {
-    public static let slotCount = 8
-    public static let scalarCount = slotCount * 4
-    public static let builtinLimit: Double = 1e6
-    public static let unlimited = Double(Float.greatestFiniteMagnitude)
-
-    public static func limit(trusted: Bool, unlimited: Bool = false) -> Double {
-        trusted ? (unlimited ? Self.unlimited : builtinLimit) : Double(LoomShaderCode.maxUntrustedArgument)
-    }
-
-    public static func pack(_ values: [Value], limit: Double = builtinLimit, color: (Value) -> SIMD4<Float>) -> [SIMD4<Float>] {
-        var out = [SIMD4<Float>](repeating: .zero, count: slotCount)
-        let bound = limit.isFinite && limit >= 0 ? limit : Self.unlimited
-        let range = -bound...bound
-        for (i, value) in values.prefix(slotCount).enumerated() {
-            switch value {
-            case .int, .double, .bool:
-                out[i].x = value.clampedFloat(in: range) ?? 0
-            case let .list(items):
-                for (j, item) in items.prefix(4).enumerated() {
-                    out[i][j] = item.clampedFloat(in: range) ?? 0
-                }
-            case .string:
-                out[i] = color(value)
-            default:
-                break
-            }
-        }
-        return out
-    }
-
-    public static func packScalars(_ values: [Value], limit: Double = unlimited, color: (Value) -> SIMD4<Float>) -> [Float] {
-        let packed = pack(values, limit: limit, color: color)
-        var out = [Float]()
-        out.reserveCapacity(scalarCount)
-        for v in packed {
-            out.append(v.x)
-            out.append(v.y)
-            out.append(v.z)
-            out.append(v.w)
-        }
-        return out
-    }
-
-    public static func unpack(_ scalars: [Float]) -> [SIMD4<Float>] {
-        guard scalars.count >= 4 else { return [] }
-        return stride(from: 0, to: scalars.count - 3, by: 4).map { SIMD4(scalars[$0], scalars[$0 + 1], scalars[$0 + 2], scalars[$0 + 3]) }
     }
 }

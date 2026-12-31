@@ -1,3 +1,4 @@
+use super::characters::without_spaces;
 use loom_strings::{canonical, characters};
 use loom_text_tools::{Kind, WordPart, kind};
 use std::ops::Range;
@@ -65,7 +66,28 @@ pub fn paragraph(text: &str, offset: usize, utf16: bool) -> Range<usize> {
     }
 }
 
-pub fn word(text: &str, at: usize, utf16: bool) -> Option<Range<usize>> {
+pub fn dictionary_word(text: &str, at: usize, utf16: bool, words: impl Fn(&str) -> Vec<usize>) -> Option<Range<usize>> {
+    let run = word(text, at, utf16)?;
+    let Some(shown) = copy(text, run.clone(), utf16).filter(|shown| without_spaces(shown)) else { return Some(run) };
+    let mut cuts = words(shown).into_iter().peekable();
+    let (mut found, mut end, mut units) = (run.clone(), run.start, 0);
+    for letter in characters(shown) {
+        while cuts.next_if(|&cut| cut < units).is_some() {}
+        if cuts.next_if_eq(&units).is_some() {
+            if end > at {
+                found.end = end;
+                break;
+            }
+            found.start = end;
+        }
+        let length = letter.encode_utf16().count();
+        units += length;
+        end += if utf16 { length } else { letter.len() };
+    }
+    Some(found)
+}
+
+fn word(text: &str, at: usize, utf16: bool) -> Option<Range<usize>> {
     fn classify(s: &str, first: char) -> WordPart<'_> {
         WordPart::classified(s, first.is_alphabetic(), first.is_numeric())
     }
@@ -220,6 +242,32 @@ mod tests {
                 word(text, text.encode_utf16().count() - 1, true),
                 Some(units_right)
             );
+        }
+    }
+
+    #[test]
+    fn a_word_of_a_text_without_spaces_ends_where_the_dictionary_cuts() {
+        let words = |run: &str| match run {
+            "我们明天去北京" => vec![0, 2, 4, 5, 7],
+            "𠮷中文" => vec![0, 2, 4],
+            "don't今天" => vec![0, 5, 7],
+            "天\u{e33}好" => vec![0, 1, 3],
+            other => panic!("{other}"),
+        };
+        for (text, wanted) in [
+            ("(我们明天去北京)", vec!["(", "我们", "我们", "明天", "明天", "去", "北京", "北京", ")"]),
+            ("𠮷中文 word", vec!["𠮷", "中文", "中文", " ", "word", "word", "word", "word"]),
+            ("don't今天", vec!["don't", "don't", "don't", "don't", "don't", "今天", "今天"]),
+            ("天\u{e33}好", vec!["天\u{e33}好"; 3]),
+        ] {
+            let mut unit = 0;
+            for ((byte, letter), word) in text.char_indices().zip(wanted) {
+                for (at, utf16) in [(byte, false), (unit, true)] {
+                    let range = dictionary_word(text, at, utf16, words).unwrap();
+                    assert_eq!(copy(text, range, utf16), Some(word), "{text} {at}");
+                }
+                unit += letter.len_utf16();
+            }
         }
     }
 

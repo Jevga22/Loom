@@ -48,6 +48,23 @@ fn a_word_is_the_same_at_every_position_in_both_encodings() {
 }
 
 #[test]
+fn a_word_of_a_text_without_spaces_is_the_one_of_the_dictionary() {
+    crate::page::interaction::tests::install_field_host();
+    let text = "(我们明天去北京)";
+    for utf16 in [UNITS, BYTES] {
+        let mut at = 1;
+        for shown in ["我们", "明天", "去", "北京"] {
+            let whole = at..at + length(shown, utf16);
+            for offset in whole.clone() {
+                assert_eq!(word(text, offset, utf16), Some(whole.clone()), "{shown} {offset}");
+            }
+            assert_eq!(copy(text, whole.clone(), utf16), shown);
+            at = whole.end;
+        }
+    }
+}
+
+#[test]
 fn ascii_letters_digits_and_three_marks_join_a_word() {
     for unit in 0..0x80_u8 {
         let mark = char::from(unit);

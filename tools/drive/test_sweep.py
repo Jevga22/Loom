@@ -285,7 +285,7 @@ runpy.run_path(sys.argv[2])["main"](sys.argv[3:], host=host, root=root)
                 command = [sys.executable, "-B", str(wrapper), str(root), str(driver), *selection,
                            "--skin", skin, "--cases", "default", "--open-only", "--json", "--jobs", "1"]
                 result = subprocess.run(command, cwd=root, capture_output=True, encoding="utf-8", timeout=20,
-                                        env={**os.environ, "LOOM_DESKTOP": sys.executable,
+                                        env={**os.environ, "LOOM_TOOLS": sys.executable,
                                              "SURVEY_VISITS": str(visits), "SURVEY_EXPORTS": str(exports)})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads(result.stdout)
@@ -395,7 +395,7 @@ for line in sys.stdin:
                 command = [sys.executable, "-B", str(Path(__file__).with_name("drive.py").resolve()),
                            *selection, "--cases", "default", "--open-only", "--json", "--jobs", "1"]
                 result = subprocess.run(command, cwd=root, capture_output=True, encoding="utf-8", timeout=20,
-                                        env={**os.environ, "LOOM_DESKTOP": sys.executable, "SURVEY_VISITS": str(visits)})
+                                        env={**os.environ, "LOOM_TOOLS": sys.executable, "SURVEY_VISITS": str(visits)})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads(result.stdout)
                 screens = visits.read_text(encoding="utf-8").splitlines()
@@ -440,7 +440,7 @@ for line in sys.stdin:
 """, encoding="utf-8")
             command = [sys.executable, "-B", str(Path(__file__).with_name("drive.py").resolve()),
                        "--all", "--cases", "default,night", "--json", "--duration", "100", "--jobs", "1"]
-            result = subprocess.run(command, cwd=root, env={**os.environ, "LOOM_DESKTOP": sys.executable},
+            result = subprocess.run(command, cwd=root, env={**os.environ, "LOOM_TOOLS": sys.executable},
                                     capture_output=True, encoding="utf-8", timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             report = [json.loads(line) for line in result.stdout.splitlines()]
@@ -489,7 +489,7 @@ VStack {
             summary = rows.pop()
             self.assertEqual((summary["screens"], summary["cases"], summary["actions"]), (2, 6, 3), rows)
             self.assertEqual(summary["unavailable"], 2)
-            self.assertFalse([r for r in rows if "refused" in r["problem"] or "LoomDesktop" in r["problem"]])
+            self.assertFalse([r for r in rows if "refused" in r["problem"] or "loom-tools" in r["problem"]])
 
 
 if __name__ == "__main__":

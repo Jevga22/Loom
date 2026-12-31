@@ -72,7 +72,7 @@ Reading `x` or `y` also triggers the block on each move over the view, including
 
 ### onAppear, onDisappear
 
-`onAppear { actions }` runs once after the update that creates the view. `onDisappear { actions }` runs once after the update that removes it. Lazy lists follow the row key (the `lists` topic): `Tile(it).onAppear { emit("load", it.id) }`.
+`onAppear { actions }` runs once after the update that creates the view. `onDisappear { actions }` runs once after the update that removes it. A size from `.geometry($size)` is not there yet in `onAppear`: read it in `.geometry($size).onChange { … }`. Lazy lists follow the row key (the `lists` topic): `Tile(it).onAppear { emit("load", it.id) }`.
 
 ### onDrag
 

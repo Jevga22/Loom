@@ -102,7 +102,7 @@ final class ShaderInstanceTests: XCTestCase {
 
     func testAnUnchangedBatchIsAdmittedAgainWhenTrustChanges() throws {
         let bar: Value = ["x": 48, "y": 40, "width": 16, "height": 64]
-        let state: [String: Value] = ["bars": .list(Array(repeating: bar, count: LoomShaderCode.maxInstances + 1))]
+        let state: [String: Value] = ["bars": .list(Array(repeating: bar, count: 513))]
         let empty = try shot(blank)
         for body in [
             #"MetalView("quad", "red", instances: bars)"#,
@@ -193,7 +193,7 @@ final class ShaderInstanceTests: XCTestCase {
         XCTAssertNotEqual(try shot(source, state: ["bars": .list([bar])]), empty)
         XCTAssertEqual(try shot(source, state: ["bars": .list([bar, ["x": "bad"]])]), empty)
         XCTAssertEqual(try shot(source, state: ["bars": [["x": 48, "y": 48, "width": 1000000, "height": 1, "scale": 1000000]]]), empty)
-        XCTAssertEqual(try shot(source, state: ["bars": .list(Array(repeating: bar, count: LoomShaderCode.maxAppInstances + 1))]), empty)
+        XCTAssertEqual(try shot(source, state: ["bars": .list(Array(repeating: bar, count: 16385))]), empty)
     }
 
     func testCustomInstanceShaderPreservesPackedArgsAndStillTime() throws {

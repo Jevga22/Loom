@@ -1,3 +1,4 @@
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -7,6 +8,25 @@ NS_ASSUME_NONNULL_BEGIN
 @interface LoomSceneStore : NSObject
 - (BOOL)keep:(uint64_t)identifier shape:(const double *)shape bytes:(const uint8_t *)bytes length:(size_t)length;
 - (void)forget:(uint64_t)identifier;
+@end
+
+@interface LoomShaderList : NSObject
+@property (nonatomic, readonly) NSInteger width, height;
+- (nullable instancetype)initWithWords:(const uint64_t *)words count:(size_t)count bytes:(const uint8_t *)bytes length:(size_t)length;
+- (nullable LoomShaderList *)listWithCells:(const float *)cells count:(NSInteger)count NS_SWIFT_NAME(placing(_:count:));
+@end
+
+@protocol LoomTargetPool
+- (nullable id<MTLTexture>)targetWithWidth:(NSInteger)width height:(NSInteger)height device:(id<MTLDevice>)device NS_SWIFT_NAME(target(width:height:device:));
+- (void)give:(NSArray<id<MTLTexture>> *)targets;
+@end
+
+@interface LoomSceneRun : NSObject
+@property (nonatomic, readonly) NSInteger reuses;
+- (instancetype)initWithPool:(id<LoomTargetPool>)pool;
+- (BOOL)draw:(LoomShaderList *)list time:(float)time isStill:(BOOL)isStill shaders:(NSArray<id<MTLRenderPipelineState>> *)shaders
+      inputs:(NSArray<id<MTLTexture>> *)inputs samplers:(NSArray<id<MTLSamplerState>> *)samplers into:(id<MTLTexture>)target
+          in:(id<MTLCommandBuffer>)frame NS_SWIFT_NAME(draw(_:time:isStill:shaders:inputs:samplers:into:in:));
 @end
 
 @interface LoomSceneLayer : CAMetalLayer

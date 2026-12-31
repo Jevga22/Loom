@@ -16,8 +16,6 @@ open class LoomActionlessGradient: CAGradientLayer {
     open override func action(forKey event: String) -> CAAction? { NSNull() }
 }
 
-public final class LoomWallpaperPart: LoomActionlessCALayer {}
-
 public final class LoomWallpaperLinear: LoomActionlessGradient {}
 
 public final class LoomWallpaperLayer: LoomActionlessCALayer {

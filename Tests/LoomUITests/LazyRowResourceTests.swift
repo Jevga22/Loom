@@ -480,52 +480,6 @@ final class LazyRowResourceTests: XCTestCase {
         probe.registry.unregister(second.id)
     }
 
-    func testBudgetedIdleRealizationProvidesTheLeaseForLaterPaint() throws {
-        let (probe, view, _) = try boundView()
-        view.lazyMargin = 3
-        view.lazyRefill = 3
-        view.prefetchBudget = 2
-        var idleTokens: [LoomLazyRowLifetime] = []
-        probe.onPrepare = { [weak view] lifetime in
-            if (view?.metrics.idlePasses ?? 0) > 0 { idleTokens.append(lifetime) }
-        }
-        set(view, "rows", rows(1000))
-        XCTAssertTrue(idleTokens.isEmpty)
-        drainUntil { !idleTokens.isEmpty }
-        let idle = try XCTUnwrap(idleTokens.first)
-        let idlePayload = try XCTUnwrap(probe.current[idle])
-        XCTAssertTrue(view.reveal(id: "m" + idle.key.text, animated: false, flash: false))
-        assertDrawn(view, payload: idlePayload)
-    }
-
-    func testIdleEvictionThatSkipsProjectionStillEndsTheNeverDrawnLease() throws {
-        let (probe, view, list) = try boundView()
-        view.lazyMargin = 0
-        view.lazyRefill = 0
-        view.lazyKeep = 1
-        set(view, "rows", rows(1000))
-        let farRow = try XCTUnwrap(view.runtime.realize(list, row: 900))
-        let far = try XCTUnwrap(probe.lifetime("r900"))
-        let farPayload = try XCTUnwrap(probe.current[far])
-        view.updateNow()
-        XCTAssertFalse(farRow.rendered)
-        XCTAssertNil(view.element(id: "mr900")?.renderObject)
-        XCTAssertNotNil(probe.registry.layout(farPayload.id))
-        var skipped = false
-        let renders = view.metrics.idleRenders
-        let passes = view.metrics.idlePasses
-        probe.onRetire = { [weak view, weak farRow] lifetime, _ in
-            guard lifetime == far, let view else { return }
-            XCTAssertGreaterThan(view.metrics.idlePasses, passes)
-            XCTAssertEqual(view.metrics.idleRenders, renders)
-            XCTAssertNil(farRow?.renderObject)
-            skipped = true
-        }
-        drainUntil { skipped }
-        XCTAssertNil(probe.registry.layout(farPayload.id))
-        XCTAssertEqual(probe.retired.filter { $0 == far }, [far])
-    }
-
     func testBindingIsIsolatedToTheTrustedLazyInstanceAndEndsWithItsConditionalAncestor() throws {
         let child = try Self.fixture("lazy-resource-nested-row")
         let extra = try Self.fixture("platform-scroll-conditional-lease")

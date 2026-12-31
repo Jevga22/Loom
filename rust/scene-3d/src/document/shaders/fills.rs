@@ -490,58 +490,38 @@ fn chain_cost(steps: &[ChainStep]) -> f64 {
     steps.iter().map(|step| step.work() * f64::from(step.scale[0] * step.scale[1])).sum()
 }
 
+pub fn instance_row(instance: &ShaderInstance, cell: Option<&AtlasCell>) -> [f32; 20] {
+    let [mut x, mut y, mut width, mut height, scale, degrees, opacity, a, b, c, d] = instance.values;
+    let mut uv = [0., 0., 1., 1.];
+    let mut place = [0.; 4];
+    if let Some(cell) = cell {
+        let [wide, high] = cell.size;
+        uv = cell.uv;
+        place = [cell.offset[0] - wide / 2., cell.offset[1] - high / 2., wide, high];
+        if width == 0. && height == 0. {
+            [width, height] = cell.size;
+            x += cell.offset[0];
+            y += cell.offset[1];
+        }
+    }
+    let [left, top, right, bottom] = uv;
+    let turn = degrees * std::f32::consts::PI / 180.;
+    let index = f32::from(instance.cell);
+    let [i, j, k, l] = place;
+    [x, y, width, height, scale, turn, opacity.clamp(0., 1.), index, left, top, right, bottom, a, b, c, d, i, j, k, l]
+}
+
 fn pack_instances(instances: &[ShaderInstance], atlas: Option<&GlyphAtlas>) -> (Vec<f32>, Vec<Quad>) {
     let mut packed = Vec::with_capacity(instances.len() * 20);
     let mut quads = Vec::with_capacity(instances.len());
     for (index, instance) in instances.iter().enumerate() {
-        let v = instance.values;
-        let (mut x, mut y, mut w, mut h) = (v[0], v[1], v[2], v[3]);
-        let mut rect = [0.0_f32, 0.0, 1.0, 1.0];
-        let mut box_rect = [0.0_f32; 4];
-        let mut scale = v[4];
-        let mut missing = false;
-        if let Some(atlas) = atlas {
-            if let Some(cell) = atlas.cell(instance.cell as usize, instance.glyph.as_deref()) {
-                rect = cell.uv;
-                box_rect = [
-                    cell.offset[0] - cell.size[0] / 2.,
-                    cell.offset[1] - cell.size[1] / 2.,
-                    cell.size[0],
-                    cell.size[1],
-                ];
-                if w == 0. && h == 0. {
-                    w = cell.size[0];
-                    h = cell.size[1];
-                    x += cell.offset[0];
-                    y += cell.offset[1];
-                }
-            } else {
-                scale = 0.;
-                missing = true;
-            }
+        let cell = atlas.map(|atlas| atlas.cell(instance.cell as usize, instance.glyph.as_deref()));
+        let mut row = instance_row(instance, cell.flatten());
+        let missing = cell == Some(None);
+        if missing {
+            row[4] = 0.;
         }
-        packed.extend_from_slice(&[
-            x,
-            y,
-            w,
-            h,
-            scale,
-            v[5] * std::f32::consts::PI / 180.,
-            v[6].clamp(0., 1.),
-            f32::from(instance.cell),
-            rect[0],
-            rect[1],
-            rect[2],
-            rect[3],
-            v[7],
-            v[8],
-            v[9],
-            v[10],
-            box_rect[0],
-            box_rect[1],
-            box_rect[2],
-            box_rect[3],
-        ]);
+        packed.extend_from_slice(&row);
         if !missing && let Some(quad) = Quad::unpack(&packed, index) {
             quads.push(quad);
         }

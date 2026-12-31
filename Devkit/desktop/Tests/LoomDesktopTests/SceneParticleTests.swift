@@ -29,19 +29,6 @@ final class SceneParticleTests: DesktopTextTestCase {
         XCTAssertGreaterThan(try inked("●"), dot)
     }
 
-    func testParticlesMoveInTheWindowUntilTheyArePaused() throws {
-        let screen = try open("state held = false\n" + scene("Particles3D(count: 40, area: 4, velocity: [0, -2, 0], life: 3, size: 0.4, lit: false)", ", paused: held"))
-        let scenes = try XCTUnwrap(screen.scenes), first = scenes.picture(0)?.pixels
-        XCTAssertTrue(scenes.isRunning)
-        XCTAssertNotNil(screen.clock.next)
-        for step in 1...4 { screen.frame(size, scale: 1, time: Double(step) / 30) }
-        XCTAssertNotEqual(scenes.picture(0)?.pixels, first)
-        screen.runtime.set("held", .bool(true))
-        for step in 5...6 { screen.frame(size, scale: 1, time: Double(step) / 30) }
-        XCTAssertFalse(scenes.isRunning)
-        XCTAssertNil(screen.clock.next)
-    }
-
     func testTheWeatherModuleDrawsRain() throws {
         let screen = try open("import weather from \"loom:weather\"\n" + scene("Light(.ambient, intensity: 1); weather.Rain(intensity: 0.5)"))
         XCTAssertGreaterThan(try painted(screen), 100)

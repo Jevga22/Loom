@@ -18,18 +18,14 @@ public final class LoomKeyframePlayer {
 
     @discardableResult
     public func play(_ event: String, _ arguments: [Value] = [], _ targets: [Target], completion: (() -> Void)? = nil) -> Bool {
-        guard let view, view.handle(event, arguments) else {
-            completion?()
-            return false
-        }
+        guard let view, view.handle(event, arguments) else { completion?(); return false }
         var played = false
         for target in targets {
             guard let layer = target.layer else { continue }
-            if view.mirrorKeyframes(of: target.carrier, onto: layer, flipped: target.flippedParent, holdsLastFrame: target.holdsLastFrame, completion: played ? nil : completion) {
+            if view.playKeyframes(of: target.carrier, onto: layer, flipped: target.flippedParent, holdsLastFrame: target.holdsLastFrame, completion: played ? nil : completion) {
                 played = true
             }
         }
-        view.forgetKeyframeMirrors()
         if !played { completion?() }
         return played
     }

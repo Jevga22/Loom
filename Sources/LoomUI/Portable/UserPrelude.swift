@@ -374,11 +374,10 @@ public final class LoomUserPrelude {
     private func prewarmChildren(of document: Document, opening id: String, host: Host) {
         let token = document.identityToken
         guard locked({ components != nil && !resolved.isSettled(id, document: token) }) else { return }
-        let literals = Self.screenLiterals(in: document)
         let wanted: [String] = locked {
             guard components != nil else { return [] }
             childScans += 1
-            return resolved.startPrewarming(literals, of: id, document: token, entries: entries)
+            return resolved.startPrewarming(document.screenNames, of: id, document: token, entries: entries)
         }
         guard !wanted.isEmpty else { return }
         locked { pending += 1 }
@@ -393,10 +392,6 @@ public final class LoomUserPrelude {
         defer { locked { resolved.finishPrewarming(id) } }
         guard let entry = locked({ entries[id] }) else { return }
         autoreleasepool { _ = retained(id: id, entry: entry, host: host, use: .prewarm(evicting: false)) }
-    }
-
-    static func screenLiterals(in document: Document) -> [String] {
-        screenLiterals(in: document, valid: LoomScreenResolver.isValidScreenId)
     }
 
     private func clear() {

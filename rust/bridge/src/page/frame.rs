@@ -178,7 +178,6 @@ impl Writer {
             }
             self.string(pass.name.as_deref()?)?;
             self.singles(&pass.scale)?;
-            self.singles(pass.arguments.as_flattened())?;
         }
         for blur in &shader.blurs {
             self.blur(blur)?;
@@ -191,7 +190,6 @@ impl Writer {
         self.byte(1)?;
         self.count(instances.len())?;
         for instance in instances.iter() {
-            self.singles(&instance.values)?;
             self.u32(instance.cell.into())?;
             self.byte(instance.glyph.is_some().into())?;
             self.string(instance.glyph.as_deref().unwrap_or_default())?;

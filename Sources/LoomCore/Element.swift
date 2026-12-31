@@ -635,7 +635,6 @@ public final class Element {
     public var insetsLayer: Bool {
         traits & 32 != 0 || traits & 2048 != 0 && !styleValue.vertical && (styleValue.lineWidth == nil || styleValue.linear.isNull)
     }
-    public var roundsLayer: Bool { traits & 64 != 0 }
 
     func alignment(axis: Int) -> Align { Align(storedStyle.align, axis: axis) }
 

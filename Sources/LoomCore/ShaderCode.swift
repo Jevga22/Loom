@@ -37,9 +37,6 @@ public struct LoomShaderInfo: Equatable {
 public enum LoomShaderCode {
     public static let curated: Set<String> = ["identity", "grayscale", "tint", "shimmer", "wave", "pixellate", "mosaic", "ripple", "aurora", "meshGradient", "blob", "glow", "noise", "gradient", "atlas", "quad", "scatter"]
     public static let scattered: Set<String> = ["scatter"]
-    public static let maxUntrustedArgument: Float = 64
-    public static let maxInstances = 512
-    public static let maxAppInstances = 16384
 
     public static func program(_ info: LoomShaderInfo) -> LoomShaderProgram? {
         guard let value = info.program, let program = try? LoomShaderProgram(value: value, name: info.name), program.kind.rawValue == info.kind else { return nil }
@@ -81,23 +78,4 @@ public enum LoomShaderCode {
     }
 
     public static let header = String(program([]).dropLast())
-}
-
-public struct LoomScatterGrid: Equatable {
-    public let columns: Int
-    public let rows: Int
-    public let block: Double
-
-    public var count: Int { columns * rows }
-    public var slot: [Float] { [Float(columns), Float(rows), Float(block), 0] }
-
-    private init?(_ grid: LoomShaderGrid) {
-        guard grid.columns > 0 else { return nil }
-        (columns, rows, block) = (grid.columns, grid.rows, grid.block)
-    }
-
-    public init?(name: String, width: Double, height: Double, block: Double, requestedLimit: Float, trusted: Bool) {
-        guard LoomShaderCode.scattered.contains(name) else { return nil }
-        self.init(loom_shader_scatter(width, height, block, requestedLimit, trusted))
-    }
 }

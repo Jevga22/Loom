@@ -67,8 +67,6 @@ public struct GLTFImportOptions {
 }
 
 public enum GLTFImporter {
-    public static let glbMagic: UInt32 = 0x4654_6C67
-
     public static func isGLB(_ data: Data) -> Bool {
         data.count >= 12 && data.prefix(4).elementsEqual([0x67, 0x6C, 0x54, 0x46])
     }

@@ -42,8 +42,7 @@ fn a_track_slider_has_a_flat_knob_with_a_ring() {
 #[test]
 fn a_click_on_a_padded_slider_follows_its_track() {
     for (option, track) in [("", 200.), (", knob: 20", 180.), (", lineWidth: 3", 200.)] {
-        for right_to_left in [false, true] {
-            let (padding, inset) = if right_to_left { ("h: 25", 25.) } else { ("leading: 40, trailing: 10", 40.) };
+        for (right_to_left, padding, inset) in [(false, "leading: 40, trailing: 10", 40.), (true, "h: 25", 25.), (true, "leading: 40, trailing: 10", 40.)] {
             let source = format!("state v = 50.0\nSlider(value: $v, min: 0, max: 100{option}).padding({padding}).frame(width: 250, height: 22)");
             let mut screen = Screen::open(&source, Surface { right_to_left, ..surface(250., 22.) });
             let start = inset + (200. - track) / 2. + track / 4.;
@@ -117,6 +116,63 @@ fn a_click_follows_a_rotated_track_with_padding_on_one_side() {
     screen.click(x, y);
     let Value::Double(value) = screen.value("v") else { panic!("{:?}", screen.value("v")) };
     assert!(near(value, 25., 0.5), "{value}");
+}
+
+fn value(screen: &Screen) -> f64 {
+    let Value::Double(value) = screen.value("v") else { panic!("{:?}", screen.value("v")) };
+    value
+}
+
+fn reading(slider: &str, right_to_left: bool) -> Screen {
+    let source = format!("state v = 50.0\nVStack(spacing: 10) {{ Slider(value: $v, min: 0, max: 100{slider} }}");
+    Screen::open(&source, Surface { right_to_left, ..surface(200., 20.) })
+}
+
+#[test]
+fn a_click_maps_from_the_leading_end_of_the_reading_direction() {
+    let sized = ").frame(width: 200, height: 20)";
+    for (option, direction, right_to_left, x, expected, accuracy) in [
+        ("", "", true, 50., 75., 0.5),
+        (", lineWidth: 3", "", true, 50., 75., 1.),
+        (", knob: 17", "", true, 8.5 + 183. * 0.25, 75., 1.),
+        ("", "", false, 50., 25., 0.5),
+        ("", ".layoutDirection(.leftToRight)", true, 50., 25., 0.5),
+    ] {
+        let mut screen = reading(&format!("{option}{sized}{direction}"), right_to_left);
+        screen.click(x, 10.);
+        assert!(near(value(&screen), expected, accuracy), "{option}{direction} {right_to_left}: {}", value(&screen));
+    }
+}
+
+#[test]
+fn arrow_keys_move_the_knob_the_way_they_point() {
+    let mut screen = reading(", step: 10).frame(width: 200, height: 20)", true);
+    screen.tab();
+    screen.key("left");
+    assert!(near(value(&screen), 60., 0.001), "{}", value(&screen));
+    screen.key("right");
+    screen.key("right");
+    assert!(near(value(&screen), 40., 0.001), "{}", value(&screen));
+}
+
+#[test]
+fn a_vertical_slider_is_not_mirrored() {
+    let source = "state v = 0.25\nVStack { Slider(v, step: 0.1, vertical: true).frame(width: 30, height: 120) }";
+    let shot = |right_to_left| Screen::open(source, Surface { right_to_left, ..surface(30., 120.) }).picture();
+    assert_eq!(shot(true), shot(false));
+}
+
+#[test]
+fn a_mirrored_slider_leaves_clicks_beside_its_frame_to_the_next_view() {
+    let source = r#"state v = 50.0
+        HStack(spacing: 0) {
+            Rect().frame(width: 60, height: 22).onTap { v = 1 }.id("next")
+            Slider(value: $v, min: 0, max: 100).padding(trailing: 40).frame(width: 200)
+        }"#;
+    let mut screen = Screen::open(source, Surface { right_to_left: true, ..surface(260., 22.) });
+    let next = screen.place("next");
+    screen.click(next.x + 10., next.y + next.height / 2.);
+    assert_eq!(screen.value("v"), Value::Int(1));
 }
 
 fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {

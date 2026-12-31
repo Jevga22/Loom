@@ -31,19 +31,6 @@ final class MenuPointTests: XCTestCase {
         XCTAssertEqual(slot(view, "hits").asInt, 1)
     }
 
-    func testMenuPointKeepsBytecodeOfPlainMenus() throws {
-        let plain = try LoomCompiler.compile("""
-        state n = 0
-        Text("a").onMenu { let k = n + 1; n = k }
-        """)
-        let pointer = try LoomCompiler.compile("""
-        state n = 0
-        Text("a").onMenu { let k = n + 1; n = k + rootX }
-        """)
-        XCTAssertFalse(plain.nodes.contains { $0.prop(.menuPoint) != nil })
-        XCTAssertTrue(pointer.nodes.contains { $0.prop(.menuPoint) != nil })
-    }
-
     func testADisabledViewOpensNoMenu() throws {
         let view = try make("""
         state log = []

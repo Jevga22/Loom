@@ -81,27 +81,6 @@ pub(crate) fn glyph_plan(
     })
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct Grid {
-    columns: usize,
-    rows: usize,
-    block: f64,
-}
-
-impl Grid {
-    pub(crate) fn new(width: f64, height: f64, block: f64, limit: usize) -> Self {
-        let (columns, rows, block) =
-            loom_runtime::display::scatter_dimensions(width, height, block, limit)
-                .unwrap_or_default();
-        Self {
-            columns,
-            rows,
-            block,
-        }
-    }
-}
-
 pub(crate) fn metal_source(build: u64, input: &[u8]) -> LoomBridgeAnswer {
     use loom_compiler::shader;
     use loom_runtime::session::{Input, packet};

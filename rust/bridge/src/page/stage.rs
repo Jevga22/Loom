@@ -1,3 +1,4 @@
+use loom_runtime::display::{Leaf, Playing};
 use super::{LivePage, Output, PageHandle, frame::Writer, host, interaction, library, motion_tests::compiled, open_hosted, queries::query, step};
 use crate::find;
 use loom_motion::{Curve, CurveKind};
@@ -275,6 +276,27 @@ impl Stage {
     pub(super) fn wake(&self) -> Option<f64> {
         let wake = query(self.id, &[Input::Text("frameWake"), Input::Double(self.time)]).unwrap();
         (!wake.is_empty()).then(|| Reply(&wake).number())
+    }
+
+    pub(super) fn due(&self) -> Option<f64> {
+        let wake = query(self.id, &[Input::Text("nextWake"), Input::Double(self.time)]).unwrap();
+        (!wake.is_empty()).then(|| Reply(&wake).number())
+    }
+
+    pub(super) fn drawn_until(&mut self, time: f64, changes: &[(&str, Input<'_>)]) -> Option<f64> {
+        self.draw(time, changes);
+        self.due()
+    }
+
+    /// The first loop that the renderer plays by itself, as it paints it at this time.
+    pub(super) fn played(&self, time: f64) -> Option<Leaf> {
+        self.page(|live| {
+            let scene = live.page.snapshot().unwrap().display.drawing().unwrap();
+            (0..scene.commands.len()).find_map(|at| match scene.playing_at(at) {
+                Some((_, start, Playing::Leaf(leaf))) => leaf.sample(time - start),
+                _ => None,
+            })
+        })
     }
 
     pub(super) fn instance(&self, name: &str) -> u32 {

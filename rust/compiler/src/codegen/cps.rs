@@ -12,6 +12,30 @@ fn here() -> Location {
     Location::default()
 }
 
+fn first_location(statements: &[Stmt]) -> Option<Location> {
+    statements.iter().find_map(|s| match s {
+        Stmt::Assign(_, _, loc)
+        | Stmt::Compound(_, _, _, loc)
+        | Stmt::Toggle(_, loc)
+        | Stmt::Append(_, _, loc)
+        | Stmt::Remove(_, _, loc)
+        | Stmt::SetField(_, _, _, _, loc)
+        | Stmt::SetIndex(_, _, _, loc)
+        | Stmt::Emit(_, _, loc)
+        | Stmt::Timer { loc, .. }
+        | Stmt::CancelTimer(_, loc)
+        | Stmt::Host(_, _, loc)
+        | Stmt::Local { loc, .. }
+        | Stmt::Await { loc, .. }
+        | Stmt::ForEach { loc, .. }
+        | Stmt::TryCatch { loc, .. }
+        | Stmt::CallAction { loc, .. }
+        | Stmt::Return(_, loc) => (loc.line > 0).then_some(*loc),
+        Stmt::Animate(_, body) => first_location(body),
+        Stmt::IfElse(_, then, otherwise) => first_location(then).or_else(|| first_location(otherwise)),
+    })
+}
+
 pub(super) fn needs_cps(stmts: &[Stmt]) -> bool {
     stmts.iter().any(stmt_needs_cps)
 }
@@ -313,23 +337,28 @@ impl Codegen<'_> {
         self.libraries.function(function).is_some_and(|f| f.waits)
     }
 
-    fn reserve_action(&mut self) -> Result<i32> {
+    fn reserve_action(&mut self, loc: Option<Location>) -> Result<i32> {
         if self.generated_action_count >= MAX_GENERATED_ACTIONS {
-            return Err(error(format!("more than {MAX_GENERATED_ACTIONS} generated actions"), None));
+            return Err(error(format!("more than {MAX_GENERATED_ACTIONS} generated actions"), loc));
         }
         self.generated_action_count += 1;
         self.actions.push(Action { ops: vec![], overlap: Overlap::Together });
         Ok(self.actions.len() as i32 - 1)
     }
 
-    fn add_cps_action(&mut self, ops: Vec<ActionOp>, anim_duration: i32) -> Result<i32> {
-        let action = self.reserve_action()?;
+    fn add_cps_action(
+        &mut self,
+        ops: Vec<ActionOp>,
+        anim_duration: i32,
+        loc: Option<Location>,
+    ) -> Result<i32> {
+        let action = self.reserve_action(loc)?;
         self.actions[action as usize] = make_action(ops, anim_duration, Overlap::Together);
         Ok(action)
     }
 
     fn enqueue_action(&mut self, statements: &[Stmt], scope: &Scope, context: CpsContext) -> Result<i32> {
-        let action = self.reserve_action()?;
+        let action = self.reserve_action(first_location(statements))?;
         self.pending_cps.push(CpsWorkItem { action, statements: statements.to_vec(), scope: scope.clone(), context });
         Ok(action)
     }
@@ -342,7 +371,7 @@ impl Codegen<'_> {
             let overlap = if item.action == entry && exclusive { Overlap::Exclusive } else { Overlap::Together };
             let action = make_action(ops.clone(), duration, overlap);
             if item.action == entry && !uses_v7(&action) && ops.iter().any(writes_local) {
-                let body = self.add_cps_action(ops, duration)?;
+                let body = self.add_cps_action(ops, duration, first_location(&item.statements))?;
                 self.actions[entry as usize] =
                     Action { ops: vec![ActionOp::Jump { action: body }], overlap: Overlap::Together };
             } else {
@@ -457,7 +486,7 @@ impl Codegen<'_> {
                     if !mutable { inner.mark_let(name); }
                     if let Some(declared) = declared {
                         inner.set_type(name, Some(declared.clone()));
-                    } else if self.enriches_locals() {
+                    } else if self.checks_types() {
                         let symbol = self.symbol(function, scope.module());
                         if let Some(result) = self.file.function_types.get(&symbol).and_then(|t| t.result.clone()) {
                             inner.set_type(name, Some(result));
@@ -526,6 +555,7 @@ impl Codegen<'_> {
                     return Ok(ops);
                 }
                 Stmt::Return(value, loc) => {
+                    self.compile_tail(tail, &scope, ctx)?;
                     if let Some(e) = value {
                         if ctx.helper_depth == 0 {
                             return Err(error("only functions can return a value", Some(*loc)));
@@ -856,7 +886,7 @@ impl Codegen<'_> {
                 loop_scope.set_type(index, Some(LoomType::Named("int".into())));
             }
         }
-        let header = self.reserve_action()?;
+        let header = self.reserve_action(Some(loc))?;
         let ident = |name: &str| Box::new(Ast::Ident(name.to_owned(), loc));
         let increment = self.expr_ref(
             &Ast::Binary(BinaryOp::Add, ident(&idx_name), Box::new(Ast::Literal(Value::Int(1)))),
@@ -865,6 +895,7 @@ impl Codegen<'_> {
         let step = self.add_cps_action(
             vec![ActionOp::SetLocal { index: idx_slot, expr: increment }, ActionOp::Jump { action: header }],
             ctx.anim_duration,
+            Some(loc),
         )?;
         let mut body_ctx = ctx;
         body_ctx.next_action = step;

@@ -198,20 +198,32 @@ impl<'a> Builder<'a> {
 
     fn gradient_transform(&mut self, links: &[usize], user_space: bool) -> Transform {
         for &link in links {
-            let Some(t) = self.tree[link]
+            let Some(raw) = self.tree[link]
                 .attrs
                 .get(Name::GradientTransform)
-                .and_then(transform::parse)
+                .map(str::to_string)
             else {
                 continue;
             };
-            let outer = self.viewport;
+            let mut font_size = transform::uses_font_units(&raw)
+                .then(|| self.inherited_style(link).font_size);
+            let Some(t) = transform::parse_with_font(
+                &raw,
+                font_size.unwrap_or(self.font_size),
+                self.root_font_size,
+            ) else {
+                continue;
+            };
+            let outer = (self.viewport, self.font_size);
             if !user_space {
                 self.viewport = (1.0, 1.0);
             }
             let p = self.props(link);
+            if p.get(Name::TransformOrigin).is_some_and(transform::uses_font_units) {
+                self.font_size = *font_size.get_or_insert_with(|| self.inherited_style(link).font_size);
+            }
             let result = self.around_origin(t, &p);
-            self.viewport = outer;
+            (self.viewport, self.font_size) = outer;
             return result;
         }
         Transform::IDENTITY
@@ -234,7 +246,7 @@ impl<'a> Builder<'a> {
             if let Some(value) = p
                 .others
                 .get("color-interpolation")
-                .filter(|v| !is_inherit(v))
+                .filter(|v| !is_inherit(v) && keyword(v) != "unset")
             {
                 return keyword(value) == "linearrgb";
             }

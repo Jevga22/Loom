@@ -243,4 +243,13 @@ final class RepeatedComponentTests: XCTestCase {
             }
         }
     }
+
+    func testDebugSymbolsStayOutOfTheBinaryAndEquality() throws {
+        let doc = try LoomCompiler.compile("func fact(k) = k <= 1 ? 1 : k * fact(k - 1)\nText(\"v \\(fact(6))\")")
+        XCTAssertNotNil(doc.symbols)
+        XCTAssertFalse(doc.symbols?.exprs.isEmpty ?? true)
+        let decoded = try Document(data: doc.encoded())
+        XCTAssertNil(decoded.symbols)
+        XCTAssertEqual(decoded, doc)
+    }
 }

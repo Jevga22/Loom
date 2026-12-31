@@ -34,6 +34,7 @@ pub(super) struct DocumentEvents {
 struct LiveScroll {
     identity: InstanceId,
     precise: bool,
+    held: bool,
     offset: f64,
     id: String,
     rest_at: f64,
@@ -569,11 +570,11 @@ impl Page<'_> {
                 .document_events
                 .live_scroll
                 .as_ref()
-                .is_some_and(|live| live.identity == step.identity && live.precise == step.precise);
-            let timeout = if step.precise {
-                Router::TIMEOUT
-            } else {
-                WHEEL_REST
+                .is_some_and(|live| live.identity == step.identity && live.precise == step.precise && live.held == step.held);
+            let timeout = match (step.held, step.precise) {
+                (true, _) => f64::INFINITY,
+                (_, true) => Router::TIMEOUT,
+                _ => WHEEL_REST,
             };
             if !is_same {
                 if let Some(e) = self.layout.live(step.identity) {
@@ -586,6 +587,7 @@ impl Page<'_> {
                 self.document_events.live_scroll = Some(LiveScroll {
                     identity: step.identity,
                     precise: step.precise,
+                    held: step.held,
                     offset: current_start,
                     id: id.clone(),
                     rest_at: step.time + timeout,
@@ -644,7 +646,20 @@ impl Page<'_> {
                 changed |= self.end_live_scroll(step.time, surface, host)?;
             }
         }
+        if self.has_released_bar() {
+            changed |= self.end_live_scroll(surface.now, surface, host)?;
+        }
         Ok(changed)
+    }
+
+    pub(super) fn has_released_bar(&self) -> bool {
+        self.document_events.live_scroll.as_ref().is_some_and(|live| {
+            live.held
+                && !self
+                    .interaction
+                    .as_ref()
+                    .is_some_and(|state| state.controls.holds_bar_of(self.session.instances(), live.identity))
+        })
     }
 
     pub(super) fn follow_document_events(
@@ -691,7 +706,7 @@ impl Page<'_> {
                             .controls
                             .is_settling_edge(page.session.instances(), identity)
                     });
-                    if expired(rest_at) && !settling {
+                    if page.has_released_bar() || expired(rest_at) && !settling {
                         page.end_live_scroll(surface.now, surface, host)?;
                     } else {
                         page.follow_live_scroll(surface.now, true, surface, host)?;

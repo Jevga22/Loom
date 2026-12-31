@@ -213,3 +213,61 @@ fn inserts_deletes_and_moves_keep_keyed_rows_and_update_their_indexes() {
     assert!(kept_page.all(NodeKind::Text).into_iter().all(|at| !kept_page.text(at).ends_with(&format!(":Title {hidden}"))));
     assert_eq!(kept_page.texts(kept_page.row(kept_page.list(), 0))[0], "0:Title 1000");
 }
+
+fn tapped(page: &mut Rows, root: usize) -> Data {
+    let at = page.within(root).into_iter().find(|&at| page.has_tap(at)).unwrap();
+    page.tap(at);
+    page.read("tapped")
+}
+
+fn three(values: [i64; 3]) -> Data {
+    values.map(Data::from).to_vec().into()
+}
+
+#[test]
+fn an_unchanged_rows_actions_see_the_current_outer_locals() {
+    let mut rows = titles(100);
+    let mut page = page(DERIVED, &rows);
+    let row = page.row(page.list(), 7);
+    assert_eq!(tapped(&mut page, row), three([7, 7, 100]));
+    rows[90] = record(90, "Title 90", true);
+    rows[91] = record(91, "Title 91", true);
+    let updates = page.session.row_updates();
+    page.change([("rows", rows.into())]);
+    assert_eq!(page.session.row_updates() - updates, 0);
+    let row = page.row(page.list(), 7);
+    assert_eq!(tapped(&mut page, row), three([7, 7, 98]));
+    assert_eq!(page.texts(row)[0], "7:Title 7");
+}
+
+#[test]
+fn eager_rows_follow_outer_locals_without_reevaluating_unchanged_rows() {
+    let eager = r#"
+state rows = []
+state tapped = nil
+VStack(spacing: 0) {
+    let shown = filter(rows, r => !r.hidden)
+    for row, i in shown key row.key {
+        let label = "\(i):\(row.title)"
+        Text(label).frame(height: 20).id("label_\(row.key)").onTap { tapped = [row.key, i, count(shown)] }
+    }
+}
+"#;
+    let label = |page: &Rows, text: &str| page.all(NodeKind::Text).into_iter().find(|&at| page.text(at) == text);
+    let mut rows = titles(12);
+    let mut page = page(eager, &rows);
+    rows[11] = record(11, "Title 11", true);
+    let updates = page.session.row_updates();
+    page.change([("rows", rows.clone().into())]);
+    assert_eq!(page.session.row_updates() - updates, 0);
+    assert_eq!(label(&page, "11:Title 11"), None);
+    let fourth = label(&page, "4:Title 4").unwrap();
+    assert_eq!(tapped(&mut page, fourth), three([4, 4, 11]));
+
+    rows.swap(1, 6);
+    page.change([("rows", rows.into())]);
+    let texts: Vec<String> = page.all(NodeKind::Text).into_iter().map(|at| page.text(at)).collect();
+    assert_eq!([&texts[1], &texts[4], &texts[6]], ["1:Title 6", "4:Title 4", "6:Title 1"]);
+    let moved = label(&page, "6:Title 1").unwrap();
+    assert_eq!(tapped(&mut page, moved), three([1, 6, 11]));
+}

@@ -64,10 +64,7 @@ public final class LoomShaders {
         return texture
     }()
     private(set) lazy var defaultSampler: MTLSamplerState? = device?.makeSamplerState(descriptor: MTLSamplerDescriptor())
-    private(set) lazy var passBuiltins: LoomShaderChain.Builtins? = {
-        guard let blur = builtinPipeline("loom_pass_blur"), let copy = builtinPipeline("loom_pass_copy") else { return nil }
-        return LoomShaderChain.Builtins(blur: blur, copy: copy)
-    }()
+    private(set) lazy var passBuiltins = ["loom_pass_blur", "loom_pass_copy"].compactMap(builtinPipeline)
     static let internalFunctions: Set<String> = ["loom_pass_blur", "loom_pass_copy", "pass_blur", "pass_copy",
                                                  "canvas_vert", "glass_frag",
                                                  "tint_frag", "rim_frag", "foreground_frag", "glass_frag_sdf", "tint_frag_sdf", "rim_frag_sdf", "foreground_frag_sdf", "gc_vert", "gc_vibrant_frag", "gc_vibrant_off_frag", "gc_soften_frag", "gc_over_frag", "gc_over_p_frag", "gc_group_frag", "gc_displace_native_frag", "gc_mix_frag", "gc_lift_frag", "gc_most_frag", "gc_clip_frag", "loom_glass_diff_frag", "loom_glass_diff_keep_frag", "loom_glass_under_frag", "loom_glass_diff_frag_merged", "loom_glass_diff_keep_frag_merged", "tint_frag_merged", "tint_frag_sdf_merged", "rim_frag_merged", "rim_frag_sdf_merged", "loom_glass_over_frag", "loom_glass_stack_frag",
@@ -193,10 +190,6 @@ public final class LoomShaders {
     }
 
     private lazy var instanceVertex: MTLFunction? = function("loom_instance_vertex")
-
-    package static func pack(_ values: [Value], theme: LoomTheme) -> [Float] {
-        LoomShaderState.pack(values, theme: theme)
-    }
 
     func instancePipeline(_ name: String, library key: Int? = nil, place: String? = nil) -> MTLRenderPipelineState? {
         let cacheKey = (key.map { "\($0):" } ?? "") + "instance:" + name + (place.map { "@" + $0 } ?? "")
@@ -362,26 +355,6 @@ public final class LoomShaders {
             refresh()
             LoomLayerTransaction.commit()
         }
-    }
-
-    public static func renderImage(_ name: String, content: CGImage?, size: CGSize, scale: CGFloat, args: [Value] = [], time: Double = 0, theme: LoomTheme = .light, library: Int? = nil) -> CGImage? {
-        let s = shared
-        guard let queue = s.queue, let pipeline = s.pipeline(name, library: library) else { return nil }
-        let pw = Int((size.width * scale).rounded(.up)), ph = Int((size.height * scale).rounded(.up))
-        guard pw > 0, ph > 0, let target = s.makeTexture(width: pw, height: ph, renderTarget: true) else { return nil }
-        var input: MTLTexture?
-        if let content, let ctx = LoomShaderState.context(pw, ph) {
-            ctx.draw(content, in: CGRect(x: 0, y: 0, width: pw, height: ph))
-            input = s.makeTexture(width: pw, height: ph)
-            if let data = ctx.data { input?.replace(region: MTLRegionMake2D(0, 0, pw, ph), mipmapLevel: 0, withBytes: data, bytesPerRow: ctx.bytesPerRow) }
-        }
-        let packed = LoomShaderState.pack(args, theme: theme)
-        let uniforms = LoomShaderState.uniforms(size: size, scale: scale, time: Float(time), args: packed)
-        let grid = LoomScatterDraw.grid(name, size: size, args: packed, trusted: true)
-        guard let buffer = LoomShaderState.encode(queue: queue, pipeline: pipeline, target: target, uniforms: uniforms, texture: input, grid: grid) else { return nil }
-        buffer.commit()
-        buffer.waitUntilCompleted()
-        return readBack(target)
     }
 }
 
@@ -621,6 +594,23 @@ enum LoomCaptureRenderers {
     }
 }
 
+struct LoomShaderFrame {
+    let run: LoomSceneRun
+    let list: LoomShaderList
+    let programs: [MTLRenderPipelineState]
+    let pictures: [MTLTexture]
+    let samplers: [MTLSamplerState]
+    let bindings: [LoomShaderTexture?]
+    let time: Float
+    let isStill: Bool
+
+    func draw(into target: MTLTexture, in buffer: MTLCommandBuffer) -> Bool {
+        guard run.draw(list, time: time, isStill: isStill, shaders: programs, inputs: pictures, samplers: samplers, into: target, in: buffer) else { return false }
+        if !bindings.isEmpty { buffer.addCompletedHandler { [bindings] _ in withExtendedLifetime(bindings) {} } }
+        return true
+    }
+}
+
 final class LoomShaderState {
     let source = LoomShaderSource()
     private let canvas = LoomShaderSource()
@@ -641,10 +631,8 @@ final class LoomShaderState {
     var name = ""
     var library: Int?
     var budget: Double = 0.008
-    var trusted = false
     private var overBudget = 0
     var soloDraws = 0
-    var args: [Float] = Array(repeating: 0, count: 32)
     private var clock: LoomShaderClockState?
     var fill = false
     var animated = false
@@ -666,11 +654,9 @@ final class LoomShaderState {
     private(set) var passes: [LoomShaderPass] = []
     private(set) var instances: [LoomShaderInstance]?
     private(set) var place: String?
-    private(set) var shownInstances: [[Float]] = []
-    private var instanceRevision = 0
-    private var packedInstances: (revision: Int, buffer: MTLBuffer)?
-    var packedInstanceBuffer: MTLBuffer? { packedInstances?.buffer }
-    private(set) var passSource: LoomPassSource?
+    private(set) var list: LoomShaderList?
+    private var placed: (list: LoomShaderList?, atlas: LoomShaderTexture)?
+    let run = LoomSceneRun(pool: LoomPassTexturePool.shared)
     weak var host: LoomView?
     private static var passUsers = 0
 
@@ -745,47 +731,44 @@ final class LoomShaderState {
         if passUsers == 0 { LoomPassTexturePool.shared.drain() }
     }
 
-    func setPasses(_ new: [LoomShaderPass], curve _: LoomCurve? = nil) {
-        guard new != passes else { return }
-        if passes.isEmpty && !new.isEmpty { LoomShaderState.passUsers += 1 }
-        if !passes.isEmpty && new.isEmpty { LoomShaderState.releasePassUser() }
-        passes = new
+    func setList(_ new: LoomShaderList?, passes: [LoomShaderPass]) {
+        if self.passes.isEmpty && !passes.isEmpty { LoomShaderState.passUsers += 1 }
+        if !self.passes.isEmpty && passes.isEmpty { LoomShaderState.releasePassUser() }
+        guard new != list || passes != self.passes else { return }
+        (list, placed) = (new, nil)
+        self.passes = passes
         if draws > 0 { dynamic = true }
         needsDraw = true
     }
 
-    private func setInstances(_ new: [LoomShaderInstance]?) {
-        guard new != instances else { return }
-        shownInstances = new?.map { $0.values.count == LoomShaderInstance.fieldCount ? $0.values : LoomShaderInstance.defaults } ?? []
-        instances = new
-        instanceRevision &+= 1
-        if draws > 0 { dynamic = true }
-        needsDraw = true
+    private func placedList(_ atlas: LoomShaderTexture?) -> LoomShaderList? {
+        guard let atlas, place == nil, let list, let instances, !instances.isEmpty else { return list }
+        if let placed, placed.atlas === atlas { return placed.list }
+        let whole = LoomAtlasCell(uv: [0, 0, 1, 1], size: (0, 0), offset: (0, 0))
+        let cells = instances.flatMap { (atlas.cell(index: $0.cell, glyph: $0.glyph) ?? whole).floats }
+        placed = (list.placing(cells, count: instances.count), atlas)
+        return placed?.list
     }
 
-    private func instanceBuffer(_ instances: [LoomShaderInstance], atlas: LoomShaderAtlas?) -> MTLBuffer? {
-        let reusable = atlas == nil
-        if reusable, let packedInstances, packedInstances.revision == instanceRevision { return packedInstances.buffer }
-        let buffer = LoomShaderChain.instanceBuffer(LoomShaderInstance.pack(instances, shown: shownInstances, atlas: atlas))
-        packedInstances = reusable ? buffer.map { (instanceRevision, $0) } : nil
-        return buffer
+    func frame(_ programs: [MTLRenderPipelineState], over content: MTLTexture?, time: Float) -> LoomShaderFrame? {
+        let shaders = LoomShaders.shared, bindings = inputs?.bindings ?? []
+        guard let list = placedList(bindings.first ?? nil), let empty = shaders.placeholder, let sampler = shaders.defaultSampler else { return nil }
+        let atlases = (0 ..< 2).map { bindings.indices.contains($0) ? bindings[$0] : nil }
+        return LoomShaderFrame(run: run, list: list, programs: programs, pictures: [content ?? empty] + atlases.map { $0?.texture ?? empty },
+                               samplers: atlases.map { $0?.sampler ?? sampler }, bindings: bindings, time: time, isStill: !animated && !still)
+    }
+
+    func programs(_ shaders: LoomShaders) -> [MTLRenderPipelineState]? {
+        guard let first = instances != nil ? shaders.instancePipeline(name, library: library, place: place) : shaders.pipeline(name, library: library) else { return nil }
+        guard !passes.isEmpty else { return [first] }
+        let names = passes.compactMap(\.name), own = names.compactMap { name in
+            shaders.tripped.contains("\(library ?? 0):\(name)") ? nil : shaders.pipeline(name, library: library)
+        }
+        return shaders.passBuiltins.count == 2 && own.count == names.count ? [first] + shaders.passBuiltins + own : nil
     }
 
     static func context(_ w: Int, _ h: Int) -> CGContext? {
         LoomRasterSpace.context(width: w, height: h)
-    }
-
-    static func pack(_ values: [Value], theme: LoomTheme, space: CGColorSpace = LoomRasterSpace.sRGB, limit: Double = LoomShaderArguments.unlimited) -> [Float] {
-        LoomShaderArguments.packScalars(values, limit: limit) { v in
-            let c = theme.color(ColorRef(v), default: "clear")
-            let comps = (c.converted(to: space, intent: .defaultIntent, options: nil) ?? c).components ?? []
-            if comps.count >= 4 { return SIMD4(Float(comps[0]), Float(comps[1]), Float(comps[2]), Float(comps[3])) }
-            return comps.count == 2 ? SIMD4(Float(comps[0]), Float(comps[0]), Float(comps[0]), Float(comps[1])) : .zero
-        }
-    }
-
-    static func uniforms(size: CGSize, scale: CGFloat, time: Float, args: [Float]) -> [Float] {
-        [Float(size.width), Float(size.height), time, Float(scale)] + args + [Float(scale), Float(scale), Float((size.width * scale).rounded(.up)), Float((size.height * scale).rounded(.up))]
     }
 
     func recordGPUTime(_ seconds: Double) {
@@ -798,23 +781,14 @@ final class LoomShaderState {
 
     var trippedKey: String { "\(library ?? 0):\(name)" }
 
-    func update(_ spec: LoomShaderSpec, theme: LoomTheme, bounded: Bool = false, uniforms: [Float]? = nil, passes: [LoomShaderPass], instances: [LoomShaderInstance]?) {
+    func update(_ spec: LoomShaderSpec, passes: [LoomShaderPass], instances: [LoomShaderInstance]?, list: LoomShaderList?) {
         setClock(LoomShaderClock(spec.clock))
         maxFps = spec.clampedFps
-        let space = spec.fill ? LoomRasterSpace.sRGB : displaySpace
-        setPasses(passes)
-        if spec.place != place {
-            place = spec.place
-            needsDraw = true
-        }
-        setInstances(instances)
-        let packed = uniforms ?? LoomShaderState.pack(spec.args, theme: theme, space: space, limit: LoomShaderArguments.limit(trusted: !bounded, unlimited: true))
-        if spec.name != name || packed != args || spec.fill != fill {
+        setList(list, passes: passes)
+        if spec.name != name || spec.fill != fill || spec.place != place || instances != self.instances {
             if draws > 0 { dynamic = true }
-            name = spec.name
-            args = packed
             if spec.fill != fill { signature = nil }
-            fill = spec.fill
+            (name, fill, place, self.instances, placed) = (spec.name, spec.fill, spec.place, instances, nil)
             needsDraw = true
         }
         if spec.still != still {
@@ -1014,7 +988,7 @@ final class LoomShaderState {
             return
         }
         let s = LoomShaders.shared
-        guard let queue = s.queue, let pipeline = instances != nil ? s.instancePipeline(name, library: library, place: place) : s.pipeline(name, library: library) else {
+        guard let queue = s.queue, let programs = self.programs(s) else {
             owner.endShading()
             return
         }
@@ -1032,67 +1006,18 @@ final class LoomShaderState {
         #else
         let moving = animated
         #endif
+        let time = LoomShaderSpec.seconds(from: shaderTime, still: still, moving: moving)
+        guard let frame = self.frame(programs, over: fill ? nil : texture, time: time), frame.list.width == pw, frame.list.height == ph else { return }
         let continuous = moving && snapshot == nil
         if continuous {
             let metal = self.metal
             if metal.superlayer !== owner { owner.insertSublayer(metal, at: 0) }
             if metal.frame != owner.bounds { metal.frame = owner.bounds }
             if metal.contentsScale != scale { metal.contentsScale = scale }
-            let drawable = CGSize(width: pw, height: ph)
-            if metal.drawableSize != drawable { metal.drawableSize = drawable }
         }
-        let bindings = inputs?.bindings ?? []
-        _ = s.placeholder
-        _ = s.defaultSampler
-        var steps: [LoomShaderChain.Step] = []
-        var builtins: LoomShaderChain.Builtins?
-        if !passes.isEmpty {
-            guard let resolved = LoomShaderChain.resolve(passes, library: library), let b = s.passBuiltins else {
-                owner.endShading()
-                return
-            }
-            steps = resolved
-            builtins = b
-        }
-        let time = LoomShaderSpec.seconds(from: shaderTime, still: still, moving: moving)
-        let shaderArgs = args
-        let uniforms = LoomShaderState.uniforms(size: size, scale: scale, time: time, args: shaderArgs)
-        let ownContent = fill ? nil : texture
-        let grid = LoomScatterDraw.grid(name, size: size, args: shaderArgs, trusted: trusted)
-        let first: (MTLCommandBuffer, MTLTexture) -> Bool
-        if let instances {
-            let packed = instanceBuffer(instances, atlas: bindings.first ?? nil)
-            let count = instances.count
-            first = { buffer, target in
-                guard let packed else { return false }
-                return LoomShaderChain.drawInstances(buffer, pipeline, into: target, uniforms: LoomShaderChain.uniforms(size: size, scale: scale, time: time, args: shaderArgs, contentScale: scale, sourceScale: scale, target: target), instances: packed, count: count, inputs: bindings)
-            }
-        } else {
-            first = { buffer, target in
-                LoomShaderChain.draw(buffer, pipeline, into: target, uniforms: LoomShaderChain.uniforms(size: size, scale: scale, time: time, args: shaderArgs, contentScale: scale, sourceScale: scale, target: target), content: ownContent, source: ownContent, inputs: bindings, grid: grid)
-            }
-        }
-        let plain = builtins == nil && instances == nil
-        var cachedSource: (cache: LoomPassSource, key: Int)?
-        if builtins != nil, instances == nil, fill, !animated, !still, bindings.allSatisfy({ $0 == nil }) {
-            var key = Hasher()
-            key.combine(name)
-            key.combine(library)
-            key.combine(shaderArgs)
-            key.combine(pw)
-            key.combine(ph)
-            key.combine(Double(size.width))
-            key.combine(Double(size.height))
-            key.combine(Double(scale))
-            let cache = passSource ?? LoomPassSource()
-            passSource = cache
-            cachedSource = (cache, key.finalize())
-        } else if passSource != nil {
-            passSource = nil
-        }
-        let encode: (MTLTexture) -> MTLCommandBuffer? = { target in
-            if plain { return LoomShaderState.encode(queue: queue, pipeline: pipeline, target: target, uniforms: uniforms, texture: ownContent, inputs: bindings, viewport: (pw, ph), grid: grid) }
-            return LoomShaderChain.encode(queue: queue, builtins: builtins, target: target, size: size, scale: scale, time: time, source: ownContent, inputs: bindings, steps: steps, cachedSource: cachedSource, first: first)
+        let plain = passes.isEmpty && instances == nil
+        let encode = { (target: MTLTexture) -> MTLCommandBuffer? in
+            queue.makeCommandBuffer().flatMap { frame.draw(into: target, in: $0) ? $0 : nil }
         }
         if let snapshot {
             guard let (surface, target) = LoomShaders.shared.makeStillTarget(width: pw, height: ph, space: drawSpace.copyPropertyList()), let buffer = encode(target) else { return }
@@ -1114,7 +1039,8 @@ final class LoomShaderState {
             }
             framesInFlight += 1
             LoomShaderTicker.shared.wake()
-            let layer = metal
+            let layer = metal, drawable = CGSize(width: pw, height: ph)
+            if layer.drawableSize != drawable { layer.drawableSize = drawable }
             let counts = shown == 0
             LoomShaderState.renderQueue.async { [weak self] in
                 if let next = layer.nextDrawable(), let buffer = encode(next.texture) {
@@ -1129,23 +1055,23 @@ final class LoomShaderState {
                 DispatchQueue.main.async { self?.framesInFlight -= 1 }
             }
         } else {
-            guard let frame = frames.next(width: pw, height: ph, space: drawSpace, resizable: plain) else {
+            guard let next = frames.next(width: pw, height: ph, space: drawSpace, resizable: plain) else {
                 skippedFrames += 1
                 retryDraw()
                 return
             }
             let show = { [self] in
                 dropStill()
-                frames.show(frame.index)
-                showFrame(frame.surface, owner: owner, scale: scale, visible: CGRect(x: 0, y: 0, width: CGFloat(pw) / CGFloat(frame.texture.width), height: CGFloat(ph) / CGFloat(frame.texture.height)))
+                frames.show(next.index)
+                showFrame(next.surface, owner: owner, scale: scale, visible: CGRect(x: 0, y: 0, width: CGFloat(pw) / CGFloat(next.texture.width), height: CGFloat(ph) / CGFloat(next.texture.height)))
                 shown += 1
             }
             if soloDraws > 0 { soloDraws -= 1 }
             if plain, soloDraws == 0, !usesManualClock, let batch = LoomShaders.batch, let buffer = batch.commandBuffer(from: queue) {
-                guard LoomShaderState.encode(into: buffer, pipeline: pipeline, target: frame.texture, uniforms: uniforms, texture: ownContent, inputs: bindings, viewport: (pw, ph), grid: grid) else { return }
+                guard frame.draw(into: next.texture, in: buffer) else { return }
                 batch.add(self, show: show)
             } else {
-                guard let buffer = encode(frame.texture) else { return }
+                guard let buffer = encode(next.texture) else { return }
                 observeGPUTime(buffer)
                 buffer.commit()
                 if usesManualClock { buffer.waitUntilCompleted() }
@@ -1237,9 +1163,8 @@ final class LoomShaderState {
         guard let owner else { return false }
         let shared = inputs?.bindings.allSatisfy { $0 == nil } != false
         var key = Hasher()
-        key.combine(name); key.combine(library); key.combine(args)
-        key.combine(passes); key.combine(shownInstances)
-        key.combine(width); key.combine(height); key.combine(scale)
+        key.combine(name); key.combine(library); key.combine(place)
+        key.combine(passes); key.combine(list); key.combine(scale)
         let wanted = key.finalize()
         if shared, stillKey == wanted, stillLayer.contents != nil {
             attach(stillLayer, to: owner, scale: scale)
@@ -1277,17 +1202,6 @@ final class LoomShaderState {
     }
 
     static let renderQueue = DispatchQueue(label: "loom.shader.render", qos: .userInteractive)
-
-    static func encode(queue: MTLCommandQueue, pipeline: MTLRenderPipelineState, target: MTLTexture, uniforms: [Float], texture: MTLTexture?, inputs: [LoomShaderTexture?] = [], viewport: (width: Int, height: Int)? = nil, grid: LoomScatterGrid? = nil) -> MTLCommandBuffer? {
-        guard let buffer = queue.makeCommandBuffer(), encode(into: buffer, pipeline: pipeline, target: target, uniforms: uniforms, texture: texture, inputs: inputs, viewport: viewport, grid: grid) else { return nil }
-        return buffer
-    }
-
-    static func encode(into buffer: MTLCommandBuffer, pipeline: MTLRenderPipelineState, target: MTLTexture, uniforms: [Float], texture: MTLTexture?, inputs: [LoomShaderTexture?], viewport: (width: Int, height: Int)?, grid: LoomScatterGrid?) -> Bool {
-        guard LoomShaderChain.draw(buffer, pipeline, into: target, uniforms: uniforms, content: texture, source: texture, inputs: inputs, viewport: viewport, grid: grid) else { return false }
-        if inputs.contains(where: { $0 != nil }) { buffer.addCompletedHandler { _ in withExtendedLifetime(inputs) {} } }
-        return true
-    }
 
     func observeGPUTime(_ buffer: MTLCommandBuffer) {
         if #available(macOS 10.15, *) {
@@ -1391,7 +1305,7 @@ extension LoomShaderHost {
         return (shadedFrameInRoot(owner, frame: owner.bounds).map { CGRect(origin: CGPoint(x: $0.minX + r.minX, y: $0.minY + r.minY), size: r.size) }) ?? owner.convert(r, to: root)
     }
 
-    func bindShader(_ l: LoomLayer, _ kind: NodeKind, _ v: Value, packed: [Float]? = nil, passes: [LoomShaderPass], instances: [LoomShaderInstance]?) {
+    func bindShader(_ l: LoomLayer, _ kind: NodeKind, _ v: Value, passes: [LoomShaderPass], instances: [LoomShaderInstance]?, list: LoomShaderList?) {
         guard v != .null else { return l.endShading() }
         let spec = LoomShaderSpec(v), name = spec.name, trusted = trust == .app
         let library = trusted || portableShaders.contains(name) ? shaderLibrary : nil
@@ -1415,9 +1329,8 @@ extension LoomShaderHost {
             s.invalidateInputs()
         }
         s.budget = trusted ? 0.008 : 0.002
-        s.trusted = trusted
         s.host = hostView as? LoomView; s.shaderHost = self
-        s.update(spec, theme: theme, bounded: !trusted, uniforms: trusted ? packed : nil, passes: passes, instances: instances)
+        s.update(spec, passes: passes, instances: instances, list: list)
     }
 }
 

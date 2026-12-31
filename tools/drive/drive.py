@@ -11,26 +11,20 @@ import tempfile
 import threading
 
 
-programs = {
-    "LoomDesktop": ("LOOM_DESKTOP", ("desktop/dist/LoomDesktop", "desktop/.build/release", "desktop/.build/debug"),
-                    "Devkit/desktop/package.sh"),
-    "loom-tools": ("LOOM_TOOLS", ("gpui/target/release", "gpui/target/debug"),
-                   "cargo build --release --manifest-path Devkit/gpui/Cargo.toml --features desktop-tools --bin loom-tools"),
-}
-
-
-def binary(program="LoomDesktop"):
-    variable, folders, build = programs[program]
-    if os.getenv(variable):
-        return Path(os.environ[variable]).resolve(strict=True)
-    name = program + ".exe" if os.name == "nt" else program
-    for folder in folders:
-        file = Path(__file__).resolve().parents[2] / "Devkit" / folder / name
+def binary():
+    if os.getenv("LOOM_TOOLS"):
+        return Path(os.environ["LOOM_TOOLS"]).resolve(strict=True)
+    name = "loom-tools.exe" if os.name == "nt" else "loom-tools"
+    target = Path(__file__).resolve().parents[2] / "Devkit/gpui/target"
+    for profile in ("release", "debug"):
+        file = target / profile / name
         if file.is_file():
             return file
     if shutil.which(name):
         return shutil.which(name)
-    raise ValueError(f"Build {program} with {build} or set {variable} to its executable")
+    raise ValueError("Build loom-tools with cargo build --release --manifest-path "
+                     "Devkit/gpui/Cargo.toml --features desktop-tools --bin loom-tools "
+                     "or set LOOM_TOOLS to its executable")
 
 
 escaped = {code: f"\\u{code:04x}" for code in (0x85, *range(0x2028, 0x202f), *range(0x2066, 0x206a))}
@@ -177,7 +171,7 @@ class Session:
         self.process.stdin.flush()
         line = self.process.stdout.readline()
         if not line:
-            raise ValueError("LoomDesktop stopped before replying")
+            raise ValueError("loom-tools stopped before replying")
         report = decode(line)
         self.sample = report.get("sample", {})
         self.frames = report.get("frames", [])
@@ -291,7 +285,7 @@ def drive(command, setup, steps, frames=False, focus=None, motion=None, replay=N
                                           if item not in initial and item not in report["findings"])
             process.stdin.close()
             if process.wait():
-                raise ValueError("LoomDesktop could not finish this page")
+                raise ValueError("loom-tools could not finish this page")
             return report
         finally:
             try:
@@ -440,7 +434,7 @@ def run(args, host, temp):
         setup["reducedMotion"] = True
     if not isinstance(args.steps, list) or len(args.steps) > 100:
         raise ValueError("--steps expects at most 100 actions")
-    command = [binary("loom-tools" if args.check else "LoomDesktop"), file.resolve(),
+    command = [binary(), file.resolve(),
                "--check" if args.check else "--drive", "--scale", str(args.scale), *extra]
     if args.case:
         command += ["--scenario", args.case]

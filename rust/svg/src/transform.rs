@@ -42,8 +42,20 @@ fn length_unit(scanner: &mut Scanner, font_size: f64, root_font_size: f64) -> f6
     scanner.unit(&length_units)
 }
 
-pub(crate) fn parse(raw: &str) -> Option<Transform> {
-    parse_with_context(raw, 16.0, 16.0, None)
+#[cfg(test)]
+fn parse(raw: &str) -> Option<Transform> {
+    parse_with_font(raw, 16.0, 16.0)
+}
+
+pub(crate) fn uses_font_units(raw: &str) -> bool {
+    raw.as_bytes().windows(2).any(|w| {
+        w[0].eq_ignore_ascii_case(&b'e')
+            && (w[1].eq_ignore_ascii_case(&b'm') || w[1].eq_ignore_ascii_case(&b'x'))
+    })
+}
+
+pub(crate) fn parse_with_font(raw: &str, font_size: f64, root_font_size: f64) -> Option<Transform> {
+    parse_with_context(raw, font_size, root_font_size, None)
 }
 
 fn parse_with_context(
@@ -306,6 +318,48 @@ mod tests {
         let svg = "<svg viewBox='0 0 100 100'><rect width='5' height='5' style='font-size:30px;transform:translate(1em)'/></svg>";
         let v = crate::compile(svg, &crate::Limits::APP).unwrap().vector;
         assert_eq!(v.transforms[4], 30.0);
+    }
+
+    #[test]
+    fn gradient_and_pattern_transforms_use_server_font_size() {
+        let gradient = "<svg viewBox='0 0 100 100' font-size='20'><defs font-size='30'><linearGradient id='g' gradientUnits='userSpaceOnUse' gradientTransform='translate(1em, 1rem)'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='40' height='40' font-size='10' fill='url(#g)'/></svg>";
+        let v = crate::compile(gradient, &crate::Limits::APP).unwrap().vector;
+        let gt = v.transform(v.gradients[0].transform);
+        assert_eq!((gt.tx, gt.ty), (30.0, 20.0));
+
+        let gradient_origin = "<svg viewBox='0 0 100 100' font-size='20'><defs><linearGradient id='g' font-size='24' gradientUnits='userSpaceOnUse' gradientTransform='scale(2)' transform-origin='1em 1rem'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='40' height='40' font-size='10' fill='url(#g)'/></svg>";
+        let v = crate::compile(gradient_origin, &crate::Limits::APP).unwrap().vector;
+        let gt = v.transform(v.gradients[0].transform);
+        assert_eq!((gt.tx, gt.ty), (-24.0, -20.0));
+
+        let radial = "<svg viewBox='0 0 100 100' font-size='20'><defs><radialGradient id='g' font-size='26' gradientUnits='userSpaceOnUse' gradientTransform='translate(2ex, 1rem)'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='40' height='40' font-size='10' fill='url(#g)'/></svg>";
+        let v = crate::compile(radial, &crate::Limits::APP).unwrap().vector;
+        let gt = v.transform(v.gradients[0].transform);
+        assert_eq!((gt.tx, gt.ty), (26.0, 20.0));
+
+        let chained = "<svg viewBox='0 0 100 100' font-size='20'><defs><linearGradient id='base' font-size='32' gradientTransform='translate(1em, 1rem)'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient><linearGradient id='derived' font-size='12' href='#base' gradientUnits='userSpaceOnUse'/></defs><rect width='40' height='40' font-size='8' fill='url(#derived)'/></svg>";
+        let v = crate::compile(chained, &crate::Limits::APP).unwrap().vector;
+        let gt = v.transform(v.gradients[0].transform);
+        assert_eq!((gt.tx, gt.ty), (32.0, 20.0));
+
+        let pattern = "<svg viewBox='0 0 100 100' font-size='20'><defs font-size='30'><pattern id='p' patternUnits='userSpaceOnUse' width='10' height='10' patternTransform='translate(1em, 1rem)'><rect width='5' height='5' fill='red'/></pattern></defs><rect width='100' height='100' font-size='10' fill='url(#p)'/></svg>";
+        let v = crate::compile(pattern, &crate::Limits::APP).unwrap().vector;
+        let first_tile = v
+            .nodes
+            .iter()
+            .filter(|n| n.group && n.transform >= 0)
+            .map(|n| v.transform(n.transform))
+            .next()
+            .unwrap();
+        let rem_x = ((first_tile.tx - 30.0) / 10.0).round() * 10.0;
+        let rem_y = ((first_tile.ty - 20.0) / 10.0).round() * 10.0;
+        assert_eq!((first_tile.tx - rem_x, first_tile.ty - rem_y), (30.0, 20.0));
+
+        let pattern_origin = "<svg viewBox='0 0 100 100' font-size='20'><defs><pattern id='p' font-size='24' patternUnits='userSpaceOnUse' width='10' height='10' patternTransform='scale(2)' transform-origin='1em 1rem'><rect width='5' height='5' fill='red'/></pattern></defs><rect width='40' height='40' font-size='10' fill='url(#p)'/></svg>";
+        let v = crate::compile(pattern_origin, &crate::Limits::APP).unwrap().vector;
+        let expected_pattern_origin = "<svg viewBox='0 0 100 100' font-size='20'><defs><pattern id='p' patternUnits='userSpaceOnUse' width='10' height='10' patternTransform='scale(2)' transform-origin='24 20'><rect width='5' height='5' fill='red'/></pattern></defs><rect width='40' height='40' font-size='10' fill='url(#p)'/></svg>";
+        let expected = crate::compile(expected_pattern_origin, &crate::Limits::APP).unwrap().vector;
+        assert_eq!(v.encoded(), expected.encoded());
     }
 
     fn rect_transforms(attributes: &str) -> Vec<f32> {

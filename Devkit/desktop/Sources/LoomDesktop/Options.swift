@@ -11,18 +11,6 @@ struct Options {
         case click(Double, Double), tap(String), select(CGPoint, CGPoint, clicks: UInt32), menu(Double, Double), hover(Double, Double), scroll(Double, Double, Double, Double), swipe(Double, Double, Double), pinch(Double, Double, Double), type(String), key(String), keyDown(String), keyUp(String), preedit(String, UInt32, UInt32), commit(String), files(Double, Double, [String], released: Bool), mouse(UInt32, Double, Double), wait(Double), handle(String, [Value]), fill(String, String), scrollFirst(Double)
     }
 
-    #if LOOM_CAPTURE && LOOM_PORTABLE
-    static let testUsage = """
-
-           LoomDesktop screen.loom --drive [--scenario name] [--prelude prelude.loom] [--strings file.strings] [--scale n]
-           LoomDesktop screen.loom --query "kind=text and truncated" [--scenario name] [--prelude prelude.loom] [--width n] [--tokens n]
-           LoomDesktop screen.loom --previews '<JSON variants>' [--out out.png] [--prelude prelude.loom]
-           LoomDesktop --previews '<JSON variants>' --component name --contracts contracts.json [--out out.png] [--prelude prelude.loom]
-    """
-    #else
-    static let testUsage = ""
-    #endif
-
     private static let modelsUsage = " [--models file.json]"
 
     #if LOOM_PORTABLE
@@ -45,16 +33,9 @@ struct Options {
                        [--select x,y,x,y,clicks] [--swipe x,y,dx] [--pinch x,y,scale] [--wait seconds] [--glass gpui|flat]
                        [--mouse-down x,y] [--mouse-drag x,y] [--mouse-up x,y]
 
-    """ + testUsage + spellUsage
+    """ + spellUsage
 
     let screen: URL?
-    var drive = false
-    var query: String?
-    var checkData: [String]?
-    var tokens: Int?
-    var component: String?, previews: String?
-    var contracts: URL?, out: URL?
-    var width: Double?
     var mock: URL?, prelude: URL?, theme: URL?
     var scenario: String?
     private var screenThemeName: String?, explicitThemeName: String?
@@ -97,7 +78,7 @@ struct Options {
         explicitThemeName ?? (mockTheme == "dark" ? "Night" : mockTheme == "light" ? "Day" : screenThemeName ?? (mockTheme == nil && systemIsDark ? "Night" : "Day"))
     }
 
-    var followsSystem: Bool { shot == nil && !drive && query == nil && previews == nil }
+    var followsSystem: Bool { shot == nil }
 
     struct Defaults: Decodable {
         let title: String?, mock: String?, scenario: String?, theme: String?, background: String?
@@ -120,10 +101,6 @@ struct Options {
                 return value
             }
         }
-        func once<T>(_ old: T?, _ value: T, _ argument: String, _ noun: String) throws -> T {
-            guard old == nil else { throw Failure("\(argument) takes one \(noun)") }
-            return value
-        }
         while let argument = rest.popFirst() {
             guard argument.hasPrefix("--") else {
                 guard screen == nil else { throw Failure("one screen only\n" + Self.usage) }
@@ -138,29 +115,11 @@ struct Options {
             seenOptions.append(argument)
             switch argument {
             case "--fixture": isFixture = true; continue
-            #if LOOM_CAPTURE && LOOM_PORTABLE
-            case "--drive": drive = true; continue
-            #endif
             default: break
             }
 
             guard let value = rest.popFirst() else { throw Failure("\(argument) needs a value\n" + Self.usage) }
             switch argument {
-            #if LOOM_CAPTURE && LOOM_PORTABLE
-            case "--query": query = try once(query, value, argument, "predicate")
-            case "--component": component = try once(component, value, argument, "name")
-            case "--previews": previews = try once(previews, value, argument, "JSON value or path")
-            case "--contracts": contracts = try once(contracts, URL(fileURLWithPath: value), argument, "path")
-            case "--out": out = try once(out, URL(fileURLWithPath: value), argument, "path")
-            case "--width":
-                let value = try numbers(value, 1, argument)[0]
-                guard (1...4096).contains(value) else { throw Failure("--width must be 1...4096") }
-                width = value
-            case "--tokens":
-                guard let count = Int(value), count > 0 else { throw Failure("--tokens needs a positive integer") }
-                tokens = count
-            #endif
-            case "--data": checkData = value.split(separator: ",").map(String.init)
             case "--mock": mock = URL(fileURLWithPath: value)
             case "--prelude": prelude = URL(fileURLWithPath: value)
             case "--scenario": scenario = value
@@ -236,40 +195,6 @@ struct Options {
             self.screen = nil
             return
         }
-        if previews != nil {
-            if let otherOption = seenOptions.first(where: { !["--previews", "--out", "--prelude", "--component", "--contracts"].contains($0) }) {
-                throw Failure("--previews cannot be combined with \(otherOption)")
-            }
-            if contracts != nil || component != nil {
-                guard contracts != nil, component != nil else { throw Failure("--component with --previews requires --contracts") }
-                guard screen == nil else { throw Failure("--previews takes a screen or --component, not both") }
-                self.screen = nil
-                return
-            }
-            guard screen != nil else { throw Failure("--previews requires a screen or --component with --contracts") }
-        }
-        guard component == nil else { throw Failure("--component requires --previews") }
-        guard contracts == nil else { throw Failure("--contracts requires --previews") }
-        guard out == nil || previews != nil || drive else { throw Failure("--out requires --previews") }
-        let toolMode = drive || query != nil || previews != nil
-        if checkData != nil, !drive {
-            throw Failure("--data requires --drive")
-        } else if toolMode, previews == nil {
-            let modes: [(String, [String])] = [
-                ("--drive", ["--data", "--out", "--strings", "--scale", "--theme", "--icons", "--media"]),
-                ("--query", ["--width", "--tokens"])
-            ]
-            for (mode, flags) in modes where seenOptions.contains(mode) {
-                if let other = seenOptions.first(where: { !([mode, "--prelude", "--scenario"] + flags).contains($0) }) {
-                    throw Failure("\(mode) cannot be combined with \(other)")
-                }
-                guard screen != nil else { throw Failure("\(mode) requires a screen") }
-            }
-            if drive, !(0.5...4).contains(scale) { throw Failure("--scale must be 0.5...4") }
-        } else if previews == nil {
-            guard tokens == nil else { throw Failure("--tokens requires --query") }
-            guard width == nil else { throw Failure("--width requires --query") }
-        }
         if element != nil, shot == nil { throw Failure("--element needs --shot") }
         if tree != nil, shot == nil { throw Failure("--tree needs --shot") }
         #if LOOM_PORTABLE
@@ -295,7 +220,7 @@ struct Options {
         }
         let beside = file.deletingPathExtension().appendingPathExtension("mock.json")
         let shared = folder.appendingPathComponent("desktop.json")
-        if !toolMode, let own = try Self.defaults(shared)[file.deletingPathExtension().lastPathComponent] {
+        if let own = try Self.defaults(shared)[file.deletingPathExtension().lastPathComponent] {
             title = own.title
             if mock == nil {
                 if let name = own.mock, scenario == nil { mock = folder.appendingPathComponent(name) }
@@ -305,9 +230,7 @@ struct Options {
             if theme == nil, explicitThemeName == nil, let name = own.theme { screenThemeName = name }
             if size == nil, let width = own.width, let height = own.height { size = CGSize(width: width, height: height) }
         }
-        if !toolMode {
-            for file in [beside, file.deletingPathExtension().appendingPathExtension("mock.loom")] where mock == nil && FileManager.default.fileExists(atPath: file.path) { mock = file }
-        }
+        for file in [beside, file.deletingPathExtension().appendingPathExtension("mock.loom")] where mock == nil && FileManager.default.fileExists(atPath: file.path) { mock = file }
         prelude = prelude ?? find("prelude/prelude.loom") ?? find("prelude.loom")
         theme = theme ?? find("theme/themes.json")
         icons = icons ?? find("icons") ?? find("icons.lvt")

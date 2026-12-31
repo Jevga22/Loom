@@ -232,14 +232,14 @@ private extension LoomMacDisplay {
         }
         detachInline = { ($0 as? LoomInlineEmoji)?.removeAll() }
         bindDeferredPaint = { TextRasterizer.shared.bindDeferred($0, to: $1) }
-        blurLayer = { radius, scale, rect, flags, contentsScale in
+        blurLayer = { radius, scale, rect, flags, contentsScale, list in
             let layer = LoomLayer(), within = rect.isEmpty ? nil : SIMD4<Float>(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height))
             layer.contentsScale = contentsScale
             let shader = layer.beginShading()
             shader.name = "identity"; shader.software = LoomShaders.softwarePasses
-            let pass = LoomShaderPass(name: nil, radius: Float(radius.width), radiusY: Float(radius.height), args: [],
+            let pass = LoomShaderPass(name: nil, radius: Float(radius.width), radiusY: Float(radius.height),
                                       scale: Float(scale.width), scaleY: Float(scale.height), extendsEdges: flags & 1 != 0, within: within, linearLight: flags & 2 != 0)
-            shader.setPasses([pass], curve: nil)
+            shader.setList(list, passes: [pass])
             return layer
         }
         var inputs: [LoomShaderState] = []
@@ -277,6 +277,35 @@ private final class ArrivingPicture {
         }
     }
     deinit { request.cancel() }
+}
+
+extension LoomPageLayers {
+    static func pressPane(_ layer: CALayer, _ scale: CGFloat, _ dx: CGFloat, _ dy: CGFloat) {
+        guard let pane = layer as? LoomLayer, let tier = pane.surface?.hostedGlass?.group else { return }
+        var transform = CATransform3DMakeScale(scale, scale, 1)
+        (transform.m41, transform.m42) = (dx, dy)
+        LoomGlassMemberPress.apply(to: pane, in: tier, transform: transform, spring: .pressScale)
+    }
+
+    func pageSurface(_ rows: [LoomElementRow], _ frame: CGRect, group: Bool, scale: CGFloat, reusing previous: LoomLayer? = nil) -> LoomLayer? {
+        guard let row = rows.first else { return nil }
+        var style = Style()
+        for (key, value) in row.properties where key == .backdrop || key == .corners || key == .cornerRadius || key == .pathData || key == .glassGroup || key == .clip || key == .mask { style.apply(key, value) }
+        let descriptor = LoomBackdropStyle(style), layer = previous ?? LoomLayer()
+        layer.bounds.size = frame.size
+        if group {
+            applyGlassGroup(layer, spacing: descriptor.glassGroup)
+            return layer
+        }
+        let corners = LoomCornerRadii(descriptor.corners, fallback: descriptor.cornerRadius)
+        layer.cornerRadius = min(corners?.uniform ?? descriptor.cornerRadius, min(frame.width, frame.height) / 2)
+        layer.setMaskedCorners(corners?.maskedCorners ?? LoomCornerRadii.all)
+        layer.setCornerCurve(continuous: corners?.continuous == true)
+        layer.contentsScale = scale
+        layer.masksToBounds = style.clip
+        applyBackdropSurface(layer, descriptor)
+        return layer
+    }
 }
 
 final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
@@ -637,14 +666,9 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
             self?.raiseThumb(in: host, LoomLensPlan(flags: flags, frame: frame, progress: progress, scale: scale,
                                                     renderBounds: bounds, maskBounds: mask, cornerRadius: cornerRadius))
         }
-        display.glassPress = { layer, scale, dx, dy in
-            guard let pane = layer as? LoomLayer, let tier = pane.surface?.hostedGlass?.group else { return }
-            var transform = CATransform3DMakeScale(scale, scale, 1)
-            (transform.m41, transform.m42) = (dx, dy)
-            LoomGlassMemberPress.apply(to: pane, in: tier, transform: transform, spring: .pressScale)
-        }
-        display.resourceContent = { [weak self] kind, identity, instance, frame, textFlags in self?.resource(kind, identity, instance, frame, textFlags) }
-        display.resourceLayer = { [weak self] _, _, _, name, _, _ in self?.view.rowIcons[name]?.holder ?? CALayer() }
+        display.glassPress = LoomPageLayers.pressPane
+        display.resourceContent = { [weak self] kind, identity, instance, frame, textFlags, shader in self?.resource(kind, identity, instance, frame, textFlags, shader) }
+        display.resourceLayer = { [weak self] _, _, _, name, _, _, _ in self?.view.rowIcons[name]?.holder ?? CALayer() }
         display.mediaOpacity = { [weak self] layer, own, shown, sampled in
             guard let self, let field = layer as? FieldLayer, field.hosted == nil, let element = field.owner,
                   field.mediaLevel != shown || element.style.opacity != own || sampled != own else { return }
@@ -732,14 +756,14 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     }
 
     private let keptSpans = LoomRustSpans()
-    fileprivate static func directLeaf(_ pipeline: LoomPipeline, page: LoomRustPage? = nil, _ kind: LoomMacResource, _ s: borrowing Style, _ font: FontSpec, _ foreground: ColorRef?, _ size: CGSize, _ textFlags: UInt32, slides: @autoclosure () -> Bool) -> Any? {
-        let text = pipeline.textSystem, scale = text.scale, theme = text.theme
+    static func directLeaf(_ text: TextSystem, _ renderer: LoomPageLayers, page: LoomRustPage? = nil, _ kind: LoomMacResource, _ s: borrowing Style, _ font: FontSpec, _ foreground: ColorRef?, _ size: CGSize, _ textFlags: UInt32, slides: @autoclosure () -> Bool) -> Any? {
+        let scale = text.scale, theme = text.theme
         if kind == .text {
             guard s.isDirectText else { return nil }
-            let color = theme.color(foreground, default: "text"), revealed = textFlags & 1 != 0, space = pipeline.renderer.space
+            let color = theme.color(foreground, default: "text"), revealed = textFlags & 1 != 0, space = renderer.space
             let entry = page?.isLive != false || s.pushesContent || s.keepsShownText ? nil : page?.openingText(text.key(s, font: font, foreground: foreground))
             func paint(_ image: CGImage?, _ gravity: CALayerContentsGravity) -> Any { LoomMacPaintImage(image, scale, gravity, false, ImageLayer.fullCenter, true) }
-            if textFlags & 16 == 0, let hit = entry?.raster, hit.size == size, hit.scale == scale, hit.color == color, hit.image.colorSpace == space, (!TextLayer.drawsIntoStores || pipeline.renderer.prefersSharedTextRasters), !LoomRasterSpace.isChromatic(color) { return paint(hit.image, hit.gravity) }
+            if textFlags & 16 == 0, let hit = entry?.raster, hit.size == size, hit.scale == scale, hit.color == color, hit.image.colorSpace == space, (!TextLayer.drawsIntoStores || renderer.prefersSharedTextRasters), !LoomRasterSpace.isChromatic(color) { return paint(hit.image, hit.gravity) }
             let box = entry.flatMap { text.reuse($0.boxes, maxWidth: size.width) } ?? text.box(s, font: font, foreground: foreground, maxWidth: size.width)
             entry?.keep(box)
             guard TextRasterizer.tallBitmap(size: size, scale: scale, outset: box.outset) == nil else { return nil }
@@ -754,7 +778,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
                     }
                 } else { ink = paint }
                 guard keepsText || !box.emojis.isEmpty || !box.spoilers.isEmpty && !revealed else { return ink }
-                return LoomMacTextMedia(ink, box.size, box.key.smooth && box.key.host == nil) { [weak renderer = pipeline.renderer] layer, kept, origin in
+                return LoomMacTextMedia(ink, box.size, box.key.smooth && box.key.host == nil) { [weak renderer] layer, kept, origin in
                     var media = kept as? LoomInlineEmoji ?? (keepsText ? LoomMorphingText() : LoomInlineEmoji())
                     if keepsText != (media is LoomMorphingText) { media.removeAll(); media = keepsText ? LoomMorphingText() : LoomInlineEmoji() }
                     let plain = media.isEmpty
@@ -776,8 +800,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
             let host = box.key.host != nil, small = entry != nil || plan.size.width * plan.size.height <= 2048
             let grows = box.emojis.isEmpty && StreamedText.fillsBands(box, plan), keeps = host || !grows && !small && plan.mode != 0
             let nativeInk = liveSpoiler || TextLayer.drawsLive(box, color: color, space: space)
-            if textFlags & 2 == 0, page?.view.suppressesRowMotion != true, nativeInk || (!host && !grows && textFlags & 8 == 0 && !pipeline.renderer.prefersSharedTextRasters && TextLayer.storable(box)) {
-                return attached(LoomMacPaintGrown(scale, gravity, false) { [weak renderer = pipeline.renderer] layer, kept in
+            if textFlags & 2 == 0, page?.view.suppressesRowMotion != true, nativeInk || (!host && !grows && textFlags & 8 == 0 && !renderer.prefersSharedTextRasters && TextLayer.storable(box)) {
+                return attached(LoomMacPaintGrown(scale, gravity, false) { [weak renderer] layer, kept in
                     let old = (kept as? (LiveTextLayer, TextBox))?.0
                     let spec = LiveTextLayer.spec(box, bounds: CGRect(origin: .zero, size: size), inset: Insets(), align: align, color: color, scale: scale, space: space)
                     if !nativeInk, let first = box.pageInk, first !== old, first.superlayer != nil, first.key == spec.key {
@@ -851,7 +875,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         return LoomMacPaintImage(r?.image, scale, ImageLayer.gravity(mode), clips, r?.center ?? ImageLayer.fullCenter, false)
     }
 
-    private func resource(_ kind: LoomMacResource, _ identity: UInt64, _ instance: UInt32, _ frame: CGRect, _ textFlags: UInt32) -> Any? {
+    private func resource(_ kind: LoomMacResource, _ identity: UInt64, _ instance: UInt32, _ frame: CGRect, _ textFlags: UInt32, _ shader: LoomShaderList?) -> Any? {
         guard let page else { return nil }
         let answer = loom_page_element_into(page.id, instance, &elementBytes, elementBytes.count)
         guard answer.state == 0, let raw = answer.id == 0 ? elementBytes : (try? answer.bytes()) else { return nil }
@@ -900,9 +924,9 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
             if let previous, !borrowedSlots.contains(where: { $0.element === previous }) { borrowedSlots.append((previous, previous.lendSlot())) }
             return host(Element.hostedTarget(previous, node: Int32(index), props: wires, locals: locals, style: style, font: leaf.font, foreground: leaf.foreground, kind: tag), layer)
         }
-        if let cached { return cached }
+        if let cached, kind != .shader || (cached as? LoomLayer)?.shader?.list == shader { return cached }
         if kind == .shader, raw.first == 255 {
-            guard let layer = view.pipeline.pageShader(&reader, size: frame.size, reusing: old?.layer as? LoomLayer) else { return nil }
+            guard let layer = view.pipeline.pageShader(&reader, shader, size: frame.size, reusing: old?.layer as? LoomLayer) else { return nil }
             return keep(layer, [])
         }
         var leaf = reader
@@ -940,7 +964,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         }
         var fast = reader, style = Style()
         if kind == .text || kind == .picture, let leaf = fast.readLeaf(into: &style, keeping: keptSpans) {
-            if let paint = Self.directLeaf(view.pipeline, page: self, kind, style, leaf.font, leaf.foreground, frame.size, textFlags, slides: loom_page_text_slides(page.id, instance)) {
+            if let paint = Self.directLeaf(view.pipeline.textSystem, view.renderer, page: self, kind, style, leaf.font, leaf.foreground, frame.size, textFlags, slides: loom_page_text_slides(page.id, instance)) {
                 if let old { drawn[id] = nil; clear(old) }
                 return paint
             }
@@ -976,7 +1000,10 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
             }
         }
         guard let rows = reader.rows() else { return nil }
-        if kind == .glass || kind == .glassGroup { return surface(id, rows, frame, group: kind == .glassGroup).map { keep($0, []) } }
+        if kind == .glass || kind == .glassGroup {
+            return view.renderer.pageSurface(rows, frame, group: kind == .glassGroup, scale: view.themeScale,
+                                             reusing: drawn[id]?.layer as? LoomLayer).map { keep($0, []) }
+        }
         guard let made = Element.detached(rows, vectors: view.runtime.document.vectors, contentOnly: true) else { return nil }
         let isPlace = made.element.kind == .scene3D
         if isPlace || view.nativeKinds.contains(made.element.kind) && view.hostedLayers?(made.element) == nil {
@@ -986,26 +1013,6 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         }
         view.runtime.document.refused("draw.piece.\(made.element.kind)", #function, made.element.style.id)
         return nil
-    }
-
-    private func surface(_ id: UInt64, _ rows: [LoomElementRow], _ frame: CGRect, group: Bool) -> CALayer? {
-        guard let row = rows.first else { return nil }
-        var style = Style()
-        for (key, value) in row.properties where key == .backdrop || key == .corners || key == .cornerRadius || key == .pathData || key == .glassGroup || key == .clip || key == .mask { style.apply(key, value) }
-        let descriptor = LoomBackdropStyle(style), layer = drawn[id]?.layer as? LoomLayer ?? LoomLayer()
-        layer.bounds.size = frame.size
-        if group {
-            view.renderer.applyGlassGroup(layer, spacing: descriptor.glassGroup)
-            return layer
-        }
-        let corners = LoomCornerRadii(descriptor.corners, fallback: descriptor.cornerRadius)
-        layer.cornerRadius = min(corners?.uniform ?? descriptor.cornerRadius, min(frame.width, frame.height) / 2)
-        layer.setMaskedCorners(corners?.maskedCorners ?? LoomCornerRadii.all)
-        layer.setCornerCurve(continuous: corners?.continuous == true)
-        layer.contentsScale = view.themeScale
-        layer.masksToBounds = style.clip
-        view.renderer.applyBackdropSurface(layer, descriptor)
-        return layer
     }
 
     private var wallpaper: Value {
@@ -1052,7 +1059,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
 
     private func open() -> Bool {
         page = nil; view.pendingChildViews = .init(); mediaStale = true
-        display.sceneModel = LoomPlugins.sceneModel?(view)
+        display.sceneModel = view.sceneModel
         display.sceneChanged = { [weak self] in self?.resources += 1; self?.sync(.update) }
         let runtime = view.runtime, theme = view.appliedTheme
         spokenItems.removeAll(); spokenRowName = ""
@@ -1624,29 +1631,10 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         guard var reply = observe([.string("openRow"), .bool(view.makeRevealIcon != nil)]), let flags = reply.byte(), flags & 1 != 0,
               let id = reply.text() else { view.pageRow = nil; view.dropRowIcons(); return }
         if flags & 16 != 0 { LoomSystemHapticPerformer().perform(.alignment, timing: .now) }
-        giveRowIcons(&reply)
+        if let session = view.runtime.pageSession, session.handle === page,
+           let icons = LoomRevealIcon.buttons(&reply, view.makeRevealIcon, view.window?.loomRasterScale ?? 2, &view.rowIcons, &view.rowIconSerial),
+           session.accept([.string("rowIcons"), .list(icons)]) != nil { surface = nil; sync(.update) }
         view.pageRow = (flags & 2 != 0, flags & 4 != 0, flags & 8 != 0, flags & 32 != 0, id)
-    }
-    /// Asks the app for its own icons of the buttons that were just shown, and lays the row out around them.
-    private func giveRowIcons(_ reply: inout LoomRustReader) {
-        guard let make = view.makeRevealIcon, !reply.isAtEnd,
-              let space = CGColorSpace(name: CGColorSpace.sRGB), let session = view.runtime.pageSession, session.handle === page else { return }
-        // Buttons that need icons take the place of the ones shown before, whose icons stop.
-        for (_, entry) in view.rowIcons { entry.icon.setPlaying(false) }
-        var icons: [Value] = []
-        while !reply.isAtEnd {
-            guard let id = reply.text(), let red = reply.double(), let green = reply.double(), let blue = reply.double(), let alpha = reply.double(), let side = reply.double(),
-                  let color = CGColor(colorSpace: space, components: [CGFloat(red), CGFloat(green), CGFloat(blue), CGFloat(alpha)]) else { return }
-            guard let icon = make(id, color, CGFloat(side), view.window?.loomRasterScale ?? 2) else { icons.append(.null); continue }
-            view.rowIconSerial += 1
-            let name = "swipe:\(view.rowIconSerial):\(id)", holder = CALayer()
-            icon.layer.frame = CGRect(origin: .zero, size: icon.size)
-            holder.addSublayer(icon.layer)
-            view.rowIcons[name] = (holder, icon)
-            icon.setPlaying(true)
-            icons.append(.list([.string(name), .double(Double(icon.size.width)), .double(Double(icon.size.height)), .double(Double(icon.verticalOffset)), .bool(false)]))
-        }
-        if session.accept([.string("rowIcons"), .list(icons)]) != nil { surface = nil; sync(.update) }
     }
     /// The live views of a row follow its way to rest, which the page gives once, on the clock of its tracks.
     private func settleRowMedia() {
@@ -2935,13 +2923,11 @@ enum LoomRustFallbacks {
 }
 
 private extension LoomPipeline {
-    func pageShader(_ reader: inout LoomRustReader, size: CGSize, reusing old: LoomLayer?) -> LoomLayer? {
-        guard reader.byte() != nil, let spec = reader.value(), let (passes, instances) = reader.shaderParts() else { return nil }
-        let args = (0 ..< 32).compactMap { _ in reader.double().map(Float.init) }
-        guard args.count == 32, reader.isAtEnd else { return nil }
+    func pageShader(_ reader: inout LoomRustReader, _ list: LoomShaderList?, size: CGSize, reusing old: LoomLayer?) -> LoomLayer? {
+        guard reader.byte() != nil, let spec = reader.value(), let (passes, instances) = reader.shaderParts(), reader.isAtEnd else { return nil }
         let layer = old ?? LoomLayer()
         layer.bounds.size = size; layer.contentsScale = renderer.scale
-        renderer.bindShader(layer, .rect, spec, packed: args, passes: passes, instances: instances)
+        renderer.bindShader(layer, .rect, spec, passes: passes, instances: instances, list: list)
         layer.shader?.inputs?.refresh()
         if layer.shader?.fill == true { layer.shader?.refresh() }
         return layer
@@ -2960,7 +2946,7 @@ final class LoomRustLayerPage {
         self.host = host
         display = LoomMacDisplay(root: root, enabled: true)
         finishShaders = display.bindPageLayers()
-        display.resourceContent = { [weak self] in self?.resource($0, $1, $2, $3, $4) }
+        display.resourceContent = { [weak self] in self?.resource($0, $1, $2, $3, $4, $5) }
         host.content.addSublayer(display.lowerRoot); host.content.addSublayer(root)
     }
 
@@ -3015,13 +3001,13 @@ final class LoomRustLayerPage {
         return true
     }
 
-    private func resource(_ kind: LoomMacResource, _ id: UInt64, _ instance: UInt32, _ frame: CGRect, _ textFlags: UInt32) -> Any? {
+    private func resource(_ kind: LoomMacResource, _ id: UInt64, _ instance: UInt32, _ frame: CGRect, _ textFlags: UInt32, _ shader: LoomShaderList?) -> Any? {
         guard let page = session?.handle else { return nil }
         let result = loom_page_element_into(page.id, instance, &bytes, bytes.count)
         guard result.state == 0, let raw = result.id == 0 ? bytes : (try? result.bytes()) else { return nil }
         var reader = LoomRustReader(raw, count: result.length), style = Style()
         let pipeline = host.pipeline, key = id << 8 | UInt64(kind.rawValue), old = parts[key]?.0
-        if kind == .shader, raw.first == 255, let layer = pipeline.pageShader(&reader, size: frame.size, reusing: old) {
+        if kind == .shader, raw.first == 255, let layer = pipeline.pageShader(&reader, shader, size: frame.size, reusing: old) {
             parts[key] = (layer, nil); return layer
         }
         if kind == .media || (kind == .control && raw.first == NodeKind.particles.rawValue), let element = reader.hostedLeaf(size: frame.size) {
@@ -3032,7 +3018,7 @@ final class LoomRustLayerPage {
             parts[key] = (layer, element); return layer
         }
         if kind == .text || kind == .picture, let leaf = reader.readLeaf(into: &style),
-           let paint = LoomRustPage.directLeaf(pipeline, kind, style, leaf.font, leaf.foreground, frame.size, textFlags, slides: loom_page_text_slides(page.id, instance)) { return paint }
+           let paint = LoomRustPage.directLeaf(pipeline.textSystem, pipeline.renderer, kind, style, leaf.font, leaf.foreground, frame.size, textFlags, slides: loom_page_text_slides(page.id, instance)) { return paint }
         host.runtime.document.refused("draw.layer.\(kind)", "resource", String(instance))
         return nil
     }

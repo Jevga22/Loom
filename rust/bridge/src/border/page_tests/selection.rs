@@ -269,6 +269,80 @@ fn shift_clicking_inside_the_last_glyph_selects_through_the_end() {
     assert!(loom_bridge_free(page));
 }
 
+fn measured_at(instance: u32) {
+    MEASUREMENTS.with_borrow_mut(|saved| saved[1].key = instance.to_le_bytes().to_vec());
+}
+
+#[test]
+fn a_view_added_above_leaves_the_selection() {
+    letters("more about", 10);
+    measured_at(2);
+    let page = open(r#"state above = false
+        ZStack {
+            if above { Rect().frame(width: 1, height: 1) }
+            Text("more about").selectable().fillWidth().frame(height: 80)
+        }"#, surface(240));
+    assert!(selection(&input(page, &surface(240), 0, &[0, 9, 40, 2].map(Value::Int))).is_some());
+    for (above, instance) in [(true, 3), (false, 2)] {
+        measured_at(instance);
+        input(page, &surface(240), 0, &[Value::String("set"), Value::Int(0), Value::Bool(above)]);
+        let reply = input(page, &surface(240), CONTROL, &COPY);
+        let mut state = selection(&reply).expect("the selection is gone");
+        assert_eq!(text(&mut state), "more");
+        assert_eq!([integer(&mut state), integer(&mut state), integer(&mut state)], [instance as usize, 0, 4]);
+    }
+    assert!(loom_bridge_free(page));
+}
+
+#[test]
+fn a_row_scrolled_away_keeps_its_selection() {
+    letters("row 1", 5);
+    let line = list(&[int(0), int(12), int(16), list(&[0, 8, 16, 24, 32, 40].map(int))]);
+    MEASUREMENTS.with_borrow_mut(|saved| {
+        saved[0].key = b"row".to_vec();
+        saved[1] = Measurement { kind: 28, key: b"row 1".to_vec(), answer: packed(&[line]) };
+    });
+    let direct = list(&[240, 80, 0, 1, 1, 1 << 25, 1, 0].map(int));
+    let page = open(r#"state gone = []
+    ScrollView {
+        List(spacing: 0) {
+            for i in range(80) key i {
+                Text("row \(i)").selectable().fillWidth().frame(height: 40).onDisappear { gone = gone + [i] }
+            }
+        }
+    }.fillWidth().fillHeight()"#, direct.clone());
+    let ask = |command: &[Vec<u8>]| crate::page::step(page, Some(&[b"LPS1LPI1".to_vec(), list(command)].concat()), crate::page::Output::Advance);
+    let name = |text: &str| wire(&Value::String(text));
+    let render = || assert_eq!(ask(&[name("render"), direct.clone(), list(&[])]).state, DONE);
+    let send = |command, x, y, event: &[Vec<u8>]| {
+        assert_eq!(ask(&[name(command), list(event), int(x), int(y), int(0), int(1), vec![2], int(3), int(0)]).state, DONE);
+        render();
+    };
+    let wheel = |dy| send("pointer", 33, 60, &[int(3), int(33), int(60), int(0), int(dy), int(0), int(0), vec![2], int(0), vec![1]]);
+    let copy = || {
+        let reply = crate::page::observe(page, Some(&packed(&[name("selectionCopy")])));
+        (reply.state == DONE).then(|| text(&mut &read(reply)[..]).to_owned())
+    };
+    let gone = |row| {
+        let rows = read(ask(&[name("read"), int(0)]));
+        rows.windows(9).any(|part| part == int(row))
+    };
+    render();
+    send("pointerDown", 33, 60, &[int(0), int(33), int(60), int(2)]);
+    send("pointer", 33, 60, &[int(1), int(33), int(60), vec![0], vec![1]]);
+    for dy in [0, -1600, 1600] {
+        wheel(dy);
+        assert_eq!(copy().as_deref(), Some("1"), "after {dy}");
+        assert_eq!([0, 1].map(gone), [dy != 0, false], "after {dy}");
+    }
+    send("pointerDown", 200, 60, &[int(0), int(200), int(60), int(1)]);
+    send("pointer", 200, 60, &[int(1), int(200), int(60), vec![0], vec![1]]);
+    wheel(-1600);
+    assert_eq!(copy(), None);
+    assert!(gone(1));
+    assert!(loom_bridge_free(page));
+}
+
 #[test]
 fn accessibility_replacement_clears_copy() {
     let page = double_click("state message = \"old\"\nText(message).selectable().accessibilityAction(\"Change\") { message = \"new\" }", "old");
@@ -293,5 +367,14 @@ fn a_new_translation_clears_copy() {
     frame(crate::page::refresh_environment(page, Some(&refresh)));
     assert!(loom_bridge_free(translation.id));
     assert_eq!(copied(page, 240, CONTROL), None);
+    assert!(loom_bridge_free(page));
+}
+
+#[test]
+fn a_double_click_takes_one_word_of_a_text_without_spaces() {
+    crate::page::interaction::tests::install_field_host();
+    let shown = "我们明天去北京";
+    let page = double_click(r#"Text("我们明天去北京").selectable()"#, shown);
+    assert_eq!(copied(page, 240, CONTROL).as_deref(), Some("我们"));
     assert!(loom_bridge_free(page));
 }

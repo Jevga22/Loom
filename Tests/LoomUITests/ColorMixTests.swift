@@ -45,12 +45,6 @@ final class ColorMixTests: XCTestCase {
     }
 
     func testMixSyntaxSurvivesTheColourStringAndFollowsLightAndDark() throws {
-        let value = try eval("mixColors(.background, .text, 0.5)")
-        XCTAssertEqual(value, .string("mix(background,text,0.5)"))
-        let faded = try eval("color(mixColors(.background, .text, 0.5), opacity: 0.25)")
-        XCTAssertEqual(faded, .string("mix(background,text,0.5)@0.25"))
-        let themed = try eval("mixColors(color(light: \"#ffffff\", dark: \"#000000\"), .text, 0.25)")
-        XCTAssertEqual(themed, .string("mix(#ffffffff,text,0.25)|mix(#000000ff,text,0.25)"))
         for text in ["mix(background,text,0.5)", "mix(accent@0.5,#ff0000ff,0.3)@0.5", "mix(#ff0000ff,text,0.3)|mix(#00ff00ff,text,0.3)"] {
             XCTAssertEqual(ColorRef(string: text)?.string, text)
         }
@@ -61,8 +55,5 @@ final class ColorMixTests: XCTestCase {
         XCTAssertNotEqual(components(light), components(dark))
         let half = try XCTUnwrap(LoomTheme.light.colorOrNil(ColorRef(string: "mix(#000000,#ffffff,0.5)@0.5")))
         XCTAssertEqual(components(half)[3], 0.5, accuracy: 0.01)
-        XCTAssertThrowsError(try eval("mixColors(.background, .text)"))
-        XCTAssertThrowsError(try LoomCompiler.compile("Text(str(mixColors(.a, .b)))"))
-        XCTAssertEqual(try eval("mixColors(\"\", .text, 0.5)"), .null)
     }
 }

@@ -4,7 +4,7 @@ use super::{
         FILE_NAMES, FILE_URL, HTML, IMAGES, PNG, STRING, URL, charset, contents, link_formats, offered,
         pasteboard_type, text,
     },
-    links::{Links, file_entry, link_contents, parse_links, valid_url_string},
+    links::{Links, URI_LIST, file_entry, link_contents, parse_links, valid_url_string, web_url},
     locked,
     packed::{FileEntry, QuickState},
 };
@@ -40,7 +40,16 @@ impl Copied {
     }
 
     fn contents(&self) -> Contents {
-        let mut out = link_contents(&self.links());
+        let url = self.data.get(URL).and_then(|bytes| std::str::from_utf8(bytes).ok());
+        let mut out = if let Some(web) = url.and_then(web_url) {
+            link_contents(&Links { files: self.files.clone(), web: vec![web] })
+        } else if !self.files.is_empty() {
+            link_contents(&Links { files: self.files.clone(), web: Vec::new() })
+        } else if let Some(other) = url.and_then(valid_url_string) {
+            vec![(URI_LIST.into(), Arc::from(format!("{other}\r\n").into_bytes()))]
+        } else {
+            Vec::new()
+        };
         for kind in self.declared.iter().filter(|kind| kind.as_str() != URL) {
             out.extend(contents(self.data.get(kind).map(Vec::as_slice), kind));
         }

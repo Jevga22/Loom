@@ -21,9 +21,9 @@ final class ShaderScatterTests: XCTestCase {
     private let blue = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
     private let clear = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0)
 
-    private func scatter(_ source: CGImage, _ args: [Value], time: Double) throws -> [UInt8] {
-        let size = CGSize(width: source.width, height: source.height)
-        return bytes(try XCTUnwrap(LoomShaders.renderImage("scatter", content: source, size: size, scale: 1, args: args, time: time)))
+    private func scatter(_ source: CGImage, _ args: String, time: Float) throws -> [UInt8] {
+        let page = try ShadedPage("Rect().fill(\"#fff\").layerEffect(\"scatter\", \(args))", width: CGFloat(source.width), height: CGFloat(source.height))
+        return bytes(try page.state.picture(over: shaderTexture(source), time: time))
     }
 
     private func alpha(_ pixels: [UInt8], width: Int, _ x: Int, _ y: Int) -> UInt8 { pixels[(y * width + x) * 4 + 3] }
@@ -36,7 +36,7 @@ final class ShaderScatterTests: XCTestCase {
     func testBlocksStayInPlaceUntilTheFrontReachesThem() throws {
         guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let source = try image(width: 32, height: 32) { x, _ in x < 16 ? self.red : self.blue }
-        let args: [Value] = [.list([.int(4)]), .list([.int(1)]), .list([.int(1), .int(0)]), .null, .null, .list([.double(0.1), .double(0.1)])]
+        let args = "[4], [1], [1, 0], [], [], [0.1, 0.1]"
         XCTAssertEqual(try scatter(source, args, time: 0), bytes(source))
         let early = try scatter(source, args, time: 0.3)
         XCTAssertEqual(alpha(early, width: 32, 1, 16), 0, "the left edge has left")
@@ -47,7 +47,7 @@ final class ShaderScatterTests: XCTestCase {
     func testBlocksFlyWithTheWindAndFade() throws {
         guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let source = try image(width: 32, height: 32) { x, y in (12..<16).contains(x) && (16..<20).contains(y) ? self.red : self.clear }
-        let args: [Value] = [.list([.int(4)]), .null, .list([.int(1)]), .null, .list([.int(0), .int(-40)]), .list([.int(1), .int(1), .double(0.2)])]
+        let args = "[4], [], [1], [], [0, -40], [1, 1, 0.2]"
         let shown = try scatter(source, args, time: 0.5)
         let ink = (0..<(32 * 32)).filter { shown[$0 * 4 + 3] > 0 }
         XCTAssertFalse(ink.isEmpty)
@@ -57,7 +57,7 @@ final class ShaderScatterTests: XCTestCase {
     func testARadialFrontLeavesTheCentreFirst() throws {
         guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let source = try image(width: 32, height: 32) { _, _ in self.red }
-        let args: [Value] = [.list([.int(4)]), .list([.int(1)]), .list([.int(16), .int(16), .int(1)]), .null, .null, .list([.double(0.1), .double(0.1)])]
+        let args = "[4], [1], [16, 16, 1], [], [], [0.1, 0.1]"
         let shown = try scatter(source, args, time: 0.3)
         XCTAssertEqual(alpha(shown, width: 32, 16, 16), 0)
         XCTAssertEqual(alpha(shown, width: 32, 0, 0), 255)
@@ -66,7 +66,7 @@ final class ShaderScatterTests: XCTestCase {
     func testTransparentContentDrawsNoBlocks() throws {
         guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let source = try image(width: 16, height: 16) { _, _ in self.clear }
-        XCTAssertTrue(try scatter(source, [.list([.int(1)]), .null, .null, .list([.int(80)])], time: 0.2).allSatisfy { $0 == 0 })
+        XCTAssertTrue(try scatter(source, "[1], [], [], [80]", time: 0.2).allSatisfy { $0 == 0 })
     }
 
     @MainActor func testAnEffectMadeBeforeItIsOnScreenKeepsDrawing() throws {

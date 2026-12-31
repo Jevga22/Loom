@@ -285,15 +285,12 @@ final class FlightRegistryTests: XCTestCase {
         XCTAssertTrue(registry.holdsConcealed(source))
         registry.take(a)
         XCTAssertTrue(registry.holdsConcealed(source))
-        XCTAssertNil(registry.revealedElement(by: a))
         registry.take(b)
         let landing = Landing(b)
         registry.add(landing)
         XCTAssertTrue(registry.holdsConcealed(source))
-        XCTAssertNil(registry.revealedElement(by: b))
         XCTAssertTrue(registry.finish(landing))
         XCTAssertFalse(registry.holdsConcealed(source))
-        XCTAssertTrue(registry.revealedElement(by: b) === source)
         let merged = LoomFlightWeakElement.merged([
             [LoomFlightWeakElement(element: first), LoomFlightWeakElement(element: second)],
             [LoomFlightWeakElement(element: first), LoomFlightWeakElement(element: nil)]

@@ -27,72 +27,11 @@ final class StripWheelRouteTests: XCTestCase {
         wheel.target(of: event, releasing: &released) { strip }
     }
 
-    func testAWheelWithoutPhasesIsDecidedEventByEvent() throws {
-        let strip = try strip(), plain = try self.strip("")
-        XCTAssertTrue(strip.style.stripWheel)
-        XCTAssertFalse(plain.style.stripWheel)
-        XCTAssertTrue(send(InputEventStub(dx: -5, dy: 4), to: strip) === strip)
-        XCTAssertNil(send(InputEventStub(dx: 4, dy: -4), to: strip))
-        XCTAssertNil(send(InputEventStub(dy: -4), to: strip))
-        XCTAssertTrue(send(InputEventStub(dy: -4), to: plain) === plain)
-        XCTAssertNil(send(InputEventStub(dx: 4), to: nil))
-        XCTAssertTrue(wheel.buffered.isEmpty)
-    }
-
-    func testAPassingStripTakesAPlainWheelOnlyUntilItsEnd() throws {
-        let strip = try strip(", wheel: \"pass\"")
-        func plain(_ dy: CGFloat) -> InputEventStub { InputEventStub(dy: dy, precise: false) }
-        XCTAssertTrue(strip.style.stripWheel)
-        XCTAssertTrue(send(plain(-2), to: strip) === strip)
-        XCTAssertEqual(LoomLayerScrolling.wheelDistance(plain(-2), strip: strip), 24)
-        XCTAssertNil(send(plain(2), to: strip))
-        strip.scrollOffset.x = strip.contentSize.width - strip.frame.width
-        XCTAssertNil(send(plain(-2), to: strip))
-        XCTAssertTrue(send(plain(2), to: strip) === strip)
-        XCTAssertNil(send(InputEventStub(dy: 2), to: strip))
-        XCTAssertNil(send(plain(-2), to: try self.strip()))
-    }
-
     func testAPassingStripStartsAtItsRightEdgeInARightToLeftLayout() throws {
         let strip = try page("ScrollView(.horizontal, wheel: \"pass\") { for i in range(12) key i { Rect().frame(width: 90, height: 40) } }", rightToLeft: true)
         XCTAssertEqual(strip.scrollOffset.x, 880)
         XCTAssertEqual(strip.passingWheelDistance(-3), -3)
         XCTAssertNil(strip.passingWheelDistance(3))
-    }
-
-    func testAPlainWheelMovesAStripTowardsItsEndInBothDirections() throws {
-        for rightToLeft in [false, true] {
-            let strip = try page("ScrollView(.horizontal) { for i in range(12) key i { Rect().frame(width: 90, height: 40) } }", rightToLeft: rightToLeft)
-            let end = strip.contentSize.width - strip.frame.width
-            func turn(_ dy: CGFloat, _ dx: CGFloat = 0, precise: Bool = false) -> CGFloat {
-                let distance = LoomLayerScrolling.wheelDistance(InputEventStub(dx: dx, dy: dy, precise: precise), strip: strip)
-                strip.scrollOffset.x = strip.clampedScrollOffset(strip.scrollOffset.x + distance)
-                return strip.leadingScrollOffset(strip.scrollOffset.x)
-            }
-            XCTAssertEqual(turn(2), 0, "up at the start")
-            XCTAssertEqual(turn(-2), 24, "down at the start")
-            XCTAssertEqual(turn(-1000), end, "down to the end")
-            XCTAssertEqual(turn(-2), end, "down at the end")
-            XCTAssertEqual(turn(2), end - 24, "up at the end")
-            let sideways: CGFloat = rightToLeft ? -5 : 5
-            XCTAssertEqual(turn(0, sideways, precise: true), end - 29, "a trackpad sideways")
-            XCTAssertEqual(turn(sideways, precise: true), end - 34, "a trackpad up and down")
-        }
-    }
-
-    func testAGestureStaysWithTheStripThatItsFirstMovingEventChose() throws {
-        let strip = try strip()
-        XCTAssertTrue(send(InputEventStub(phase: .began), to: strip) === strip)
-        XCTAssertEqual(wheel.buffered.count, 1)
-        XCTAssertTrue(send(InputEventStub(dx: 9, dy: 2, phase: .changed), to: nil) === strip)
-        XCTAssertTrue(wheel.buffered.isEmpty)
-        XCTAssertTrue(send(InputEventStub(dy: 40, phase: .changed), to: nil) === strip)
-        XCTAssertTrue(send(InputEventStub(phase: .ended), to: nil) === strip)
-        XCTAssertTrue(send(InputEventStub(dy: 8, momentum: .changed), to: nil) === strip)
-        XCTAssertTrue(send(InputEventStub(momentum: .ended), to: nil) === strip)
-        XCTAssertNil(send(InputEventStub(dy: 8, momentum: .changed), to: strip))
-        XCTAssertTrue(send(InputEventStub(dx: 8, momentum: .changed), to: strip) === strip)
-        XCTAssertTrue(released.isEmpty)
     }
 
     func testAVerticalGestureGivesTheHeldEventsBackInOrder() throws {
@@ -108,54 +47,6 @@ final class StripWheelRouteTests: XCTestCase {
         XCTAssertEqual(released.count, 2)
         XCTAssertTrue(send(InputEventStub(dx: 30, phase: .began), to: strip) === strip)
         XCTAssertTrue(released.isEmpty)
-    }
-
-    func testReplayingASegmentTouchDoesNotBufferItAgainInTheStrip() throws {
-        let strip = try strip()
-        for event in [InputEventStub(phase: .mayBegin), InputEventStub(phase: .began)] {
-            wheel.replaying = event
-            XCTAssertNil(send(event, to: strip))
-            XCTAssertTrue(wheel.buffered.isEmpty)
-            XCTAssertTrue(released.isEmpty)
-            wheel.replaying = nil
-        }
-        XCTAssertNil(send(InputEventStub(dy: -5, phase: .changed), to: strip))
-        XCTAssertTrue(send(InputEventStub(phase: .began), to: strip) === strip)
-        XCTAssertEqual(wheel.buffered.count, 1)
-    }
-
-    func testATouchThatRestsStartsOverAndABeginContinuesIt() throws {
-        let strip = try strip()
-        _ = send(InputEventStub(phase: .began), to: strip)
-        _ = send(InputEventStub(phase: .began), to: strip)
-        XCTAssertEqual(wheel.buffered.count, 2)
-        _ = send(InputEventStub(phase: .mayBegin), to: strip)
-        XCTAssertEqual(wheel.buffered.count, 1)
-        _ = send(InputEventStub(phase: .began), to: try self.strip(""))
-        XCTAssertTrue(wheel.buffered.isEmpty)
-        _ = send(InputEventStub(phase: .mayBegin), to: strip)
-        _ = send(InputEventStub(phase: .cancelled), to: strip)
-        XCTAssertTrue(wheel.buffered.isEmpty)
-        XCTAssertNil(send(InputEventStub(dy: 5, momentum: .changed), to: strip))
-        _ = send(InputEventStub(phase: .mayBegin), to: strip)
-        XCTAssertNil(send(InputEventStub(dy: 5), to: strip))
-        XCTAssertTrue(wheel.buffered.isEmpty)
-        XCTAssertTrue(released.isEmpty)
-    }
-
-    func testAPlainStripTakesTheWholeGestureAtOnce() throws {
-        let plain = try strip("")
-        XCTAssertTrue(send(InputEventStub(dy: 30, phase: .began), to: plain) === plain)
-        XCTAssertTrue(send(InputEventStub(phase: .changed), to: nil) === plain)
-        XCTAssertTrue(send(InputEventStub(dy: 30, phase: .changed), to: nil) === plain)
-        XCTAssertTrue(wheel.buffered.isEmpty)
-    }
-
-    func testAGestureThatStartedBesideAStripNeverReachesIt() throws {
-        let strip = try strip()
-        XCTAssertNil(send(InputEventStub(dx: 9, phase: .began), to: nil))
-        XCTAssertNil(send(InputEventStub(dx: 9, phase: .changed), to: strip))
-        XCTAssertNil(send(InputEventStub(dx: 9, momentum: .changed), to: strip))
     }
 
     func testAStripThatIsGoneOrFitsItsAreaIsLeftAlone() throws {

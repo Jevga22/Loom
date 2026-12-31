@@ -544,8 +544,6 @@ final class ListOpsTests: XCTestCase {
             fullCtx.libraries = fullLibs
             let opsView = LoomView(document: doc, context: opsCtx, frame: NSRect(x: 0, y: 0, width: 400, height: 600), startsSources: true)
             let fullView = LoomView(document: doc, context: fullCtx, frame: NSRect(x: 0, y: 0, width: 400, height: 600), startsSources: true)
-            opsView.prefetchBudget = 0
-            fullView.prefetchBudget = 0
             opsView.updateNow()
             fullView.updateNow()
 
@@ -703,8 +701,6 @@ final class ListOpsTests: XCTestCase {
 
         let opsView = try makeView(src, initial: ["data": pack()])
         let fullView = try makeView(src, initial: ["data": pack()])
-        opsView.prefetchBudget = 0
-        fullView.prefetchBudget = 0
 
         for step in 0..<120 {
             if rng.bool(35), let s1 = first(.scroll, in: opsView.runtime.root), let s2 = first(.scroll, in: fullView.runtime.root) {
@@ -781,8 +777,6 @@ final class ListOpsTests: XCTestCase {
         let initial = (0..<20).map { makeRec($0 % 2 == 0 ? "a" : "b", $0, "T\($0)") }
         let opsView = try makeView(src, initial: ["rows": .list(initial)])
         let fullView = try makeView(src, initial: ["rows": .list(initial)])
-        opsView.prefetchBudget = 0
-        fullView.prefetchBudget = 0
 
         var step1 = initial
         step1[2] = makeRec("a", 2, "Edited2")
@@ -844,8 +838,6 @@ final class ListOpsTests: XCTestCase {
         let initial = [rec("a", "A"), rec("b", "B"), rec("c", "C")]
         let opsView = try makeView(src, initial: ["rows": .list(initial)])
         let fullView = try makeView(src, initial: ["rows": .list(initial)])
-        opsView.prefetchBudget = 0
-        fullView.prefetchBudget = 0
 
         let next = [rec("c", "C2"), rec("a", "A"), rec("b", "B")]
         XCTAssertTrue(opsView.runtime.applyListOps("rows", [
@@ -883,7 +875,6 @@ final class ListOpsTests: XCTestCase {
         }.fillHeight()
         """
         let view = try loomView(src, width: 400, height: 600)
-        view.prefetchBudget = 0
         view.updateNow()
 
         var rows: [Value] = (0..<5000).map { i in

@@ -1,0 +1,292 @@
+{"input":false,"info":"{\"pid\":PID,\"socket\":\"SOCKET\",\"token\":\"TOKEN\",\"version\":1}"}
+{"input":false,"send":"","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"x\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"[]\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{}\n","reply":"{\"error\":\"unauthorized\",\"message\":\"Missing or wrong token.\",\"ok\":false}\n"}
+{"input":false,"send":"null\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"3\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"\"ping\"\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"cmd\":\"ping\"}\n","reply":"{\"error\":\"unauthorized\",\"message\":\"Missing or wrong token.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"nope\",\"cmd\":\"ping\"}\n","reply":"{\"error\":\"unauthorized\",\"message\":\"Missing or wrong token.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\"}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":5}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":null}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":5,\"cmd\":\"ping\"}\n","reply":"{\"error\":\"unauthorized\",\"message\":\"Missing or wrong token.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\"","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\"}","reply":"{\"input\":false,\"ok\":true,\"pid\":PID}\n"}
+{"input":false,"send":"  {\"token\":\"{T}\",\"cmd\":\"ping\"}  \n","reply":"{\"input\":false,\"ok\":true,\"pid\":PID}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\"}\n{\"token\":\"{T}\",\"cmd\":\"ping\"}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"explode\"}\n","reply":"{\"error\":\"unknown_command\",\"message\":\"Unknown command \\\"explode\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"PING\"}\n","reply":"{\"error\":\"unknown_command\",\"message\":\"Unknown command \\\"PING\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"extra\":[1,2,{\"a\":null}]}\n","reply":"{\"input\":false,\"ok\":true,\"pid\":PID}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"pad\":\"","pad":1100000,"end":"\"}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"\u00ff\u00fe\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"p\u00c3\u00afng\"}\n","reply":"{\"error\":\"unknown_command\",\"message\":\"Unknown command \\\"p\u00c3\u00afng\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\"}\n","reply":"{\"input\":false,\"ok\":true,\"pid\":PID}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\"}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\"}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"back\"}\n","reply":"{\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"close\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"A modal not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"step\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":1}\n","reply":"{\"input\":false,\"ok\":true,\"pid\":PID}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":2}\n","reply":"{\"input\":false,\"ok\":true,\"pid\":PID}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":\"9\"}\n","reply":"{\"input\":false,\"ok\":true,\"pid\":PID}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":\"x\"}\n","reply":"{\"input\":false,\"ok\":true,\"pid\":PID}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":1.5}\n","reply":"{\"input\":false,\"ok\":true,\"pid\":PID}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":1}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":2}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":\"9\"}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":\"x\"}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":1.5}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":1}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":2}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":\"9\"}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":\"x\"}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":1.5}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":1}\n","reply":"{\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":\"9\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 9 not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":\"x\"}\n","reply":"{\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":1.5}\n","reply":"{\"ok\":true}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":1}\n","reply":"{\"error\":\"not_found\",\"message\":\"A modal not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":\"9\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 9 not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":\"x\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"A modal not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":1.5}\n","reply":"{\"error\":\"not_found\",\"message\":\"A modal not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":1}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":2}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":\"9\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":\"x\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":1.5}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":1}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":2}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":\"9\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":\"x\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":1.5}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":1}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":2}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":\"9\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":\"x\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":1.5}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":1}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":2}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":\"9\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":\"x\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":1.5}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":1}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":2}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":\"9\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":\"x\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":1.5}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":1}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":2}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":\"9\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":\"x\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":1.5}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":1}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":2}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":\"9\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":\"x\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":1.5}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":1}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":2}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":\"9\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":\"x\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":1.5}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"id\":\"absent\",\"timeout\":0}\n","reply":"{\"error\":\"timeout\",\"message\":\"Nothing matched before the timeout.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"text\":\"absent\",\"timeout\":0}\n","reply":"{\"error\":\"timeout\",\"message\":\"Nothing matched before the timeout.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"text\":\"\",\"timeout\":0}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"id\":5,\"timeout\":0}\n","reply":"{\"error\":\"timeout\",\"message\":\"Nothing matched before the timeout.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"id\":\"nowhere\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"axid\":\"nowhere\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"id\":\"\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"id\":7}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":[1]}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":[\"1\",2]}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":[true,2]}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":\"1,2\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"id\":\"absent\",\"window\":2}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"cmd+\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"+\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"nonsense\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"cmd+nonsense\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":\"\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":5}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":true}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":[\"a\"]}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"dy\":1}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"id\":\"absent\",\"dy\":-3.5}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"direction\":\"left\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"direction\":\"UP\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"id\":\"absent\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"axid\":\"absent\",\"direction\":\"down\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"point\":[1]}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"direction\":\"\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"route\":\"\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"route\":5}\n","reply":"{\"error\":\"not_found\",\"message\":\"Screen 5 not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"route\":\"absent-screen\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Screen absent-screen not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"route\":\"chat:1\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Screen chat:1 not found.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"direction\":\"sideways\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"direction\":\"back\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"click\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"key\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"type\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":false,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\"}\n","reply":"{\"error\":\"input_disabled\",\"message\":\"Input commands are off. Enable Developer > Dev Inspector > Allow Input.\",\"ok\":false}\n"}
+{"input":true,"info":"{\"pid\":PID,\"socket\":\"SOCKET\",\"token\":\"TOKEN\",\"version\":1}"}
+{"input":true,"send":"","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"x\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"[]\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{}\n","reply":"{\"error\":\"unauthorized\",\"message\":\"Missing or wrong token.\",\"ok\":false}\n"}
+{"input":true,"send":"null\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"3\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"\"ping\"\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"cmd\":\"ping\"}\n","reply":"{\"error\":\"unauthorized\",\"message\":\"Missing or wrong token.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"nope\",\"cmd\":\"ping\"}\n","reply":"{\"error\":\"unauthorized\",\"message\":\"Missing or wrong token.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\"}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":5}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":null}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":5,\"cmd\":\"ping\"}\n","reply":"{\"error\":\"unauthorized\",\"message\":\"Missing or wrong token.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\"","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\"}","reply":"{\"input\":true,\"ok\":true,\"pid\":PID}\n"}
+{"input":true,"send":"  {\"token\":\"{T}\",\"cmd\":\"ping\"}  \n","reply":"{\"input\":true,\"ok\":true,\"pid\":PID}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\"}\n{\"token\":\"{T}\",\"cmd\":\"ping\"}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"explode\"}\n","reply":"{\"error\":\"unknown_command\",\"message\":\"Unknown command \\\"explode\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"PING\"}\n","reply":"{\"error\":\"unknown_command\",\"message\":\"Unknown command \\\"PING\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"extra\":[1,2,{\"a\":null}]}\n","reply":"{\"input\":true,\"ok\":true,\"pid\":PID}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"pad\":\"","pad":1100000,"end":"\"}\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"\u00ff\u00fe\n","reply":"{\"error\":\"malformed\",\"message\":\"The request is not a JSON object with a string \\\"cmd\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"p\u00c3\u00afng\"}\n","reply":"{\"error\":\"unknown_command\",\"message\":\"Unknown command \\\"p\u00c3\u00afng\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\"}\n","reply":"{\"input\":true,\"ok\":true,\"pid\":PID}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\"}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\"}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"back\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"close\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"A modal not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"key\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"step\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":1}\n","reply":"{\"input\":true,\"ok\":true,\"pid\":PID}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":2}\n","reply":"{\"input\":true,\"ok\":true,\"pid\":PID}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":\"9\"}\n","reply":"{\"input\":true,\"ok\":true,\"pid\":PID}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":\"x\"}\n","reply":"{\"input\":true,\"ok\":true,\"pid\":PID}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"ping\",\"window\":1.5}\n","reply":"{\"input\":true,\"ok\":true,\"pid\":PID}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":1}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":2}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":\"9\"}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":\"x\"}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"windows\",\"window\":1.5}\n","reply":"{\"ok\":true,\"windows\":[{\"class\":\"LoomScreen\",\"content\":[0,0,300,400],\"frame\":[0,0,300,400],\"id\":1,\"key\":true,\"main\":true,\"scale\":1,\"title\":\"main\"}]}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":1}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":2}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":\"9\"}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":\"x\"}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"screens\",\"window\":1.5}\n","reply":"{\"hiddenChatOnScreen\":false,\"loom\":[{\"frame\":[0,0,300,400],\"screen\":\"main\",\"skin\":{\"status\":\"inactive\"},\"window\":1}],\"modals\":[],\"navigation\":{\"depth\":1,\"top\":\"LoomScreen\"},\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":1}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":\"9\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 9 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":\"x\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"back\",\"window\":1.5}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":1}\n","reply":"{\"error\":\"not_found\",\"message\":\"A modal not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":\"9\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 9 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":\"x\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"A modal not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"close\",\"window\":1.5}\n","reply":"{\"error\":\"not_found\",\"message\":\"A modal not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":1}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":2}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":\"9\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":\"x\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"window\":1.5}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":1}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":\"9\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 9 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":\"x\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"window\":1.5}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":1}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"key\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":\"9\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 9 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":\"x\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"key\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"window\":1.5}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"key\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":1}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":\"9\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 9 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":\"x\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"window\":1.5}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":1}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":\"9\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 9 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":\"x\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"window\":1.5}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":1}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":\"9\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 9 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":\"x\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"window\":1.5}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":1}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":2}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":\"9\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":\"x\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"window\":1.5}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":1}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":2}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":\"9\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":\"x\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"window\":1.5}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"id\":\"absent\",\"timeout\":0}\n","reply":"{\"error\":\"timeout\",\"message\":\"Nothing matched before the timeout.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"text\":\"absent\",\"timeout\":0}\n","reply":"{\"error\":\"timeout\",\"message\":\"Nothing matched before the timeout.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"text\":\"\",\"timeout\":0}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id or text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"wait\",\"id\":5,\"timeout\":0}\n","reply":"{\"error\":\"timeout\",\"message\":\"Nothing matched before the timeout.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"id\":\"nowhere\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Element nowhere not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"axid\":\"nowhere\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"View nowhere not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"id\":\"\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"id\":7}\n","reply":"{\"error\":\"not_found\",\"message\":\"Element 7 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":[1]}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":[\"1\",2]}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":[true,2]}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":\"1,2\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"id\":\"absent\",\"window\":2}\n","reply":"{\"error\":\"not_found\",\"message\":\"Window 2 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"key\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"cmd+\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"key\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"+\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"key\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"nonsense\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"key\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"cmd+nonsense\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"key\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":\"\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":5}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":true}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":[\"a\"]}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"text\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"dy\":1}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"id, axid or point\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"id\":\"absent\",\"dy\":-3.5}\n","reply":"{\"error\":\"not_found\",\"message\":\"Element absent not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"direction\":\"left\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"direction\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"direction\":\"UP\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"direction\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"id\":\"absent\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Element absent not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"axid\":\"absent\",\"direction\":\"down\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"View absent not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"point\":[1]}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"fling\",\"direction\":\"\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"route\":\"\"}\n","reply":"{\"error\":\"bad_argument\",\"message\":\"Missing or invalid \\\"route\\\".\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"route\":5}\n","reply":"{\"error\":\"not_found\",\"message\":\"Screen 5 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"route\":\"absent-screen\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Screen absent-screen not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"open\",\"route\":\"chat:1\"}\n","reply":"{\"error\":\"not_found\",\"message\":\"Screen chat:1 not found.\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"direction\":\"sideways\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"step\",\"direction\":\"back\"}\n","reply":"{\"error\":\"disabled\",\"message\":\"Enable local recording on an unlocked screen\",\"ok\":false}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":[1,2]}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"click\",\"point\":[1.5,2.5],\"count\":9}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"Escape\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"cmd+shift+k\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"a\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"key\",\"key\":\"esc\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":\"abc\"}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"type\",\"text\":5}\n","reply":"{\"ok\":true}\n"}
+{"input":true,"send":"{\"token\":\"{T}\",\"cmd\":\"scroll\",\"point\":[3,4],\"dx\":1,\"dy\":2}\n","reply":"{\"ok\":true}\n"}

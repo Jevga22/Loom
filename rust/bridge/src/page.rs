@@ -40,7 +40,7 @@ mod native_scroll_tests;
 pub(crate) mod host;
 mod input;
 pub(crate) mod interaction;
-pub use interaction::{TypingHost, set_typing_host};
+pub use interaction::{TypingHost, set_dictionary, set_typing_host};
 pub(crate) mod library;
 pub use library::{
     PageFonts, PageStyle, PageText, PageTexts, letters_arrived, letters_measured, page_fonts,
@@ -122,6 +122,7 @@ struct LivePage {
     told_swipes: swipes::Swipes,
     key_calls: Vec<swipes::KeyCall>,
     activation: Option<(u64, u32)>,
+    played: Vec<(u32, loom_motion::MediaEvent)>,
     told: Option<(u64, u64, bool)>,
     recited: Vec<u32>,
     told_runs: Vec<(u32, loom_text_tools::FieldTextRuns)>,
@@ -252,6 +253,7 @@ impl LivePage {
             told_swipes: swipes::Swipes::default(),
             key_calls: Vec::new(),
             activation: None,
+            played: Vec::new(),
             told: None,
             recited: Vec::new(),
             told_runs: Vec::new(),
@@ -302,6 +304,12 @@ pub fn page_presented(id: u64, revision: u64) -> bool {
             Some(())
         })
         .is_some()
+}
+
+pub fn media_played(id: u64, instance: u32, event: loom_motion::MediaEvent) {
+    if let Some(handle) = find::<PageHandle>(id) && let Ok(mut guard) = handle.try_lock() && let Some(live) = guard.as_mut() {
+        live.played.push((instance, event));
+    }
 }
 
 pub use pointer::{window_finger, window_pointer, window_scroll};
@@ -366,6 +374,7 @@ fn surface(value: Input<'_>) -> Option<Surface> {
         collecting_pins: false,
         rests: flags & 256 != 0,
         host_window_input: flags & 16777216 != 0,
+        host_row_tracks: flags & (1 << 25) != 0,
         fields: fields(value, flags & 128 != 0)?,
         indicator: indicator(value)?,
         row_keep: match row_keep {
@@ -645,8 +654,6 @@ fn bytes_hash(line_limit: i64, bytes: &[u8]) -> u64 {
 }
 
 pub struct Hosted {
-    #[cfg(feature = "language-server")]
-    opening_profile: Vec<u8>,
     asker: host::Asker,
     library: Option<std::sync::Arc<library::Library>>,
     raw_inputs: bool,
@@ -673,8 +680,6 @@ fn measured(text: PageText) -> ([f64; 2], Option<bool>, Option<f64>) {
 impl Hosted {
     fn new(asker: host::Asker, raw_inputs: bool) -> Self {
         Self {
-            #[cfg(feature = "language-server")]
-            opening_profile: Vec::new(),
             asker,
             library: None,
             raw_inputs,
@@ -1695,6 +1700,11 @@ pub(crate) fn open_hosted(document: Option<&[u8]>, access: u32, config: Option<&
     open_with_facts(document, access, config, asker).answer
 }
 
+const OVER_A_WINDOW: &[u16] = &{
+    use loom_compiler::PropKey::*;
+    [Background as u16, Gradient as u16, Backdrop as u16, Shadow as u16, BorderColor as u16, BorderWidth as u16]
+};
+
 pub(crate) fn open_with_facts(
     document: Option<&[u8]>,
     access: u32,
@@ -1721,12 +1731,6 @@ pub(crate) fn open_with_facts(
                 let &[settings, bindings, slots, colors, backdrop, ref mode @ ..] = list(root)? else {
                     return None;
                 };
-                let (mode, _profile) = match mode {
-                    [mode @ .., Input::Text("profile")] => (mode, true),
-                    _ => (mode, false),
-                };
-                #[cfg(feature = "language-server")]
-                let probe = _profile.then(loom_runtime::probe::Probe::start);
                 let (mode, swiped) = match mode {
                     [mode @ .., Input::Text("swipedRows"), page] => (mode, integer::<u64>(*page).and_then(find::<PageHandle>)),
                     _ => (mode, None),
@@ -1751,6 +1755,10 @@ pub(crate) fn open_with_facts(
                 let (mode, fonts) = match mode {
                     [mode @ .., Input::Text("fonts"), fonts] => (mode, *fonts),
                     _ => (mode, Input::Null),
+                };
+                let (mode, only_rules) = match mode {
+                    [mode @ .., Input::Text("rule")] => (mode, true),
+                    _ => (mode, false),
                 };
                 let (mode, rules, only) = match mode {
                     [mode @ .., Input::Text(how @ ("rules" | "check")), Input::Text(set)] => (mode, Some(*set), *how == "check"),
@@ -1830,6 +1838,7 @@ pub(crate) fn open_with_facts(
                 };
                 let mut env = input::appearance(library.environment(), colors)?;
                 env.eager_rows = eager;
+                if rules == Some("overlay") { env.root_without = OVER_A_WINDOW; }
                 if let Some(limit) = limit { env = env.with_element_limit(limit)?; }
                 if let Some(scope) = scope { env = env.with_document_scope((*scope).clone()); }
                 if !snapshots.is_empty() {
@@ -1852,31 +1861,29 @@ pub(crate) fn open_with_facts(
                     fetch: &mut fetch,
                 });
                 let names = host_texts(settings)?;
-                let mut page = Page::prepare_hosted(
-                    document,
-                    access,
-                    &initial,
-                    chunks,
-                    &bindings,
-                    env,
-                    surface,
-                    edges,
-                    rows,
-                    (backdrop, phase),
-                    deferred,
-                    draws_pins,
-                    host_animates,
-                    pause,
-                    &mut metrics,
-                );
+                let mut page = if only_rules {
+                    Page::prepare_rules(document, access, &initial, &bindings, env, surface, &mut metrics)
+                } else {
+                    Page::prepare_hosted(
+                        document,
+                        access,
+                        &initial,
+                        chunks,
+                        &bindings,
+                        env,
+                        surface,
+                        edges,
+                        rows,
+                        (backdrop, phase),
+                        deferred,
+                        draws_pins,
+                        host_animates,
+                        pause,
+                        &mut metrics,
+                    )
+                };
                 if let (Ok(page), Some(names)) = (&mut page, names) { page.set_host_texts(&names); }
                 if let (Ok(page), true) = (&mut page, lookup) { page.set_hosts_text(); }
-                #[cfg(feature = "language-server")]
-                if let Some(probe) = probe {
-                    let mut out = frame::Writer(Vec::new());
-                    out.profile(probe)?;
-                    metrics.hosted.as_mut()?.opening_profile = out.0;
-                }
                 Some(page.map(|page| (LivePage::boxed(page, surface, metrics, library), previous, swiped)))
             });
             match opened {

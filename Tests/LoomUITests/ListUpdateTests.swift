@@ -29,14 +29,7 @@ final class ListUpdateTests: XCTestCase {
         let window = makeWindow(view, style: [.titled])
         view.runtime.set("items", .list((0..<count).map { record($0) }))
         view.updateNow()
-        prepareRowsAhead(view)
         return (view, window, try XCTUnwrap(view.firstScroll()), try XCTUnwrap(view.runtime.lazyForEaches.first))
-    }
-
-    private func prepareRowsAhead(_ view: LoomView, within seconds: Double = 5, file: StaticString = #filePath, line: UInt = #line) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while view.hasPendingPrefetch, Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) }
-        XCTAssertFalse(view.hasPendingPrefetch, file: file, line: line)
     }
 
     private func isAhead(_ index: Int, _ list: Element, _ scroll: Element) -> Bool {
@@ -61,7 +54,6 @@ final class ListUpdateTests: XCTestCase {
         let (view, window, scroll, list) = try make()
         defer { window.close() }
         view.scroll(scroll, by: 4000)
-        prepareRowsAhead(view)
         let before = rows(list)
         let ahead = before.filter { isAhead($0.key, list, scroll) }.values.map(ObjectIdentifier.init)
         XCTAssertGreaterThan(ahead.count, 20)
@@ -71,7 +63,6 @@ final class ListUpdateTests: XCTestCase {
         XCTAssertTrue(Set(rows(list).values.map(ObjectIdentifier.init)).isSuperset(of: ahead))
         XCTAssertLessThan(view.metrics.createdLayers - layers, 12)
         checkRows(list, scroll)
-        XCTAssertFalse(view.hasPendingPrefetch)
     }
 
     func testRowsArePreparedAheadAfterAFilterChanges() throws {
@@ -81,9 +72,7 @@ final class ListUpdateTests: XCTestCase {
             view.runtime.set("query", .string(query))
             view.updateNow()
             checkRows(list, scroll, query)
-            prepareRowsAhead(view)
             view.scroll(scroll, by: scroll.frame.height * 2)
-            prepareRowsAhead(view)
             XCTAssertGreaterThan(rows(list).keys.filter { isAhead($0, list, scroll) }.count, 10, query)
             checkRows(list, scroll, query)
         }

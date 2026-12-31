@@ -581,6 +581,28 @@ fn a_newer_edit_replaces_the_check_of_an_older_one() {
 }
 
 #[test]
+fn a_colour_or_a_font_that_the_theme_of_the_engine_lacks_is_an_error_without_a_host() {
+    let folder = Folder::new(&[("host/profile.json", r#"{"name":"Shop","libraries":[]}"#)]);
+    let messages = |args: &[&str], uri: &str, text: &str| {
+        let mut server = Program::launch(args, &folder.0);
+        server.start();
+        server.open(uri, text);
+        let issues = server.issues(uri, 1);
+        issues.iter().map(|issue| (span(issue), issue.string("message").unwrap().to_owned())).collect::<Vec<_>>()
+    };
+    let page = "Text(\"a\").color(.secondry).font(.hugeTitle)";
+    for uri in [folder.uri("page.loom"), "untitled:page.loom".into()] {
+        let found = messages(&[], &uri, page);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].0[..2], [0, 16]);
+        assert!(found[0].1.starts_with("unknown colour token .secondry"), "{found:?}");
+        assert!(found[1].1.starts_with("unknown font style .hugeTitle"), "{found:?}");
+        assert!(messages(&[], &uri, "Text(\"a\").color(.secondary).font(.title)").is_empty());
+        assert!(messages(&["--profile", "host"], &uri, page).is_empty());
+    }
+}
+
+#[test]
 fn only_the_programs_link_the_server() {
     let manifest = fs::read_to_string(repository().join("Package.swift")).unwrap();
     let name = "\"LoomLanguageServer\"";

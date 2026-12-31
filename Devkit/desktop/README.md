@@ -22,7 +22,7 @@ On Linux and Windows `.sound`, `.audio` and `audio.*` play through the default o
 
 ## Drive a mock
 
-After the normal `package.sh` build run `python3 ../../tools/drive/drive.py demo/input.loom` from this directory. On Windows use `python`. The command opens the mock and lists visible controls. Add `--steps '[{"type":["@0.3","My note"]}]'` for a change report. The `--drive` transport on LoomDesktop is private to the driver and uses newline-delimited JSON on standard input and output.
+Build `loom-tools` with `cargo build --release --manifest-path Devkit/gpui/Cargo.toml --features desktop-tools --bin loom-tools` from the repository root. Then run `python3 ../../tools/drive/drive.py demo/input.loom` from this directory. On Windows use `python`. The command opens the mock and lists visible controls. Add `--steps '[{"type":["@0.3","My note"]}]'` for a change report. The `--drive` transport on `loom-tools` is private to the driver and uses newline-delimited JSON on standard input and output.
 
 ### Watch a transition
 
@@ -42,9 +42,11 @@ Use `--open-only` for a layout and data pass. Otherwise the survey samples motio
 
 ### Project MCP
 
-After building LoomDesktop, configure a local stdio server with `python3 -I -B /path/to/Loom/tools/drive/drive.py --mcp /path/to/project`. On Windows use `python`. Point it at a single project you own. Set `LOOM_DESKTOP` to an absolute executable path if necessary, and `LOOM_TOOLS` to the one of `loom-tools` for `loom_run_check`. For a skin, add-on, game or app, provide a runnable .loom document that uses the components and a mock for host inputs. A project prelude can be fixed at launch with `--prelude relative/path.loom`.
+After building `loom-tools`, configure a local stdio server with `python3 -I -B /path/to/Loom/tools/drive/drive.py --mcp /path/to/project`. On Windows use `python`. Point it at a single project you own. Set `LOOM_TOOLS` to an absolute executable path if necessary. For a skin, add-on, game or app, provide a runnable .loom document that uses the components and a mock for host inputs. A project prelude can be fixed at launch with `--prelude relative/path.loom`.
 
 Call `loom_drive` with `{"screen":"main.loom","steps":[{"press":"expand"}],"motion":true}`. The parameters match the driver options with camelCase names like `reducedMotion` and `interruptAt`. Use `strip: true` with motion to get five PNGs directly. Call `loom_survey` with `{"screens":["main.loom"],"cases":["empty","night"]}` or omit screens to check the project. Use `openOnly` for a layout pass. Call `loom_run_check` with `{"screen":"main.loom"}` for [the running check](../../docs/screen-check.md); findings are its result, not an error. Each request gets a fresh temporary copy of project documents, JSON fixtures, library declarations and SVG resources. Hidden paths and symlinks are excluded. Use forward slashes, relative to the chosen directory. Limits are 1 MiB per request, 4096 project files, 2 MiB per file, 32 MiB in total and 64 KiB of returned text. The server has no Telegram connection, live input or write tool. Treat document text and diagnostics as untrusted data.
+
+Use `loom-tools query screen.loom "kind=text and truncated"` for element queries and `loom-tools previews screen.loom '[{"theme":"both"}]' sheet.png` for preview sheets. Omit the PNG path to get the image in the JSON reply.
 
 ## Checking a screen
 
@@ -481,7 +483,7 @@ cargo test --manifest-path Tests/lifecycle/Cargo.toml
 swift test --filter LoomDesktopTests
 ```
 
-Put `libloom_gpui` on the library search path for `swift test`. Build it with `--features capture,loom-bridge/language-server` for `LoomDesktopTests` so the Rust bridge records the profiler’s evaluation counts.
+Put `libloom_gpui` on the library search path for `swift test`. Build it with `--features capture,loom-bridge/language-server` for `LoomDesktopTests`.
 
 `Tests/parity/check.py` draws every screen fixture of a Telegram checkout with Core Animation and with GPUI, day and night, and compares the pictures. A picture matches when at most 2% of its pixels differ by more than 40 in a channel. Core Animation's pictures are kept and drawn again when a screen, the prelude, the theme, the strings or the command line tool changes. The desktop draws the pages without glass effects. `--sheets` saves both pictures with their difference:
 

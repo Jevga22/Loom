@@ -27,6 +27,15 @@ final class PortablePictureTests: XCTestCase {
         XCTAssertEqual(picture.colorAt(CGPoint(x: 20, y: 9)), .clear)
     }
 
+    func testRenderAppliesCorners() throws {
+        var drawing = LoomPictureDrawing(size: CGSize(width: 16, height: 16), scale: 1.5)
+        drawing.fill(drawing.bounds, red)
+        let plain = drawing.render()?.makeImage(), rounded = drawing.render(corners: LoomImageOptions(topLeft: 8))?.makeImage()
+        XCTAssertEqual(try pixel(plain, 0, 0), [0, 0, 255, 255])
+        XCTAssertEqual(try pixel(rounded, 0, 0), [0, 0, 0, 0])
+        XCTAssertEqual(try pixel(rounded, 23, 0), [0, 0, 255, 255])
+    }
+
     func testAdjustsPremultipliedBGRAInPaddedRows() throws {
         var drawing = LoomPictureDrawing(size: CGSize(width: 2, height: 2))
         drawing.fill(CGRect(x: 0, y: 1, width: 1, height: 1), LoomColor(red: 1, green: 0.5, blue: 0.25, alpha: 0.5))

@@ -42,25 +42,6 @@ final class TextEditorTypesetterEditTests: XCTestCase {
         }
     }
 
-    func testRandomFlagsEqualAValueForEachCharacter() {
-        var random = Sample.Random(state: 104_729)
-        for round in 0..<60 {
-            var flags = TextEditorMarks<Int>(), values = Array(repeating: 0, count: 60)
-            for step in 0..<40 {
-                let start = Int.random(in: 0...values.count, using: &random), end = min(values.count, start + Int.random(in: 0...12, using: &random))
-                let range = NSRange(location: start, length: end - start), value = Int.random(in: 0...3, using: &random)
-                switch value {
-                case 0: flags.clear(range)
-                case 3: flags.edit(range, length: 6)
-                default: flags.set(value, in: range)
-                }
-                values.replaceSubrange(start..<end, with: Array(repeating: value % 3, count: value == 3 ? 6 : range.length))
-                XCTAssertEqual(values.indices.map { flags.run(at: $0)?.value ?? 0 }, values, "round \(round) step \(step)")
-                XCTAssertEqual(flags.runs.count, values.indices.filter { values[$0] != 0 && ($0 == 0 || values[$0 - 1] != values[$0]) }.count, "round \(round) step \(step)")
-            }
-        }
-    }
-
     #if LOOM_PORTABLE
     func testMarkedTextIsUnderlinedInTheVisibleLines() throws {
         let laid = TextEditorLines(Sample.plain("abc\ndef\nghi"), width: 200), rows = laid.rows
@@ -71,9 +52,11 @@ final class TextEditorTypesetterEditTests: XCTestCase {
         XCTAssertIdentical(drawing.retained, laid.editor)
         XCTAssertEqual(drawing.area, area)
         XCTAssertEqual(drawing.scale, 2)
-        XCTAssertEqual(drawing.underlines, [.list([.int(1), .int(5), .bool(false)]), .list([.int(5), .int(6), .bool(true)])])
+        XCTAssertEqual(laid.underlines.map(\.range), [NSRange(location: 1, length: 4), NSRange(location: 5, length: 1)])
+        XCTAssertEqual(laid.underlines.map(\.value), [.marked, .clause])
         laid.clearUnderlines()
-        XCTAssertEqual(laid.drawing(in: rows[1].line, scale: 2)?.editor?.underlines, [])
+        XCTAssertNotNil(laid.drawing(in: rows[1].line, scale: 2)?.editor)
+        XCTAssertTrue(laid.underlines.isEmpty)
         XCTAssertNil(laid.drawing(in: CGRect(x: 0, y: 900, width: 10, height: 10), scale: 2))
     }
     #endif
@@ -102,12 +85,22 @@ final class TextEditorTypesetterEditTests: XCTestCase {
     func testADrawingKeepsTheColorsOfTheText() throws {
         let red = LoomColor(red: 1, green: 0, blue: 0, alpha: 1), blue = LoomColor(red: 0, green: 0, blue: 1, alpha: 1)
         let laid = TextEditorLines(Sample.plain("abcd"), width: 200)
+        func inks() throws -> [(NSRange, [Double])] {
+            var reader = try XCTUnwrap(laid.frames(laid.whole, picture: (laid.used, 1, nil)).picture)
+            return try XCTUnwrap(reader.items(minimum: 40) { reader in
+                guard let range = reader.range(), let r = reader.double(), let g = reader.double(), let b = reader.double(), let a = reader.double() else { return nil }
+                return (range, [r, g, b, a])
+            })
+        }
         laid.storage.addAttribute(.foregroundColor, value: red, range: NSRange(location: 0, length: 3))
         laid.setInk(blue, in: NSRange(location: 1, length: 1))
-        let drawing = try XCTUnwrap(laid.drawing(in: laid.used, scale: 1)?.editor)
-        XCTAssertEqual(drawing.inks, [.list([.int(1), .int(2), .list([.double(0), .double(0), .double(1), .double(1)])])])
+        XCTAssertNotNil(laid.drawing(in: laid.used, scale: 1)?.editor)
+        let painted = try inks(), expected = try XCTUnwrap(blue.srgbComponents)
+        XCTAssertEqual(painted.map(\.0), [NSRange(location: 1, length: 1)])
+        XCTAssertEqual(painted.map(\.1), [[expected[0], expected[1], expected[2], expected[3]]])
         laid.setInk(nil, in: NSRange(location: 0, length: 4))
-        XCTAssertEqual(laid.drawing(in: laid.used, scale: 1)?.editor?.inks, [])
+        XCTAssertNotNil(laid.drawing(in: laid.used, scale: 1)?.editor)
+        XCTAssertTrue(try inks().isEmpty)
     }
     #endif
 }

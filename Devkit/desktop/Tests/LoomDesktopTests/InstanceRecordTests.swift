@@ -83,7 +83,7 @@ final class InstanceRecordTests: XCTestCase {
         MetalView("halves", instances: bars).frame(width: 16, height: 16)
         """
         let bar: Value = ["x": 8, "y": 8, "width": 4, "height": 2, "args": [1, 0, 0]]
-        let full = Array(repeating: bar, count: LoomShaderCode.maxInstances)
+        let full = Array(repeating: bar, count: 512)
         let extra: [String: Value] = ["bars": .list(full + [bar])]
         let empty = try shot(source)
         let painted = try shot(source, trust: .untrusted, state: ["bars": .list(full)])

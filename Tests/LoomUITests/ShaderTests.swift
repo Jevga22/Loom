@@ -62,16 +62,6 @@ final class ShaderTests: XCTestCase {
         XCTAssertThrowsError(try LoomCompiler.compile("Text(\"a\").shader(\"x\", speed: 2)"))
     }
 
-    func testPackedArguments() {
-        let packed = LoomShaderState.pack([4, [1, 2, 3], "red", true], theme: .light)
-        XCTAssertEqual(packed[0], 4)
-        XCTAssertEqual(Array(packed[4..<8]), [1, 2, 3, 0])
-        XCTAssertEqual(packed[8], 1, accuracy: 0.01)
-        XCTAssertEqual(packed[11], 1)
-        XCTAssertEqual(packed[12], 1)
-        XCTAssertEqual(packed.count, 32)
-    }
-
     func testIdentityShaderReproducesContentExactly() throws {
         let w = 64, h = 32
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
@@ -82,7 +72,8 @@ final class ShaderTests: XCTestCase {
             }
         }
         let image = ctx.makeImage()!
-        let out = try XCTUnwrap(LoomShaders.renderImage("identity", content: image, size: CGSize(width: 32, height: 16), scale: 2))
+        let page = try ShadedPage(##"Rect().fill("#fff").layerEffect("identity", passes: [["blur": 0]])"##, width: 32, height: 16, scale: 2)
+        let out = try page.state.picture(over: shaderTexture(image))
         let a = pixels(image), b = pixels(out)
         XCTAssertEqual(a.count, b.count)
         XCTAssertEqual(zip(a, b).map { abs(Int($0) - Int($1)) }.max(), 0)
@@ -92,12 +83,13 @@ final class ShaderTests: XCTestCase {
         let ctx = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
         ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
-        let gray = pixels(try XCTUnwrap(LoomShaders.renderImage("grayscale", content: ctx.makeImage(), size: CGSize(width: 8, height: 8), scale: 1, args: [1])))
+        let effect = try ShadedPage(##"Rect().fill("#fff").colorEffect("grayscale", 1)"##, width: 8, height: 8)
+        let gray = pixels(try effect.state.picture(over: shaderTexture(XCTUnwrap(ctx.makeImage()))))
         XCTAssertEqual(gray[0], gray[1])
         XCTAssertEqual(gray[1], gray[2])
-        let fill = pixels(try XCTUnwrap(LoomShaders.renderImage("aurora", content: nil, size: CGSize(width: 8, height: 8), scale: 1)))
+        let fill = pixels(try ShadedPage(#"MetalView("aurora")"#, width: 8, height: 8).state.picture())
         XCTAssertEqual(fill[3], 255)
-        XCTAssertNil(LoomShaders.renderImage("no_such_shader", content: nil, size: CGSize(width: 8, height: 8), scale: 1))
+        XCTAssertNil(LoomShaders.shared.pipeline("no_such_shader"))
     }
 
     func testTweenedArgumentsDrawThroughTheMetalLayerUntilTheyLand() throws {
@@ -111,11 +103,45 @@ final class ShaderTests: XCTestCase {
         view.runtime.set("k", .double(1))
         view.updateNow()
         settle()
-        XCTAssertNotEqual(state.args, LoomShaderState.pack([1], theme: view.theme), "the arguments are still on their way")
+        let early = state.list
         let metal = try XCTUnwrap(state.metalLayer, "moving arguments present drawables instead of a new surface on every commit")
         XCTAssertFalse(metal.isHidden)
         XCTAssertTrue(state.frameLayer.isHidden)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        view.updateNow()
+        XCTAssertNotEqual(state.list, early, "the arguments were still on their way")
         _ = window
+    }
+
+    @MainActor func testALiveShaderChangesItsSizeBetweenFrames() throws {
+        guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        let document = try LoomCompiler.compile("state wide = 8\nHStack(spacing: 0) { MetalView(\"aurora\", animated: true).frame(width: wide, height: 8).id(\"target\"); Spacer() }", trust: .app)
+        LoomShaderState.renderQueue.suspend()
+        var isSuspended = true
+        defer { if isSuspended { LoomShaderState.renderQueue.resume() } }
+        let page = try ShadedPage(document, width: 32, height: 8), metal = try XCTUnwrap(page.state.metalLayer)
+        XCTAssertEqual(metal.drawableSize, CGSize(width: 8, height: 8))
+        page.host.runtime.set("wide", .int(16))
+        page.host.updateNow()
+        XCTAssertEqual(page.state.list?.width, 16)
+        XCTAssertEqual(metal.drawableSize, CGSize(width: 8, height: 8), "a frame is still on its way to the old size")
+        LoomShaderState.renderQueue.resume()
+        isSuspended = false
+        LoomShaderState.renderQueue.sync {}
+        settle()
+        page.state.tick()
+        XCTAssertEqual(metal.drawableSize, CGSize(width: 16, height: 8))
+    }
+
+    @MainActor func testAShaderTooWideForAPictureDrawsOnceItFits() throws {
+        guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        let page = try ShadedPage(LoomCompiler.compile("state wide = 20000\nHStack(spacing: 0) { MetalView(\"aurora\").frame(width: wide, height: 8).id(\"target\"); Spacer() }", trust: .app), width: 32, height: 8)
+        XCTAssertNil(page.state.list)
+        XCTAssertEqual(page.state.draws, 0)
+        page.host.runtime.set("wide", .int(16))
+        page.host.updateNow()
+        XCTAssertEqual(page.state.list?.width, 16)
+        XCTAssertEqual(page.state.draws, 1)
     }
 
     func testShadedViewCapturesItsOwnPaintAndChildrenUpright() throws {
@@ -159,13 +185,14 @@ final class ShaderTests: XCTestCase {
         XCTAssertEqual(state.captures, captures + 1)
         XCTAssertEqual(state.draws, draws + 1)
         XCTAssertTrue(state.holdsTexture)
+        let list = state.list
         view.runtime.set("amount", .double(0.5))
         view.updateNow()
         settle()
         XCTAssertEqual(state.captures, captures + 1)
         XCTAssertEqual(state.draws, draws + 2)
         XCTAssertEqual(view.layoutEngine.measureCount, measures)
-        XCTAssertEqual(state.args[0], 0.5, accuracy: 0.0001)
+        XCTAssertNotEqual(state.list, list)
         view.updateNow()
         settle()
         XCTAssertEqual(state.draws, draws + 2)

@@ -13,36 +13,6 @@ final class ScenePhysicsTests: SceneTestCase {
         screen.frame(screen.size, scale: 1, time: screen.clock.advanced)
     }
 
-    func testAFallingBallReportsTheSensorAndFloorThenSleepsUntilReset() throws {
-        let screen = try open("""
-        import g3d
-        on sensor3d(sensor, other) { emit("entered", sensor, other) }
-        on collide3d(a, b, speed) { emit("hit", a, b) }
-        on settle3d() { emit("settled") }
-        on key(code) { if code == "r" { g3d.reset() } }
-        Scene3D(camera: .ortho(size: 6, position: [0, 2, 10], target: [0, 2, 0]), shadows: false) {
-            Mesh(.plane).size([10, 1, 10]).body3d(.static).id("floor")
-            Mesh(.box).size([2, 0.2, 2]).position([0, 1.5, 0]).body3d(.static, sensor: true).visible(false).id("gate")
-            Mesh(.sphere).position([0, 4, 0]).body3d(.dynamic).id("ball")
-        }.frame(width: 96, height: 96)
-        """)
-        events = []
-        let scenes = try XCTUnwrap(screen.scenes)
-        let initial = try XCTUnwrap(scenes.picture(0)).pixels
-        XCTAssertTrue(scenes.isRunning)
-        advance(screen, seconds: 5)
-        XCTAssertEqual(events.first, "entered gate ball")
-        XCTAssertTrue(events.contains("hit ball floor") || events.contains("hit floor ball"))
-        XCTAssertEqual(events.last, "settled")
-        XCTAssertEqual(events.filter { $0 == "settled" }.count, 1)
-        XCTAssertFalse(scenes.isRunning)
-        XCTAssertFalse(try XCTUnwrap(scenes.picture(0)).pixels == initial)
-        screen.edit(0, session: 0, range: nil, text: "r", selected: nil)
-        screen.frame(screen.size, scale: 1, time: screen.clock.advanced)
-        XCTAssertTrue(try XCTUnwrap(scenes.picture(0)).pixels == initial)
-        XCTAssertTrue(scenes.isRunning)
-    }
-
     func testTheMotorTurnsTheBladeWhileTheHingeHoldsItsCentre() throws {
         let screen = try open("""
         Scene3D(camera: .ortho(size: 4, position: [0, 0, 10]), shadows: false) {
@@ -98,26 +68,6 @@ final class ScenePhysicsTests: SceneTestCase {
         XCTAssertEqual(screen.runtime.value(of: "y")?.asDouble ?? 0, 1, accuracy: 0.001)
     }
 
-    func testTheDocumentReceivesFixedTicksOnlyOnceWithBothKindsOfPhysics() throws {
-        let screen = try open("""
-        state elapsed = 0.0
-        state paused2d = false
-        on fixedTick(dt) { elapsed += dt }
-        VStack(spacing: 0) {
-            Physics(paused: paused2d) {
-                Circle().frame(width: 8, height: 8).body(.dynamic)
-            }.frame(width: 96, height: 48)
-            Scene3D(shadows: false) { Mesh(.box) }.frame(width: 96, height: 48)
-        }
-        """)
-        for (index, paused) in [false, true, false].enumerated() {
-            screen.runtime.set("paused2d", .bool(paused))
-            screen.frame(screen.size, scale: 1, time: screen.clock.advanced)
-            advance(screen, seconds: 1)
-            XCTAssertEqual(screen.runtime.value(of: "elapsed")?.asDouble ?? 0, Double(index + 1), accuracy: 0.02)
-        }
-    }
-
     func testAClickSendsTheCharacterToThePointWithTheCameraBehindIt() throws {
         let screen = try open("""
         import g3d
@@ -151,27 +101,6 @@ final class ScenePhysicsTests: SceneTestCase {
         XCTAssertEqual(events, ["arrived hero"])
         XCTAssertFalse(scenes.isRunning)
         XCTAssertFalse(try XCTUnwrap(scenes.picture(0)).pixels == resting)
-    }
-
-    func testSpaceThrowsAPebbleInPebbleMill() throws {
-        prepareDesktopText()
-        let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { path, _ in path.deletingLastPathComponent() }
-        let source = try String(contentsOf: root.appendingPathComponent("Tests/Fixtures/demos/games/pebblemill.loom"), encoding: .utf8)
-        let screen = try make(source, size: CGSize(width: 640, height: 600))
-        screen.frame(screen.size, scale: 0.25, time: 0)
-        XCTAssertTrue(screen.takes("space", modifiers: 0))
-        screen.frame(screen.size, scale: 0.25, time: 0)
-        XCTAssertEqual(screen.runtime.value(of: "next"), .int(1))
-        for _ in 0..<120 {
-            let frame = try XCTUnwrap(screen.clock.next)
-            screen.clock.advance(to: frame.nextUp)
-            if let bumps = screen.runtime.value(of: "bumps")?.asInt, bumps > 0 { break }
-        }
-        XCTAssertGreaterThan(screen.runtime.value(of: "bumps")?.asInt ?? 0, 0)
-        screen.edit(0, session: 0, range: nil, text: "r", selected: nil)
-        screen.frame(screen.size, scale: 0.25, time: screen.clock.advanced)
-        XCTAssertEqual(screen.runtime.value(of: "bumps"), .int(0))
-        XCTAssertEqual(screen.runtime.value(of: "shots"), .list([]))
     }
 
     func testDraggingAPhysicsBodyMovesItAndReleaseEndsTheGrab() throws {

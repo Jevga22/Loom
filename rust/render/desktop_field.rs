@@ -407,7 +407,6 @@ pub(super) fn paint(
     let rows = typed_rows(layout, layer, rows);
     loom_bridge::set_typing_host(TypingHost {
         clusters,
-        words,
         rows: |request| {
             let Some((field, text)) = request.other else { return laid_rows(request.layout) };
             Laid::find(request.layout, field, |laid| Some(laid.all_rows(text, 0))).unwrap_or_default()

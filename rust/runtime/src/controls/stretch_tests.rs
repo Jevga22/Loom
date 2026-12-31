@@ -375,6 +375,25 @@ fn resting_touch_restarts_and_begin_continues() {
     assert!(r.route.buffered().is_empty() && r.released.is_empty());
 }
 #[test]
+fn the_mac_strip_gestures_stay_with_what_their_first_move_chose() {
+    // (x, y, phase, momentum, reaches the strip), as `StripWheelTests` of the Mac sent them.
+    let gestures: [&[(f64, f64, u64, u64, bool)]; 3] = [
+        &[(0., -10., 1, 0, false), (-20., -10., 4, 0, false), (-20., 0., 0, 4, false), (0., 0., 8, 0, false),
+          (0., 0., 0, 8, false), (-30., 0., 1, 0, true), (-30., 0., 4, 0, true)],
+        &[(0., 0., 1, 0, true), (-30., 0., 4, 0, true), (0., 0., 8, 0, true), (0., 0., 0, 8, true),
+          (0., 0., 1, 0, true), (0., -20., 4, 0, false)],
+        &[(0., 0., 1, 0, true), (-20., 0., 4, 0, true)],
+    ];
+    for (gesture, events) in gestures.into_iter().enumerate() {
+        let mut r = Router::new(true);
+        for (at, &(x, y, phase, momentum, strip)) in events.iter().enumerate() {
+            assert_eq!(r.send(x, y, phase, momentum, true, true), strip, "gesture {gesture}, event {at}");
+        }
+        assert!(r.route.buffered().is_empty(), "gesture {gesture}");
+    }
+}
+
+#[test]
 fn plain_strip_takes_whole_gesture() {
     let mut r = Router::new(false);
     assert!(r.send(0., 30., 1, 0, true, true));

@@ -68,16 +68,6 @@ final class TextCheckingCommandTests: XCTestCase {
         XCTAssertEqual(known, Set(toggles.keys).union(["checkSpelling:", "showGuessPanel:", "ignoreSpelling:", "learnSpelling:"]))
     }
 
-    func testTypingChecksTheParagraphUpToTheCaret() {
-        let text = "one two\nthree 👍 four\n" as NSString
-        XCTAssertNil(LoomTextCheckingSession.typedRange(in: text, caret: 0))
-        XCTAssertEqual(LoomTextCheckingSession.typedRange(in: text, caret: 3), NSRange(location: 0, length: 3))
-        XCTAssertEqual(LoomTextCheckingSession.typedRange(in: text, caret: 8), NSRange(location: 0, length: 8))
-        XCTAssertEqual(LoomTextCheckingSession.typedRange(in: text, caret: 16), NSRange(location: 8, length: 8))
-        XCTAssertEqual(LoomTextCheckingSession.typedRange(in: text, caret: text.length), NSRange(location: 8, length: text.length - 8))
-        XCTAssertNil(LoomTextCheckingSession.typedRange(in: "", caret: 0))
-    }
-
     func testAGuessAppliesOnlyWhileItsWordIsStillThere() {
         let choice = TextEditorSpellingChoice(range: NSRange(location: 4, length: 3), word: "teh", replacement: "the")
         XCTAssertTrue(choice.applies(to: "and teh end"))

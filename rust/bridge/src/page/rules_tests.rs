@@ -17,13 +17,16 @@ fn text(value: &str) -> Vec<u8> {
 extern "C" fn silent(_: u64, _: u32, _: u64, _: usize) {}
 
 fn open(source: &str, trust: u32, set: Option<&str>) -> LoomPageOpening {
+    open_document(&test_document(source), trust, set)
+}
+
+fn open_document(document: &[u8], trust: u32, set: Option<&str>) -> LoomPageOpening {
     let surface = list(&[100, 80, 0, 1, 1, 0, 0, 0].map(int));
     let mut fields = vec![surface, list(&[]), list(&[]), vec![7, 0, 0, 0, 0], vec![0], vec![2]];
     if let Some(set) = set {
         fields.extend([text("rules"), text(set)]);
     }
     let config = [b"LPI1".to_vec(), list(&fields)].concat();
-    let document = test_document(source);
     crate::loom_page_open_hosted(document.as_ptr(), document.len(), trust, config.as_ptr(), config.len(), 1, Some(silent))
 }
 
@@ -124,4 +127,35 @@ fn a_check_runs_nothing_of_the_page() {
     assert_eq!(ASKED.load(Relaxed), 0);
     open(&[]);
     assert!(ASKED.load(Relaxed) > 0, "opening the same page does ask the host");
+}
+
+#[test]
+fn an_overlay_does_not_paint_its_root() {
+    use loom_compiler::{NodeKind, PropKey};
+    let source = r##"state on = true
+VStack { if on { VStack { Text("a").background("#ff0000") }.background("#00ff00").border("#0000ff", 2).opacity(0.5) } }.background("#ffffff")"##;
+    let whole = super::motion_tests::compiled(source);
+    let mut inner = whole.clone();
+    let at = whole.nodes.iter().position(|node| node.kind == NodeKind::Conditional).unwrap();
+    let shown = whole.nodes[at].children[0] as usize;
+    inner.root = at as i32;
+    inner.nodes[at].children = whole.nodes[shown].children.clone();
+    let painted = |document: &loom_compiler::Document, set| {
+        let opening = open_document(&document.encoded().unwrap(), 0, set);
+        let handle = find::<super::PageHandle>(opening.answer.id).unwrap();
+        let keys: Vec<_> = {
+            let live = handle.lock().unwrap();
+            let document = live.as_ref().unwrap().page.session().document();
+            let nodes = document.tree.nodes.iter();
+            nodes.flat_map(|node| node.properties.slice(&document.tree.properties).unwrap()).map(|property| property.key).collect()
+        };
+        opens(opening);
+        [PropKey::Background, PropKey::BorderColor, PropKey::BorderWidth, PropKey::Text, PropKey::Opacity]
+            .map(|key| keys.iter().filter(|&&found| found == key as u16).count())
+    };
+    for document in [&whole, &inner] {
+        assert_eq!(painted(document, None), [3, 1, 1, 1, 1]);
+    }
+    assert_eq!(painted(&whole, Some("overlay")), [2, 1, 1, 1, 1]);
+    assert_eq!(painted(&inner, Some("overlay")), [2, 0, 0, 1, 1]);
 }

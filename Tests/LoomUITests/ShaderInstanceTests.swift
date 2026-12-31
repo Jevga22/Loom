@@ -26,36 +26,14 @@ final class ShaderInstanceTests: XCTestCase {
         XCTAssertNoThrow(try LoomCompiler.compile(#"MetalView("appGlyph", instances: [["x": 1, "width": 1, "height": 1]])"#, trust: .app), "an app-registered instance shader is unknown to the compiler")
         XCTAssertThrowsError(try LoomCompiler.compile(#"MetalView("appGlyph", instances: [["x": 1]])"#, trust: .user))
         XCTAssertThrowsError(try LoomCompiler.compile(#"MetalView("noise", instances: [["x": 1]])"#, trust: .app))
-        let many = Array(repeating: #"["x": 1]"#, count: LoomShaderCode.maxInstances + 1).joined(separator: ", ")
+        let many = Array(repeating: #"["x": 1]"#, count: 513).joined(separator: ", ")
         XCTAssertThrowsError(try LoomCompiler.compile(#"MetalView("quad", instances: [\#(many)])"#, trust: .user))
         XCTAssertNoThrow(try LoomCompiler.compile(#"MetalView("quad", instances: [\#(many)])"#, trust: .app))
-
-        let packed = LoomShaderInstance.pack([LoomShaderInstance(values: LoomShaderInstance.defaults)], shown: [], atlas: nil)
-        XCTAssertEqual(packed.count, LoomShaderInstance.floatsPerInstance)
     }
 
-    private func pixels(_ state: LoomShaderState, width: Int, height: Int) throws -> [UInt8] {
-        let shaders = LoomShaders.shared
-        let queue = try XCTUnwrap(shaders.queue)
-        let pipeline = try XCTUnwrap(shaders.instancePipeline(state.name, library: state.library, place: state.place))
-        let target = try XCTUnwrap(shaders.makeTexture(width: width, height: height, renderTarget: true))
-        let instances = try XCTUnwrap(state.instances)
-        let bindings = state.inputs?.bindings ?? []
-        let data = LoomShaderInstance.pack(instances, shown: state.shownInstances, atlas: bindings.first ?? nil)
-        let size = CGSize(width: width, height: height)
-        let buffer = try XCTUnwrap(LoomShaderChain.encode(queue: queue, builtins: nil, target: target, inputs: bindings, steps: []) { b, t in
-            LoomShaderChain.drawInstances(b, pipeline, into: t, uniforms: LoomShaderChain.uniforms(size: size, scale: 1, time: 0, args: state.args, contentScale: 1, sourceScale: 1, target: t), data: data, count: instances.count, inputs: bindings)
-        })
-        if target.storageMode == .managed, let blit = buffer.makeBlitCommandEncoder() {
-            blit.synchronize(resource: target)
-            blit.endEncoding()
-        }
-        buffer.commit()
-        buffer.waitUntilCompleted()
-        XCTAssertNil(buffer.error)
-        var out = [UInt8](repeating: 0, count: width * height * 4)
-        target.getBytes(&out, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        return out
+    private func pixel(_ image: CGImage, _ x: Int, _ y: Int, scale: Int = 1) -> [UInt8] {
+        let start = (y * image.width + x) * scale * 4
+        return Array(bytes(image)[start ..< start + 4])
     }
 
     static let placed = ##"""
@@ -106,6 +84,7 @@ final class ShaderInstanceTests: XCTestCase {
         let document = try LoomCompiler.compile(Self.placed, trust: .untrusted)
         let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: 24, height: 8), trust: .untrusted)
         let window = makeWindow(view)
+        defer { window.close() }
         view.updateNow()
         var tries = 0
         while view.mountedLayer("target")?.shader == nil, tries < 100 {
@@ -113,21 +92,37 @@ final class ShaderInstanceTests: XCTestCase {
             view.updateNow()
             tries += 1
         }
-        let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
+        let state = try XCTUnwrap(view.mountedLayer("target")?.shader), scale = Int(view.renderer.scale)
         XCTAssertEqual(state.instances?.count, 3)
         XCTAssertEqual(state.place, "dotsPlace")
-        func px(_ p: [UInt8], _ x: Int, _ y: Int) -> [UInt8] { Array(p[(y * 24 + x) * 4 ..< (y * 24 + x) * 4 + 4]) }
-        var p = try pixels(state, width: 24, height: 8)
-        XCTAssertEqual(px(p, 4, 4), [0, 0, 255, 255])
-        XCTAssertEqual(px(p, 12, 4), [255, 0, 0, 255])
-        XCTAssertEqual(px(p, 20, 4), [0, 0, 0, 0], "an instance placed with no opacity is not drawn")
-        XCTAssertEqual(px(p, 8, 4), [0, 0, 0, 0])
+        var picture = try state.picture()
+        XCTAssertEqual(pixel(picture, 4, 4, scale: scale), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(picture, 12, 4, scale: scale), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(picture, 20, 4, scale: scale), [0, 0, 0, 0], "an instance placed with no opacity is not drawn")
+        XCTAssertEqual(pixel(picture, 8, 4, scale: scale), [0, 0, 0, 0])
         set(view, "shift", .int(2))
         settle()
-        p = try pixels(state, width: 24, height: 8)
-        XCTAssertEqual(px(p, 3, 4), [0, 0, 0, 0])
-        XCTAssertEqual(px(p, 6, 4), [0, 0, 255, 255])
-        XCTAssertEqual(px(p, 14, 4), [255, 0, 0, 255])
+        picture = try state.picture()
+        XCTAssertEqual(pixel(picture, 3, 4, scale: scale), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(picture, 6, 4, scale: scale), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(picture, 14, 4, scale: scale), [0, 0, 255, 255])
+    }
+
+    @MainActor func testPlacedInstancesDrawWithATexture() throws {
+        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        let source = Self.placed.replacingOccurrences(of: #"place: "dotsPlace")"#, with: #"place: "dotsPlace", textures: [["glyphs": "8", "size": 28]])"#)
+        var document = try LoomCompiler.compile(source, trust: .app)
+        try LoomShaderBuild.embedLibrary(&document, file: "placed.loom")
+        let state = try ShadedPage(document, width: 24, height: 8).state
+        XCTAssertNotNil(state.inputs?.bindings.first ?? nil)
+        XCTAssertEqual(pixel(try state.picture(), 4, 4), [255, 0, 0, 255])
+    }
+
+    @MainActor func testEveryOneOfManyInstancesIsDrawn() throws {
+        guard LoomShaders.isAvailable, LoomShaders.shared.instancePipeline("quad") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        let state = try ShadedPage(##"MetalView("quad", "#FF0000", instances: map(range(100), i => ["x": i * 2 + 0.5, "y": 0.5, "width": 1, "height": 1]))"##, width: 200, height: 1).state
+        let picture = try state.picture()
+        for x in 0 ..< 200 { XCTAssertEqual(pixel(picture, x, 0)[3], x % 2 == 0 ? 255 : 0, "\(x)") }
     }
 
     @MainActor func testInstancesDrawInOneCallAndUpdateWithoutLayout() throws {
@@ -141,39 +136,33 @@ final class ShaderInstanceTests: XCTestCase {
             ["x": 8, "y": 12, "width": 6, "height": 2, "rotation": spin]
         ]).frame(width: 16, height: 16).id("target")
         """##, trust: .user)
-        let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: 16, height: 16), trust: .user)
-        let window = makeWindow(view)
-        view.updateNow()
-        settle()
-        let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
+        let page = try ShadedPage(document, width: 16, height: 16), state = page.state
         XCTAssertEqual(state.instances?.count, 3)
         XCTAssertGreaterThan(state.draws, 0)
-        func px(_ p: [UInt8], _ x: Int, _ y: Int) -> [UInt8] { Array(p[(y * 16 + x) * 4 ..< (y * 16 + x) * 4 + 4]) }
-        var p = try pixels(state, width: 16, height: 16)
-        XCTAssertEqual(px(p, 4, 4), [0, 0, 255, 255])
-        XCTAssertEqual(px(p, 7, 4), [0, 0, 0, 0])
-        let half = px(p, 12, 4)
-        XCTAssertEqual(Int(half[2]), 128, accuracy: 1)
+        var p = try state.picture()
+        XCTAssertEqual(pixel(p, 4, 4), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(p, 7, 4), [0, 0, 0, 0])
+        let half = pixel(p, 12, 4)
+        XCTAssertEqual(Int(half[0]), 128, accuracy: 1)
         XCTAssertEqual(Int(half[3]), 128, accuracy: 1)
-        XCTAssertEqual(px(p, 6, 12), [0, 0, 255, 255])
-        XCTAssertEqual(px(p, 8, 9), [0, 0, 0, 0])
-        let measures = view.layoutEngine.measureCount
-        let draws = state.draws
-        let firstPacked = try XCTUnwrap(state.packedInstanceBuffer)
-        view.runtime.set("x", .int(8))
-        set(view, "spin", .int(90))
-        settle()
-        XCTAssertEqual(view.layoutEngine.measureCount, measures)
+        XCTAssertEqual(pixel(p, 6, 12), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(p, 8, 9), [0, 0, 0, 0])
+        let measures = page.host.layoutEngine.measureCount
+        let draws = state.draws, first = state.list
+        page.host.runtime.set("x", .int(8))
+        page.host.runtime.set("spin", .int(90))
+        page.host.updateNow()
+        XCTAssertEqual(page.host.layoutEngine.measureCount, measures)
         XCTAssertGreaterThan(state.draws, draws)
-        let packed = try XCTUnwrap(state.packedInstanceBuffer)
-        XCTAssertFalse(packed === firstPacked, "changed instances are packed again")
+        let list = state.list
+        XCTAssertNotEqual(list, first, "changed instances are packed again")
         state.tick()
-        XCTAssertTrue(state.packedInstanceBuffer === packed, "a redraw with the same instances reuses their buffer")
-        p = try pixels(state, width: 16, height: 16)
-        XCTAssertEqual(px(p, 4, 4), [0, 0, 0, 0])
-        XCTAssertEqual(px(p, 8, 4), [0, 0, 255, 255])
-        XCTAssertEqual(px(p, 8, 9), [0, 0, 255, 255])
-        XCTAssertEqual(px(p, 5, 12), [0, 0, 0, 0])
+        XCTAssertTrue(state.list === list, "a redraw with the same instances reuses their list")
+        p = try state.picture()
+        XCTAssertEqual(pixel(p, 4, 4), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(p, 8, 4), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(p, 8, 9), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(p, 5, 12), [0, 0, 0, 0])
     }
 
     @MainActor func testGridCellsSampleTheirOwnRegion() throws {
@@ -195,9 +184,9 @@ final class ShaderInstanceTests: XCTestCase {
         clock.advance()
         let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
         XCTAssertNotNil(state.inputs?.bindings.first ?? nil)
-        let p = try pixels(state, width: 8, height: 4)
-        XCTAssertEqual(Array(p[(1 * 8 + 1) * 4 ..< (1 * 8 + 1) * 4 + 4]), [255, 0, 0, 255])
-        XCTAssertEqual(Array(p[(1 * 8 + 6) * 4 ..< (1 * 8 + 6) * 4 + 4]), [0, 0, 255, 255])
+        let picture = try state.picture(), scale = picture.width / 8
+        XCTAssertEqual(pixel(picture, 1, 1, scale: scale), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(picture, 6, 1, scale: scale), [255, 0, 0, 255])
         XCTAssertNil(LoomShaderTextureSpec(.record(["asset": .string("pair"), "grid": .list([.int(0), .int(1)])])))
     }
 
@@ -218,10 +207,15 @@ final class ShaderInstanceTests: XCTestCase {
         let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
         XCTAssertGreaterThan(state.draws, 0)
         view.runtime.set("x", .int(60))
+        func centre() throws -> Double {
+            let picture = try state.picture(), row = bytes(picture)[(4 * picture.width / 64 * picture.width * 4)...].prefix(picture.width * 4)
+            let ink = (0 ..< picture.width).filter { row[row.startIndex + $0 * 4 + 3] > 127 }
+            return Double(try XCTUnwrap(ink.first) + XCTUnwrap(ink.last) + 1) / 2 * 64 / Double(picture.width)
+        }
         for _ in 0..<30 { clock.advance() }
-        XCTAssertEqual(Double(state.shownInstances[0][0]), 30, accuracy: 2.5)
+        XCTAssertEqual(try centre(), 30, accuracy: 2.5)
         for _ in 0..<40 { clock.advance() }
-        XCTAssertEqual(state.shownInstances[0][0], 60)
+        XCTAssertEqual(try centre(), 60)
     }
     #endif
 }

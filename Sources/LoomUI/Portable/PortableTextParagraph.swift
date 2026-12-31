@@ -35,7 +35,7 @@ public final class LoomTextKitParagraph {
     }
 
     public func layout(size: CGSize) -> LoomHostTextLayout? {
-        container.layout.shaped(size: size, in: container.layout.used, scale: 1, inks: .init(), underlines: .init())
+        container.layout.shaped(size: size, in: container.layout.used, scale: 1)
     }
 
     public func draw(in context: LoomDrawingContext, at origin: CGPoint) {
@@ -45,11 +45,15 @@ public final class LoomTextKitParagraph {
 }
 
 extension TextEditorLines {
-    func shaped(size: CGSize, in area: CGRect, scale: CGFloat, inks: TextEditorMarks<LoomColor>, underlines: TextEditorMarks<TextEditorUnderline>) -> LoomHostTextLayout? {
-        let placed = frames(whole, picture: (area, scale, underlines))
+    func shaped(size: CGSize, in area: CGRect, scale: CGFloat, showing: NSRange? = nil) -> LoomHostTextLayout? {
+        let placed = frames(whole, picture: (area, scale, showing))
         guard var reader = placed.picture, !placed.segments.isEmpty else { return nil }
+        guard let inks = reader.items(minimum: 40, { reader -> (NSRange, LoomColor)? in
+            guard let range = reader.range(), let r = reader.double(), let g = reader.double(), let b = reader.double(), let a = reader.double() else { return nil }
+            return (range, .loomSRGB(red: r, green: g, blue: b, alpha: a))
+        }) else { return nil }
         let source = NSMutableAttributedString(attributedString: LoomCoreTextBackend.shaped(text))
-        for ink in inks.runs { source.applyForeground(ink.value, in: ink.range) }
+        for ink in inks { source.applyForeground(ink.1, in: ink.0) }
         let breaker = LoomTypesetter.breaker(source)
         let parts = reader.items(minimum: 25) { reader -> (LoomShapedLine, CGPoint)? in
             guard let range = reader.range(), let origin = reader.point(), let token = reader.flag() else { return nil }

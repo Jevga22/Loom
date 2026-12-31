@@ -34,36 +34,6 @@ pub(crate) fn asynchronous(exclusive: bool, actions: u32) -> bool {
     exclusive || actions & ((1 << 14) | (1 << 15) | (1 << 16)) != 0
 }
 
-#[inline]
-pub(crate) fn run(children: &[i32]) -> u16 {
-    let Some(&first) = children.first() else { return 0; };
-    if children.len() > 1 && first.checked_add(1) != Some(children[1]) {
-        return 0;
-    }
-    let Ok(length) = u16::try_from(children.len()) else { return 0; };
-    if first.checked_add(i32::from(length) - 1).is_none() {
-        return 0;
-    }
-    let (runs, tail) = children.as_chunks::<8>();
-    let mut next = first;
-    for run in runs {
-        let mut different = 0;
-        for (offset, &item) in run.iter().enumerate() {
-            different |= item ^ next.wrapping_add(offset as i32);
-        }
-        if different != 0 {
-            return 0;
-        }
-        next = next.wrapping_add(8);
-    }
-    for (i, &item) in tail.iter().enumerate() {
-        if item != next.wrapping_add(i as i32) {
-            return 0;
-        }
-    }
-    length
-}
-
 #[test]
 fn action_markers_include_exclusive_and_continuation_operations() {
     assert!(asynchronous(true, 0));
@@ -83,25 +53,6 @@ fn host_arguments_follow_the_declared_parameter_count() {
             assert_eq!(plan.take, supplied.min(count));
         }
     }
-}
-
-#[test]
-fn child_ranges_must_fit_and_be_consecutive() {
-    assert_eq!(run(&[]), 0);
-    assert_eq!(run(&[7, 8, 9]), 3);
-    assert_eq!(run(&[7, 9, 8]), 0);
-    for n in 1..34 {
-        let mut items = (-10..-10 + n).collect::<Vec<_>>();
-        assert_eq!(run(&items), n as u16);
-        for at in 0..n as usize {
-            items[at] += 1;
-            assert_eq!(run(&items), u16::from(n == 1));
-            items[at] -= 1;
-        }
-    }
-    assert_eq!(run(&[i32::MAX - 1, i32::MAX]), 2);
-    assert_eq!(run(&[i32::MAX, i32::MIN]), 0);
-    assert_eq!(run(&(0..65536).collect::<Vec<_>>()), 0);
 }
 
 #[repr(C)]
@@ -272,6 +223,7 @@ pub(crate) fn lists(_: u64, source: &[u8]) -> LoomBridgeAnswer {
     })
 }
 
+mod host_lists;
 mod node_facts;
 pub(crate) mod tables;
 

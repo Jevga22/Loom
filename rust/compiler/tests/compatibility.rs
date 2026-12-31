@@ -26,6 +26,11 @@ fn recursive_components_finish_reading_the_visible_branch_before_checking_it() {
 }
 
 #[test]
+fn an_unknown_screen_meta_key_still_compiles() {
+    compile_page("meta cancelButtonState = \"cancel\"\nstate cancel = \"\"\nText(\"a\")").unwrap();
+}
+
+#[test]
 fn mutable_local_shadows_state_for_indexed_writes() {
     for before in ["", "await time.sleep(1)\n"] {
         let page = format!("import time\nstate items = [1]\nButton(\"Go\") {{ var items = [0]\n{before}items[0] = 2 }}");

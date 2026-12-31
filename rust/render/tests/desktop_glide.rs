@@ -546,3 +546,64 @@ fn a_list_jumps_with_reduced_motion_and_an_action_hears_one_notch() {
     }
     assert_eq!(screen.value("heard"), Value::Int(1));
 }
+
+fn furthest_pull(total: f64, scale: f64, lifts: bool, towards_end: bool) -> (f64, f64) {
+    let height = 720.;
+    let surface = Surface { viewport: Size { width: 400., height }, ..square(400.) };
+    let mut screen = Screen::open(
+        r#"ScrollView(anchor: .bottom) { List(spacing: 0) { for row in range(300) key row { Rect().frame(width: 400, height: 60) } } }.id("list").frame(width: 400, height: 720)"#,
+        surface,
+    );
+    screen.surface.grid.backing = scale;
+    let point = at(200., 360.);
+    let sign = if towards_end { -1. } else { 1. };
+    screen.scroll(point, 0., sign * 1_000_000., false);
+    screen.now += 0.1;
+    screen.frame();
+    let beyond = |screen: &Screen| {
+        let past = if towards_end { screen.y("list") - screen.end("list") } else { -screen.y("list") };
+        past.max(0.)
+    };
+    let edge = if towards_end { screen.end("list") } else { 0. };
+    let offset = screen.y("list");
+    assert!(near(offset, edge, 0.5), "offset {offset}, edge {edge}");
+    let weights: Vec<f64> = (0..72).map(|step| (-f64::from(step) / 14.4).exp()).collect();
+    let sum: f64 = weights.iter().sum();
+    let unresisted = if towards_end && !cfg!(any(target_os = "linux", target_os = "windows")) {
+        total / sum
+    } else {
+        0.
+    };
+    let pull = height * unresisted / (height - unresisted) + 0.075 * (total - unresisted);
+    let band = height * pull / (height + pull);
+    let mut most = 0.0_f64;
+    for weight in weights {
+        screen.now += 1. / 120.;
+        screen.scroll(point, 0., sign * total * weight / sum, true);
+        screen.frame();
+        most = most.max(beyond(&screen));
+    }
+    if lifts {
+        screen.lift();
+    }
+    for _ in 0..30 {
+        screen.now += 1. / 60.;
+        screen.frame();
+    }
+    (most, band)
+}
+
+#[test]
+fn a_flick_at_an_end_of_a_chat_stays_in_the_band() {
+    for (total, scale, lifts, towards_end) in [
+        (1200., 1., false, true),
+        (2500., 1., false, true),
+        (2500., 2., false, true),
+        (2500., 2., true, true),
+        (1200., 1., false, false),
+        (2500., 2., false, false),
+    ] {
+        let (most, band) = furthest_pull(total, scale, lifts, towards_end);
+        assert!(most > 0. && most <= band * 1.5, "{total} {scale} {lifts} {towards_end}: {most} of {band}");
+    }
+}

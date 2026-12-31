@@ -93,7 +93,7 @@ impl Unit {
     }
 }
 
-pub const FIELD_KEYS: &[(&CStr, &CStr)] = &[
+pub static FIELD_KEYS: &[(&CStr, &CStr)] = &[
     (c"moveUp:", c"up"),
     (c"moveDown:", c"down"),
     (c"insertTab:", c"tab"),

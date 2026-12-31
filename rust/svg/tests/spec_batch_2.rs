@@ -188,3 +188,65 @@ fn overflow_initial_unset_and_invalid_follow_css_defaults() {
     assert!(pattern_warning("hidden").is_empty());
     assert!(pattern_warning("clip").is_empty());
 }
+
+#[test]
+fn pattern_template_skips_descriptive_children() {
+    let source = |middle: &str, derived: &str| {
+        format!(
+            "<svg viewBox='0 0 8 8'><defs><pattern id='base' patternUnits='userSpaceOnUse' width='4' height='4'><rect width='2' height='2' fill='red'/></pattern><pattern id='middle' href='#base'>{middle}</pattern><pattern id='derived' href='#middle'>{derived}</pattern></defs><rect width='8' height='8' fill='url(#derived)'/></svg>"
+        )
+    };
+    for limits in [Limits::APP, Limits::UNTRUSTED] {
+        let read = |middle: &str, derived: &str| {
+            let svg = source(middle, derived);
+            let out = compile(&svg, &limits).unwrap();
+            assert!(out.warnings.is_empty(), "{svg}: {:?}", out.warnings);
+            out.vector
+        };
+        let expected = read("", "");
+        assert_eq!(
+            expected.nodes.iter().filter(|n| !n.group).count(),
+            4
+        );
+        let mut wrong = Vec::new();
+        for (middle, derived) in [
+            ("", "<title>Tile</title>"),
+            ("", "<desc>Tile</desc>"),
+            ("", "<metadata>Tile</metadata>"),
+            ("", "<title>Tile</title><desc>Tile</desc><metadata>Tile</metadata>"),
+            ("<title>Middle</title>", ""),
+            ("<desc>Middle</desc>", "<title>Derived</title>"),
+            ("<metadata>Middle</metadata>", "<desc>Derived</desc>"),
+            ("<title>Middle</title><metadata>Middle</metadata>", "<title>Derived</title><desc>Derived</desc>"),
+        ] {
+            if read(middle, derived).encoded() != expected.encoded() {
+                wrong.push(format!("middle={middle}, derived={derived}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}
+
+#[test]
+fn pattern_template_real_children_still_override() {
+    let source = |middle: &str, derived: &str| {
+        format!(
+            "<svg viewBox='0 0 8 8'><defs><pattern id='base' patternUnits='userSpaceOnUse' width='4' height='4'><rect width='2' height='2' fill='red'/></pattern><pattern id='middle' href='#base'>{middle}</pattern><pattern id='derived' href='#middle'>{derived}</pattern></defs><rect width='8' height='8' fill='url(#derived)'/></svg>"
+        )
+    };
+    for limits in [Limits::APP, Limits::UNTRUSTED] {
+        let read = |middle: &str, derived: &str| {
+            let svg = source(middle, derived);
+            let out = compile(&svg, &limits).unwrap();
+            assert!(out.warnings.is_empty(), "{svg}: {:?}", out.warnings);
+            out.vector
+        };
+        let blue = "<rect width='3' height='1' fill='blue'/>";
+        let expected = read("", blue);
+        assert!(expected.nodes.iter().any(|n| n.fill == Color(0x0000_ffff)));
+        assert_eq!(read("", &format!("<title>Tile</title>{blue}")).encoded(), expected.encoded());
+        assert_eq!(read(blue, "").encoded(), expected.encoded());
+        assert_eq!(read(blue, "<g/>").nodes.iter().filter(|n| !n.group).count(), 0);
+        assert_eq!(read("", "<g/>").nodes.iter().filter(|n| !n.group).count(), 0);
+    }
+}

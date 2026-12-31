@@ -1251,6 +1251,18 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             w.floats(&[offset])?;
             w.byte(is_held.into())?;
         }
+        [Input::Text("elementPoint"), way, x, y] => {
+            let id = row_ways::rows(page, &[way])?.pop()??;
+            if let Some(point) = page.element_point(id, loom_runtime::controls::Point { x: number(x)?, y: number(y)? }).ok()? {
+                w.floats(&[point.x, point.y])?;
+            }
+        }
+        [Input::Text("elementPlace"), way] => {
+            let id = row_ways::rows(page, &[way])?.pop()??;
+            if let Some(place) = page.element_place(id).ok()? {
+                w.floats(&[place.a, place.b, place.c, place.d, place.tx, place.ty])?;
+            }
+        }
         [Input::Text("rowWheel"), ref event @ .., scroll, distance] => {
             let slide = super::interaction::slide(scroll, distance)?;
             w.byte(super::swipes::wheel(page, event, slide)?)?;
@@ -1375,14 +1387,12 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             page.capture_host_grid(loom_runtime::identity::InstanceId(id as u64), number(offset).filter(|n| n.is_finite())?);
         }
         [Input::Text("moveDisplayRow"), list, from, to, ref options @ ..] => {
-            let (held, _profile) = match options {
-                [] => (false, false),
-                [Input::Bool(held), Input::Bool(profile)] => (*held, *profile),
+            let held = match options {
+                [] => false,
+                [Input::Bool(held)] => *held,
                 _ => return None,
             };
             let id = identity(page, list)?;
-            #[cfg(feature = "language-server")]
-            let probe = _profile.then(loom_runtime::probe::Probe::start);
             let instance = instance(page, id)?;
             let id = loom_runtime::identity::InstanceId(id as u64);
             let (from, to) = (integer(from)?, integer(to)?);
@@ -1399,8 +1409,6 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 if sized { page.host_row_facts(id).ok()?; }
             }
             w.byte(1)?;
-            #[cfg(feature = "language-server")]
-            if let Some(probe) = probe { w.profile(probe)?; }
         }
         [Input::Text("releaseDisplayOrder"), Input::Int(id)] => {
             let id = loom_runtime::identity::InstanceId(id as u64);
@@ -3622,17 +3630,6 @@ fn found_mark(mark: Input<'_>) -> Option<(Input<'_>, [f64; 4], Vec<Frame>)> {
     Some((way, numbers(color)?.try_into().ok()?, frames))
 }
 
-fn editor_ranges<T>(input: Input<'_>, value: impl Fn(Input<'_>) -> Option<T>) -> Option<Vec<(std::ops::Range<usize>, T)>> {
-    let mut previous = 0;
-    super::list(input)?.iter().map(|&item| {
-        let &[start, end, payload] = super::list(item)? else { return None };
-        let range = integer(start)?..integer(end)?;
-        if range.start < previous || range.is_empty() { return None; }
-        previous = range.end;
-        Some((range, value(payload)?))
-    }).collect()
-}
-
 fn decode_host_text_batch(
     items: &[Input<'_>],
 ) -> Option<Vec<(String, i64, loom_runtime::layout::host_text::HostTextEntry)>> {
@@ -3712,26 +3709,31 @@ fn decode_host_text_batch(
                                     baseline: number(step[10])?,
                                 }));
                             }
-                            3 if step.len() == 10 => {
-                                use loom_render::text::editor::Underline;
+                            3 if step.len() == 9 => {
                                 let area = Frame { y: number(step[2])?, height: number(step[3])?, ..Frame::default() };
                                 let scale = number(step[4])?;
                                 if !area.y.is_finite() || !area.height.is_finite() || !scale.is_finite() || scale <= 0. {
                                     return None;
                                 }
-                                let marks = editor_ranges(step[5], |value| {
-                                    let Input::Bool(clause) = value else { return None };
-                                    Some(if clause { Underline::Clause } else { Underline::Marked })
-                                })?;
-                                let inks = editor_ranges(step[6], rgba)?;
-                                let origin = Point { x: number(step[7])?, y: number(step[8])? };
+                                let showing = match step[5] {
+                                    Input::Null => None,
+                                    value => {
+                                        let &[start, end] = super::list(value)? else { return None };
+                                        let range = integer::<usize>(start)?..integer::<usize>(end)?;
+                                        if range.start > range.end { return None; }
+                                        Some(range)
+                                    }
+                                };
+                                let origin = Point { x: number(step[6])?, y: number(step[7])? };
                                 let start = steps.len();
                                 let editor = crate::find::<crate::text_editor::Kept>(integer(step[1])?)?;
-                                let metrics = editor.try_lock().ok()?.layout.draw(area, scale, origin, &marks, &inks, &mut steps)?;
-                                if matches!(step[9], Input::Null) {
+                                let mut editor = editor.try_lock().ok()?;
+                                let (marks, inks) = editor.shown_marks(showing);
+                                let metrics = editor.layout.draw(area, scale, origin, &marks, &inks, &mut steps)?;
+                                if matches!(step[8], Input::Null) {
                                     (lines, baseline) = metrics;
                                 } else {
-                                    let current = rgba(step[9])?;
+                                    let current = rgba(step[8])?;
                                     for step in &mut steps[start..] {
                                         if let HostTextStep::Letters(piece) = step {
                                             piece.color.get_or_insert(current);
@@ -4097,7 +4099,49 @@ VStack(spacing: 0) {
     }
 
     #[test]
+    fn a_popover_points_at_the_part_that_every_clip_and_the_window_leave() {
+        use crate::page::stage::{Reply, Stage};
+        let mut stage = Stage::open(r#"
+            state targetHidden = false
+            state scrollHidden = false
+            state clipWidth = 50
+            ZStack(alignment: .topLeading) {
+                ScrollView {
+                    Group {
+                        if true {
+                            ZStack(alignment: .topLeading) {
+                                Rect().frame(width: 60, height: 60).offset(x: 10, y: 10).hidden(targetHidden).id("target")
+                            }.frame(width: clipWidth, height: 90).clip().offset(x: -20)
+                        }
+                    }
+                }.frame(width: 90, height: 40).offset(x: 20).hidden(scrollHidden)
+            }.fillWidth().fillHeight()
+        "#);
+        let mut time = 0.;
+        let mut anchor = |size, values: &[(&str, Input<'_>)]| {
+            stage.size = size;
+            time += 1.;
+            stage.draw(time, values);
+            let revision = stage.page(|live| live.page.snapshot().unwrap().revision);
+            assert!(crate::page::page_presented(stage.id, revision));
+            query(stage.id, &[Input::Text("popoverAnchor"), Input::Text("target"), Input::Null, Input::Int(0)])
+                .map(|rect| Reply(&rect).numbers::<4>())
+        };
+        let window = [200., 200.];
+        let whole = Some([20., 10., 30., 30.]);
+        assert_eq!(anchor(window, &[]), whole);
+        assert_eq!(anchor([25., 15.], &[]), Some([20., 10., 5., 5.]));
+        assert_eq!(anchor(window, &[("clipWidth", Input::Int(20))]), None);
+        assert_eq!(anchor(window, &[("clipWidth", Input::Int(50))]), whole);
+        for state in ["targetHidden", "scrollHidden"] {
+            assert_eq!(anchor(window, &[(state, Input::Bool(true))]), None, "{state}");
+            assert_eq!(anchor(window, &[(state, Input::Bool(false))]), whole, "{state}");
+        }
+    }
+
+    #[test]
     fn popover_anchor_follows_the_visible_slice_during_scroll() {
+        use crate::page::stage::Reply;
         let id = test_page(r#"ScrollView {
             VStack(spacing: 0) {
                 Rect().frame(width: 20, height: 20).id("target")
@@ -4106,8 +4150,9 @@ VStack(spacing: 0) {
         }.frame(width: 100, height: 80).id("list")"#);
         let handle = find::<PageHandle>(id).unwrap();
         let list = handle.lock().unwrap().as_ref().unwrap().page.named_instance("list").unwrap();
-        let anchor = |distance| query(id, &[Input::Text("popoverAnchor"), Input::Text("target"), Input::Int(list as i64), Input::Double(distance)])
-            .map(|rect| f64::from_le_bytes(rect[24..].try_into().unwrap()));
+        let anchor = |distance, receipt| query(id, &[
+            Input::Text("popoverAnchor"), Input::Text("target"), Input::Int(list as i64), Input::Double(distance), receipt,
+        ]);
         let presented = |distance| query(id, &[Input::Text("rect"), Input::Text("target"), Input::Bool(true), Input::Int(list as i64), Input::Double(distance)])
             .map(|rect| f64::from_le_bytes(rect[8..16].try_into().unwrap()));
         let revision = || query(id, &[Input::Text("revision")]).unwrap();
@@ -4119,9 +4164,16 @@ VStack(spacing: 0) {
         assert_eq!(presented(25.), Some(top - 25.));
         assert_eq!(presented(0.), Some(top));
         assert_eq!(revision(), before);
-        assert_eq!(anchor(0.), Some(20.));
-        assert_eq!(anchor(10.), Some(10.));
-        assert_eq!(anchor(25.), None);
+        let initial = anchor(0., Input::Null).unwrap();
+        let identity = i64::from_le_bytes(initial[8..16].try_into().unwrap());
+        let receipt = [Input::Int(id as i64), Input::Int(identity)];
+        let held = Input::List(&receipt);
+        let [x, y, width, _] = Reply(&initial[16..]).numbers::<4>();
+        assert_eq!(Reply(&anchor(0., held).unwrap()[16..]).numbers::<4>(), [x, top, width, 20.]);
+        assert_eq!(Reply(&anchor(10., held).unwrap()[16..]).numbers::<4>(), [x, y, width, 10.]);
+        assert_eq!(anchor(25., held), None);
+        assert_eq!(anchor(25., Input::Null), None);
+        assert_eq!(anchor(0., Input::Null), Some(initial));
         assert!(crate::free(id));
     }
 
@@ -6075,8 +6127,9 @@ fn voice_playback_reports_the_current_cycle_and_held_scale() {
 #[test]
 fn a_drawing_has_the_letters_of_its_area() {
     use super::{motion_tests, with_page_snapshot};
+    use loom_render::text::editor::Underline;
     use loom_runtime::layout::host_text::{HostTextEntry, HostTextStep};
-    use Input::{Bool, Int, List, Null, Text};
+    use Input::{Int, List, Null, Text};
 
     let document = motion_tests::test_document(r#"
         state gen = 1
@@ -6084,33 +6137,38 @@ fn a_drawing_has_the_letters_of_its_area() {
     "#);
     let id = host::tests::hosted_document(&document, 1);
     let editor = crate::text_editor::tests::opened("ab\ncd", 40.);
-    let marks = [List(&[Int(3), Int(4), Bool(false)])];
-    let blue = [Int(0), Int(0), Int(1), Int(1)];
-    let inks = [List(&[Int(4), Int(5), List(&blue)])];
+    crate::text_editor::edit(editor, |editor| editor.underlines.set(3..4, Underline::Marked));
     let send = |generation, step: &[Input<'_>]| {
         let entry = [Text("editor"), Int(generation), Int(0), Int(40), Int(40), Null, Int(0), List(&[List(step)])];
         query(id, &[Text("hostTextLayouts"), List(&[List(&entry)])])
     };
     let stored = |generation| with_page_snapshot(id, |s| s.layout.host_text_layouts.get("editor", generation).cloned()).unwrap();
-    let mut step = [Int(3), Int(editor as i64), Int(20), Int(20), Int(2), List(&marks), List(&[]), Int(0), Int(0), Null];
+    let mut step = [Int(3), Int(editor as i64), Int(20), Int(20), Int(2), Null, Int(0), Int(0), Null];
     assert_eq!(send(1, &step), Some(vec![1]));
     let Some(HostTextEntry::Ready(first)) = stored(1) else { panic!() };
     assert_eq!((first.lines, first.baseline), (1, Some(35.)));
     let [HostTextStep::Letters(piece), HostTextStep::Fill { rect, color }] = &first.steps[..] else { panic!() };
     assert_eq!((piece.text.as_str(), piece.x, piece.baseline), ("cd", 0., 35.));
     assert_eq!((rect.x, rect.width, *color), (0., 10., Some([0., 0., 0., 1.])));
-    step[6] = List(&inks);
-    step[7] = Int(7);
-    step[8] = Int(-20);
-    step[9] = List(&[Int(1), Int(0), Int(0), Int(1)]);
+    crate::text_editor::edit(editor, |editor| editor.inks.set(4..5, [0., 0., 1., 1.]));
+    step[6] = Int(7);
+    step[7] = Int(-20);
+    step[8] = List(&[Int(1), Int(0), Int(0), Int(1)]);
     assert_eq!(send(2, &step), Some(vec![1]));
     step[4] = Int(0);
     assert!(send(3, &step).is_none());
     step[4] = Int(2);
-    let overlapping = [marks[0], marks[0]];
-    step[5] = List(&overlapping);
+    let reversed = [Int(4), Int(3)];
+    step[5] = List(&reversed);
     assert!(send(3, &step).is_none());
-    step[5] = List(&marks);
+    let shown = [Int(4), Int(5)];
+    step[5] = List(&shown);
+    assert_eq!(send(4, &step), Some(vec![1]));
+    let Some(HostTextEntry::Ready(clipped)) = stored(4) else { panic!() };
+    let [HostTextStep::Letters(hidden), HostTextStep::Letters(kept)] = &clipped.steps[..] else { panic!() };
+    assert_eq!((hidden.text.as_str(), hidden.color), ("c", Some([0., 0., 0., 0.])));
+    assert_eq!((kept.text.as_str(), kept.color), ("d", Some([0., 0., 1., 1.])));
+    step[5] = Null;
     assert!(crate::free(editor));
     assert!(send(3, &step).is_none());
     let Some(HostTextEntry::Ready(second)) = stored(2) else { panic!() };

@@ -48,12 +48,17 @@ pub fn command_with_host(
     let mut options = OPTIONS.to_vec();
     options.push("--overrides");
     let parsed = Arguments::parse("previews", args, &options, &[])?;
-    parsed.require("previews", 3..=3)?;
+    parsed.require("previews", 2..=3)?;
     let screen = parsed.words[0];
     let variant_input = parsed.words[1];
-    let destination = parsed.words[2];
-    let output = output_path(destination)?;
-    if output.extension().and_then(|extension| extension.to_str()) != Some("png") {
+    let output = parsed
+        .words
+        .get(2)
+        .map(|destination| output_path(destination))
+        .transpose()?;
+    if output.as_ref().is_some_and(|path| {
+        path.extension().and_then(|extension| extension.to_str()) != Some("png")
+    }) {
         return Err("Use a PNG destination".into());
     }
     let variants = decode_variants(variant_input)?;
@@ -78,15 +83,17 @@ pub fn command_with_host(
         scenarios = Some(Scenarios::load(&file)?);
         target = Some(file);
     }
-    let mut inputs = protected_inputs(target.as_deref(), &parsed, &configured);
-    if let Some(folder) = parsed.values.get("--overrides") {
-        let path = Path::new(folder).join(format!("{screen}.loom"));
-        if let Ok(path) = path.canonicalize() {
-            inputs.push(path);
+    if let Some(output) = &output {
+        let mut inputs = protected_inputs(target.as_deref(), &parsed, &configured);
+        if let Some(folder) = parsed.values.get("--overrides") {
+            let path = Path::new(folder).join(format!("{screen}.loom"));
+            if let Ok(path) = path.canonicalize() {
+                inputs.push(path);
+            }
         }
+        inputs.extend(variant_file(variant_input).and_then(|file| file.canonicalize().ok()));
+        check_output(output, &inputs)?;
     }
-    inputs.extend(variant_file(variant_input).and_then(|file| file.canonicalize().ok()));
-    check_output(&output, &inputs)?;
     let candidates = candidates(&variants, &source, scenarios.as_ref(), &[], input::edit)?;
     let env = &configured.env;
     let named = target.as_deref().map(super::screen_check::Named::for_preview).transpose()?;
@@ -155,10 +162,16 @@ pub fn command_with_host(
     }
     let layout = SheetLayout::new(&tiles).ok_or("Empty sheet")?;
     let labels = raster_labels(&entries, &layout, &mut capture)?;
-    if let Some(named) = named {
-        check_output(&output, &named.preview_inputs())?;
+    if let (Some(output), Some(named)) = (&output, named) {
+        check_output(output, &named.preview_inputs())?;
     }
-    write_png(&output, &sheet::compose(&layout, &pictures, &labels)?)?;
+    let png = sheet::compose(&layout, &pictures, &labels)?;
+    let image = if let Some(output) = output {
+        write_png(&output, &png)?;
+        ("png", Value::string(&output.to_string_lossy()))
+    } else {
+        ("images", crate::preview::inline_png(&png)?)
+    };
     let entries: Vec<_> = entries
         .iter()
         .map(|(label, rows)| (label.as_str(), rows.as_slice()))
@@ -167,7 +180,7 @@ pub fn command_with_host(
         ("variants", Value::list(variant_reports(&entries))),
         ("width", Value::Int(i64::from(layout.width))),
         ("height", Value::Int(i64::from(layout.height))),
-        ("png", Value::string(&output.to_string_lossy())),
+        image,
     ];
     let result = Record::from_pairs(
         fields

@@ -263,13 +263,6 @@ class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, L
         }
     }
 
-    func slideAdditively(_ l: CALayer, from: CGPoint, to: CGPoint, curve: LoomCurve) {
-        (l as? LoomLayer)?.mayMove = true
-        let a = curve.animation(keyPath: "position", from: NSValue(point: CGPoint(x: from.x - to.x, y: from.y - to.y)), to: NSValue(point: .zero), additive: true)
-        slideSerial &+= 1
-        l.add(a, forKey: "loom.slide.\(slideSerial)")
-    }
-
     var prefersSharedTextRasters = false
     weak var images: LoomImageSource? {
         didSet { if images !== oldValue { imageHandoff.removeAll() } }

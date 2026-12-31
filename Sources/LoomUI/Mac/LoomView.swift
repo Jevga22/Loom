@@ -728,7 +728,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         adoptNatives(context)
         retired.cancelPendingAwaits()
         LoomVectorRender.carryPreparation(from: retired.document.vectors, to: document.vectors)
-        runtime = LoomRustSession(document: document, environment: ContextEnvironment(context), initialState: LoomAccessibilityDisplay.seeded(state, for: document), lazy: context.virtualizesLists, libraries: context.libraries, trust: trust, maximumElements: context.maximumElements, profiler: context.profiler ?? retired.profiler, imageSizes: { [weak textSystem] name in textSystem?.naturalImageSize(name) }, pageRules: context.pageRules, mode: LoomRustPage.isOn ? .platform : .hosted)
+        runtime = LoomRustSession(document: document, environment: ContextEnvironment(context), initialState: LoomAccessibilityDisplay.seeded(state, for: document), lazy: context.virtualizesLists, libraries: context.libraries, trust: trust, maximumElements: context.maximumElements, imageSizes: { [weak textSystem] name in textSystem?.naturalImageSize(name) }, pageRules: context.pageRules, mode: LoomRustPage.isOn ? .platform : .hosted)
         (runtime.environment as? ContextEnvironment)?.textSystem = textSystem
         hitTestDepthContainerID = runtime.document.meta["hitTestDepthContainer"]?.asString
         textInteractionOccluderID = runtime.document.meta["textInteractionOccluder"]?.asString
@@ -847,7 +847,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                                     scale: usesScreenScale ? NSScreen.main?.backingScaleFactor ?? 2 : nil, pagers: false)
         self.pipeline = pipeline
         (textSystem, layoutEngine, renderer) = (pipeline.textSystem, pipeline.layoutEngine, pipeline.renderer)
-        let initialRuntime = LoomRustSession(document: document, environment: environment, initialState: LoomAccessibilityDisplay.seeded(initialState, for: document), lazy: native?.virtualizesLists ?? true, libraries: native?.libraries ?? .standard, trust: trust, maximumElements: native?.maximumElements ?? LoomRuntimeLimits.elements, profiler: native?.profiler, imageSizes: { [weak textSystem = pipeline.textSystem] name in textSystem?.naturalImageSize(name) }, pageRules: native?.pageRules, mode: LoomRustPage.isOn ? .platform : .hosted)
+        let initialRuntime = LoomRustSession(document: document, environment: environment, initialState: LoomAccessibilityDisplay.seeded(initialState, for: document), lazy: native?.virtualizesLists ?? true, libraries: native?.libraries ?? .standard, trust: trust, maximumElements: native?.maximumElements ?? LoomRuntimeLimits.elements, imageSizes: { [weak textSystem = pipeline.textSystem] name in textSystem?.naturalImageSize(name) }, pageRules: native?.pageRules, mode: LoomRustPage.isOn ? .platform : .hosted)
         runtime = initialRuntime
         self.hitTestDepthContainerID = document.meta["hitTestDepthContainer"]?.asString
         self.textInteractionOccluderID = document.meta["textInteractionOccluder"]?.asString
@@ -1068,7 +1068,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         switch end.followUp {
         case .none: break
         case .update: update(force: true)
-        case .refresh: if hasTooltips { syncTooltips() }; schedulePrefetch()
+        case .refresh: if hasTooltips { syncTooltips() }
         }
     }
 
@@ -1293,7 +1293,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         if inactivePaused { syncInactivePause() }
         if groupsControls { LoomLayerTransaction.commit() }
-        if !rustOwns { schedulePrefetch() }
         if structural && !accessibilityElements.isEmpty { NSAccessibility.post(element: self, notification: .layoutChanged) }
         if !rustOwns, runtime.hasBusy, structural || runtime.busyGeneration != busyAnnouncement.seenGeneration { syncBusyAnnouncement() }
         let t3 = CACurrentMediaTime()
@@ -3169,8 +3168,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         return result.consumed
     }
 
-    func waitForTextWarming() {}
-
     public func waitForBackgroundWork() {
         LoomView.shapingQueue.sync {}
         TextRasterizer.shared.waitForPending()
@@ -3236,9 +3233,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
     public var lazyRefill: CGFloat = 1
     public var lazyKeep: CGFloat = 4
-    public var lazyGridKeep: CGFloat = 1.5
-    public var prefetchBudget: Int = 6
-    public var prefetchSlice: Double = 0.001
     public var coalescesListScrollUpdates = true
     public var animatesEnteringListMoves = false
     public var crossfadesListMoves = false
@@ -3248,14 +3242,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     func configureRowMoves() { _ = runtime.pageSession?.request([.string("rowMoves"), .int(rigidListRows ? 4 : 0), listMoveBackdrop.map(Value.string) ?? .null]) }
 
     public var rigidListRows = false { didSet { if rigidListRows != oldValue { configureRowMoves() } } }
-
-    private var prefetchScheduled = false, prefetchPending = false
-    var hasPendingPrefetch: Bool { prefetchPending || prefetchScheduled }
-
-    private func schedulePrefetch() {
-        guard prefetchPending, !prefetchScheduled, !isLiveResizing else { return }
-        prefetchPending = false; syncRustPage(.scroll)
-    }
 
     private func hasRowProjection(_ root: Element) -> Bool { root.rendered || root.renderObject != nil || root.children.contains(where: hasRowProjection) }
 

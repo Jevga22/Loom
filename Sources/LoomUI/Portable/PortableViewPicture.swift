@@ -16,20 +16,6 @@ extension LoomHostView {
 extension LoomView {
     func capture(scale: CGFloat) -> LoomPixelImage? { LoomViewPicture.image(of: self, in: bounds, scale: scale) }
 
-    @_spi(LoomDesktop) public func withVideoPicture(of element: Element, _ keep: (LoomPixelImage?) -> Void) {
-        func contains(_ view: LoomHostView, checkingProtection: Bool) -> Bool {
-            func matches(_ layer: SimpleLayer) -> Bool {
-                (checkingProtection ? layer.isHeldFromCapture : layer is LoomVideoLayer) || layer.sublayers?.contains(where: matches) == true
-            }
-            if checkingProtection && view.isHeldFromCapture { return true }
-            if let layer = (view as? LoomLayerView)?.hosted ?? view.layer, matches(layer) { return true }
-            return view.subviews.contains { !$0.isHidden && $0.shownOpacity > 0 && contains($0, checkingProtection: checkingProtection) }
-        }
-        guard let view = nativeView(for: element) ?? mountedLayers.first(where: { $0.element === element && $0.isCurrent })?.view, contains(view, checkingProtection: false) else { return }
-        guard !view.isHidden, view.shownOpacity > 0, !contains(view, checkingProtection: true) else { return keep(nil) }
-        keep(view.picture(in: view.bounds))
-    }
-
     fileprivate func isDrawnAlone(_ element: Element) -> Bool { element.kind == .image && !element.hasChildren && !hostsContent(of: element) }
 
     func interactionPicture(of element: Element) -> LoomInteractionPicture<LoomPixelImage> {
@@ -61,6 +47,7 @@ private extension LoomHostView {
     var isHeldFromCapture: Bool {
         guard !preventsCapture, let document = superview as? LoomView else { return preventsCapture }
         document.updateIfPending()
+        guard superview === document else { return true }
         return document.element(mounting: self).map { sequence(first: $0, next: \.parent).contains { $0.style.preventsCapture } } == true
     }
 }

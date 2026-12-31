@@ -158,6 +158,7 @@ fn compare_swift_day_and_night_panels() {
     let reference =
         std::env::var_os("LOOM_PANEL_BITS").map(|path| std::fs::read_to_string(path).unwrap());
     let mut rows = reference.as_deref().map(str::lines);
+    let mut sum = 0u64;
     for dark in [false, true] {
         let theme = Theme::standard(dark);
         for mask in 0..1024 {
@@ -186,27 +187,31 @@ fn compare_swift_day_and_night_panels() {
             assert_eq!(g.panel.border > 0., flag(3));
             assert_eq!(g.shadow, flag(4));
             assert_eq!(g.panel.color, packed(resolved.fill, 1.));
+            let values = [
+                u64::from(packed(resolved.fill, 1.)),
+                u64::from(g.panel.border_color),
+                u64::from(g.shadow),
+                g.panel.shape.radii[0] as u64,
+                u64::from(f.tint),
+                u64::from(f.tone),
+                f.blur.to_bits(),
+                f.saturation.to_bits(),
+                f.brightness.to_bits(),
+            ];
             if let Some(rows) = &mut rows {
-                let row: Vec<u64> = rows
+                let expected: Vec<u64> = rows
                     .next()
                     .unwrap()
                     .split_whitespace()
-                    .map(|s| s.parse().unwrap())
+                    .map(|word| word.parse().unwrap())
                     .collect();
-                let got = [
-                    u64::from(packed(resolved.fill, 1.)),
-                    u64::from(g.panel.border_color),
-                    u64::from(g.shadow),
-                    g.panel.shape.radii[0] as u64,
-                    u64::from(f.tint),
-                    u64::from(f.tone),
-                    f.blur.to_bits(),
-                    f.saturation.to_bits(),
-                    f.brightness.to_bits(),
-                ];
-                assert_eq!(got.as_slice(), row, "appearance dark {dark} mask {mask}");
+                assert_eq!(values.as_slice(), expected, "appearance dark {dark} mask {mask}");
+            }
+            for value in values {
+                sum = sum.rotate_left(7).wrapping_add(value);
             }
         }
     }
+    assert_eq!(sum, 3_639_345_140_166_522_850);
     assert!(rows.is_none_or(|mut lines| lines.next().is_none()));
 }

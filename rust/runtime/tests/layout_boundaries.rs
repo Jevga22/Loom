@@ -195,6 +195,17 @@ fn heights(page: &PageLayout) -> Vec<f64> {
 }
 
 #[test]
+fn a_weighted_share_on_a_whole_point_does_not_lose_a_point() {
+    let data = bytes(WEIGHTED_SPACE_PAGE);
+    for (weight, first) in [(0.2899, 28.0), (0.29, 29.0), (0.2901, 29.0)] {
+        let session = open(&data, &[(SlotId(0), Input::Double(weight))], Trust::App);
+        let mut page = page();
+        place(&mut page, &session, 200.0, 129.0);
+        assert_eq!(heights(&page), [first, 129.0 - first], "{weight}");
+    }
+}
+
+#[test]
 fn weighted_space() {
     let data = bytes(WEIGHTED_SPACE_PAGE);
     let (mut session, mut page) = stack(&data, 200.0);

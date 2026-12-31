@@ -791,6 +791,7 @@ pub(crate) struct LiveScrollStep {
     pub precise: bool,
     pub elastic: bool,
     pub ends_after: bool,
+    pub held: bool,
     pub time: f64,
 }
 
@@ -2686,6 +2687,10 @@ impl Controls {
         *next_page
     }
 
+    pub(crate) fn holds_bar_of(&self, instances: &[crate::session::Instance], id: InstanceId) -> bool {
+        self.pressed_bar().and_then(|at| instances.get(at as usize)).is_some_and(|entry| entry.identity == id)
+    }
+
     fn stops_paging(&mut self) -> bool {
         let Some(Press { tracking: Tracking::Bar { next_page, .. }, .. }) = &mut self.press else {
             return false;
@@ -2778,7 +2783,8 @@ impl Controls {
         let Some((instance, y, mut s, bar)) = scene.bar_at(&mut self.walk, point) else {
             return false;
         };
-        let (knob, length) = bar.knob(s.value, self.bar_scale);
+        let before = s.value;
+        let (knob, length) = bar.knob(before, self.bar_scale);
         let keeps_page = std::mem::take(&mut self.keeps_page);
         let (grab, next_page) = match Scroller::press(y, knob, length, std::mem::take(&mut self.holds_shift), s.page_length) {
             ScrollerPress::Holds { grab, moves } => {
@@ -2804,9 +2810,16 @@ impl Controls {
         });
         self.forget_drag();
         self.bars.shown = Some(scene.targets[instance as usize].identity);
-        self.move_scroll(scene, instance, s);
+        self.move_by_bar(scene, instance, before, s, time);
         self.hover(scene, point, None, false, true, time);
         true
+    }
+
+    fn move_by_bar(&mut self, scene: &mut Scene<'_>, instance: u32, before: f64, s: ScrollPosition, time: f64) {
+        self.move_scroll(scene, instance, s);
+        if s.value != before {
+            self.note_live_scroll(scene, instance, before, s, false, false, false, time);
+        }
     }
 
     pub(super) fn move_scroll(&mut self, scene: &mut Scene<'_>, instance: u32, s: ScrollPosition) {
@@ -2846,8 +2859,9 @@ impl Controls {
                 let offset = bar.offset(p.y, grab, length);
                 let aligned = s.value == s.clamp(s.value) && (knob + grab * length - p.y).abs() <= 1e-6;
                 if !aligned && (offset - s.value).abs() > 0.01 {
+                    let before = s.value;
                     s.settle(offset);
-                    self.move_scroll(scene, id, s);
+                    self.move_by_bar(scene, id, before, s, self.bar_time);
                 }
             } else if let Some(Press { tracking: Tracking::Bar { grab, next_page, .. }, .. }) = &mut self.press {
                 *grab = None;
@@ -2863,8 +2877,9 @@ impl Controls {
                 }
                 Some(((mut s, bar), p)) if matches!(event, Input::ReportSteps) && !self.defer_bar_page && self.bar_time >= due => {
                     if let Some(offset) = bar.page_offset(s, p.y, self.bar_scale) {
+                        let before = s.value;
                         s.settle(offset);
-                        self.move_scroll(scene, id, s);
+                        self.move_by_bar(scene, id, before, s, self.bar_time);
                         if let Some(Press { tracking: Tracking::Bar { next_page, .. }, .. }) = &mut self.press {
                             *next_page = Some(self.bar_time + Scroller::PAGE_INTERVAL);
                         }
@@ -3608,6 +3623,7 @@ impl Controls {
                 precise,
                 elastic,
                 ends_after,
+                held: self.pressed_bar() == Some(instance),
                 time,
             });
         }

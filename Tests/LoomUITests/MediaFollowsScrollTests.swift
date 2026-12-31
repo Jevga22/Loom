@@ -349,14 +349,6 @@ final class MediaFollowsScrollTests: LoomUITestCase {
     }
 
     func testScrollSettleMovesAnEligibleNative() throws {
-        try checkHintedRowSettle(duringIdlePrefetch: false)
-    }
-
-    func testIdlePrefetchSettleMovesAnEligibleNative() throws {
-        try checkHintedRowSettle(duringIdlePrefetch: true)
-    }
-
-    private func checkHintedRowSettle(duringIdlePrefetch: Bool) throws {
         let tallRow = 29
         let view = try makeView(follow: true, native: false, tallRow: tallRow)
         let scroll = try XCTUnwrap(view.firstScroll())
@@ -368,18 +360,8 @@ final class MediaFollowsScrollTests: LoomUITestCase {
         XCTAssertEqual(list.rowHeights[tallRow - 1], 50)
         let before = row.frame
         let updates = control.updateCount
-        let idleRenders = view.metrics.idleRenders
 
-        view.scroll(scroll, by: duringIdlePrefetch ? -1 : -100)
-        if duringIdlePrefetch {
-            XCTAssertNil(list.lazyRows?[tallRow - 1])
-            XCTAssertEqual(row.frame, before)
-            XCTAssertEqual(control.updateCount, updates)
-            runUntilIdleRender(view)
-            XCTAssertGreaterThan(view.metrics.idleRenders, idleRenders)
-        } else {
-            XCTAssertEqual(view.metrics.idleRenders, idleRenders)
-        }
+        view.scroll(scroll, by: -100)
         CATransaction.flush()
 
         XCTAssertNotNil(list.lazyRows?[tallRow - 1])
@@ -388,60 +370,6 @@ final class MediaFollowsScrollTests: LoomUITestCase {
         XCTAssertEqual(row.frame, before.offsetBy(dx: 0, dy: 50))
         XCTAssertEqual(row.convert(row.bounds, to: view), view.rect(of: element))
         XCTAssertGreaterThan(control.updateCount, updates)
-    }
-
-    func testIdlePrefetchSettleMovesMediaInsideALayeredRow() throws {
-        let tallRow = 29
-        let view = try makeView(follow: true, native: false, wrapped: true, tallRow: tallRow)
-        let scroll = try XCTUnwrap(view.firstScroll())
-        let list = try XCTUnwrap(view.runtime.lazyForEaches.first)
-        let (element, row) = try XCTUnwrap(rows(view).first { $0.0.style.image == "row:40" })
-        let wrapper = try XCTUnwrap(element.layoutParent)
-        XCTAssertNotNil(wrapper.renderObject as? CALayer)
-        XCTAssertNil(view.followFast[ObjectIdentifier(element)])
-        XCTAssertNil(list.lazyRows?[tallRow - 1])
-        let before = row.frame
-        let idleRenders = view.metrics.idleRenders
-
-        view.scroll(scroll, by: -1)
-        XCTAssertNil(list.lazyRows?[tallRow - 1])
-        XCTAssertEqual(row.frame, before)
-        runUntilIdleRender(view)
-        XCTAssertGreaterThan(view.metrics.idleRenders, idleRenders)
-        CATransaction.flush()
-
-        XCTAssertNotNil(list.lazyRows?[tallRow - 1])
-        XCTAssertEqual(list.rowHeights[tallRow - 1], 100)
-        XCTAssertTrue(view.nativeView(for: element) === row)
-        XCTAssertNil(view.followFast[ObjectIdentifier(element)])
-        XCTAssertEqual(row.frame, before.offsetBy(dx: 0, dy: 50))
-        XCTAssertEqual(row.convert(row.bounds, to: view), view.rect(of: element))
-    }
-
-    func testIdlePrefetchSkipsUnchangedFollowedMedia() throws {
-        let view = try makeView(follow: true, native: false)
-        let scroll = try XCTUnwrap(view.firstScroll())
-        let (element, row) = try XCTUnwrap(rows(view).first { $0.0.style.image == "row:40" })
-        let control = try XCTUnwrap(view.nativeControl(for: element) as? FollowRow)
-        XCTAssertNotNil(view.followFast[ObjectIdentifier(element)])
-        view.scroll(scroll, by: -1)
-        let updates = control.updateCount
-        let idleRenders = view.metrics.idleRenders
-
-        runUntilIdleRender(view)
-        CATransaction.flush()
-
-        XCTAssertGreaterThan(view.metrics.idleRenders, idleRenders)
-        XCTAssertEqual(control.updateCount, updates)
-        XCTAssertEqual(row.convert(row.bounds, to: view), view.rect(of: element))
-    }
-
-    private func runUntilIdleRender(_ view: LoomView) {
-        let idleRenders = view.metrics.idleRenders
-        let deadline = Date().addingTimeInterval(1)
-        while view.metrics.idleRenders == idleRenders, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.001))
-        }
     }
 
     func testPressOnLayerBackedMediaKeepsItOnTheFullPath() throws {

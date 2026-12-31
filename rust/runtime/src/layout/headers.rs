@@ -280,7 +280,68 @@ impl PinnedViews {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct HeldHeaders {
+    pub views: Vec<u32>,
+    shifts: Vec<f64>,
+}
+
+impl HeldHeaders {
+    pub(crate) fn placed(&self) -> impl Iterator<Item = (u32, f64)> + '_ {
+        self.views.iter().copied().zip(self.shifts.iter().copied())
+    }
+}
+
 impl PageLayout {
+    fn only_groups(&self, e: u32) -> bool {
+        let paint = &self.paints[e as usize];
+        self.layout.tree.n(e).kind.transparent()
+            && !self.layout.tree.style(e).has(flag::HIDDEN)
+            && !self.concealed.holds(e)
+            && paint.depth == 0.
+            && paint.opacity == 1.
+            && !paint.clips
+            && !paint.masks
+            && (self.effects.is_empty() || self.effects.get(&e).is_none())
+    }
+
+    pub(crate) fn header_host(&self, rows: u32) -> u32 {
+        let mut at = rows;
+        while self.only_groups(at) && self.layout.tree.n(at).parent != NIL {
+            at = self.layout.tree.n(at).parent;
+        }
+        at
+    }
+
+    pub(crate) fn stacks_rows(&self, host: u32) -> bool {
+        !self.layout.tree.n(host).kind.transparent() && self.is_layered(host)
+    }
+
+    pub(crate) fn held_headers(&self, host: u32) -> Option<HeldHeaders> {
+        if !self.holds_headers {
+            return None;
+        }
+        let tree = &self.layout.tree;
+        let hosted = |&rows: &u32| tree.is_lazy(rows) && self.has_headers(rows) && self.header_host(rows) == host;
+        let mut lists: Vec<u32> = self.lists.iter().copied().filter(hosted).collect();
+        if lists.is_empty() {
+            return None;
+        }
+        let stacks = self.stacks_rows(host);
+        lists.sort_unstable_by_key(|&rows| self.instance_of(rows));
+        let mut held = HeldHeaders::default();
+        for rows in lists {
+            let Some((views, shift)) = self.pinned_views_inline(rows) else { continue };
+            if stacks {
+                self.stacked_views(views.as_slice(), &mut held.views);
+            } else {
+                held.views.extend_from_slice(views.as_slice());
+            }
+            held.shifts.resize(held.views.len(), shift);
+        }
+        Some(held)
+    }
+
     fn pinned_row(&self, rows: u32) -> Option<(&[usize], &[u32], u32, f64)> {
         let facts = &self.facts.get(&self.identity(rows))?.facts;
         if facts.sticky.is_empty() {

@@ -1,6 +1,7 @@
 use loom_compiler::{
-    Action, ActionOp, BinaryOp, Builtin, Document, EachOp, Expr, Handler, Instr, Node, NodeKind,
-    Prop, PropKey, PropValue, Record, Shape, Source, StateSlot, UnaryOp, Value,
+    Action, ActionOp, AwaitBranch, AwaitSite, BinaryOp, Builtin, Document, EachOp, Expr, Handler,
+    Instr, Node, NodeKind, Overlap, Prop, PropKey, PropValue, Record, Shape, Source, StateSlot,
+    TimerKind, TimerTarget, UnaryOp, Value,
 };
 use loom_runtime::{
     document as wire,
@@ -118,12 +119,13 @@ pub fn read(decoded: &wire::Document<'_>) -> Document {
         actions: program
             .actions
             .iter()
-            .map(|action| {
-                assert!(!action.exclusive);
-                Action {
-                    ops: reader.operations(action.ops),
-                    overlap: Default::default(),
-                }
+            .map(|action| Action {
+                ops: reader.operations(action.ops),
+                overlap: if action.exclusive {
+                    Overlap::Exclusive
+                } else {
+                    Overlap::Together
+                },
             })
             .collect(),
         nodes: decoded
@@ -260,24 +262,120 @@ impl Reader<'_, '_> {
 
     fn operations(&self, range: TableRange) -> Vec<ActionOp> {
         let list = range.slice(&self.0.program.operations).unwrap();
-        list.iter()
-            .map(|op| match *op {
-                wire::ActionOp::Set(slot, expr) => ActionOp::Set {
-                    slot: slot.0 as i32,
-                    expr: expr.0 as i32,
+        list.iter().map(|op| self.operation(op)).collect()
+    }
+
+    fn operation(&self, op: &wire::ActionOp) -> ActionOp {
+        use wire::ActionOp as Op;
+        match *op {
+            Op::Set(slot, expr) => ActionOp::Set {
+                slot: slot.0 as i32,
+                expr: expr.0 as i32,
+            },
+            Op::Append(slot, expr) => ActionOp::Append {
+                slot: slot.0 as i32,
+                expr: expr.0 as i32,
+            },
+            Op::Remove(slot, index) => ActionOp::Remove {
+                slot: slot.0 as i32,
+                index: index.0 as i32,
+            },
+            Op::Toggle(slot) => ActionOp::Toggle {
+                slot: slot.0 as i32,
+            },
+            Op::Emit(name, args) => ActionOp::Emit {
+                name: self.text(name),
+                args: self.arguments(args),
+            },
+            Op::SetField(slot, index, field, expr) => ActionOp::SetField {
+                slot: slot.0 as i32,
+                index: index.0 as i32,
+                field: self.text(field),
+                expr: expr.0 as i32,
+            },
+            Op::Animate(duration, ops) => ActionOp::Animate {
+                duration: duration as i32,
+                curve: None,
+                ops: self.operations(ops),
+            },
+            Op::If(cond, then, otherwise) => ActionOp::IfElse {
+                cond: cond.0 as i32,
+                then: self.operations(then),
+                otherwise: self.operations(otherwise),
+            },
+            Op::Host(ref call) => ActionOp::Host {
+                function: call.function as i32,
+                args: self.arguments(call.arguments),
+            },
+            Op::Bind(expr) => ActionOp::Bind {
+                expr: expr.0 as i32,
+            },
+            Op::SetLocal(index, expr) => ActionOp::SetLocal {
+                index: index.into(),
+                expr: expr.0 as i32,
+            },
+            Op::SetIndex(slot, index, expr) => ActionOp::SetIndex {
+                slot: slot.0 as i32,
+                index: index.0 as i32,
+                expr: expr.0 as i32,
+            },
+            Op::Timer(kind, delay, key, target, ops) => ActionOp::Timer {
+                kind: [
+                    TimerKind::After,
+                    TimerKind::Every,
+                    TimerKind::Debounce,
+                    TimerKind::Throttle,
+                ][usize::from(kind)],
+                key: key.map(|id| id.0 as i32),
+                delay: delay.0 as i32,
+                target: match target {
+                    wire::TimerTarget::Discard => TimerTarget::Discard,
+                    wire::TimerTarget::Bind => TimerTarget::Bind,
+                    wire::TimerTarget::Local(index) => TimerTarget::Local(index.into()),
+                    wire::TimerTarget::State(slot) => TimerTarget::State(slot.0 as i32),
                 },
-                wire::ActionOp::Animate(duration, ops) => ActionOp::Animate {
-                    duration: duration as i32,
-                    curve: None,
-                    ops: self.operations(ops),
-                },
-                ref other => panic!("{other:?}"),
-            })
-            .collect()
+                ops: self.operations(ops),
+            },
+            Op::CancelTimer(expr) => ActionOp::CancelTimer {
+                expr: expr.0 as i32,
+            },
+            Op::AwaitHost(ref call, site) => ActionOp::AwaitHost {
+                function: call.function as i32,
+                args: self.arguments(call.arguments),
+                site: await_site(site),
+            },
+            Op::Jump(action) => ActionOp::Jump {
+                action: action.0 as i32,
+            },
+            Op::AwaitGroup(race, branches, site) => ActionOp::AwaitGroup {
+                race,
+                branches: branches
+                    .slice(&self.0.program.branches)
+                    .unwrap()
+                    .iter()
+                    .map(|call| AwaitBranch {
+                        function: call.function as i32,
+                        args: self.arguments(call.arguments),
+                    })
+                    .collect(),
+                site: await_site(site),
+            },
+        }
     }
 
     fn arguments(&self, range: TableRange) -> Vec<i32> {
         let list = range.slice(&self.0.program.arguments).unwrap();
         list.iter().map(|id| id.0 as i32).collect()
+    }
+}
+
+fn await_site(site: wire::Continuation) -> AwaitSite {
+    AwaitSite {
+        timeout: site.timeout.map_or(-1, |id| id.0 as i32),
+        waits: false,
+        result_local: site.result_local.map_or(-1, i32::from),
+        resume: site.resume.map_or(-1, |id| id.0 as i32),
+        catch_local: site.error_local.map_or(-1, i32::from),
+        on_error: site.on_error.map_or(-1, |id| id.0 as i32),
     }
 }

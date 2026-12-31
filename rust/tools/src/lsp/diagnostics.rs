@@ -3,11 +3,16 @@ use super::{
     server::{Host, Local, Open, range},
     text::Text,
 };
-use crate::{Value, check::Environment, files, fixture, profile};
+use crate::{
+    Value,
+    check::{Environment, editor_issues, exemptions},
+    files, fixture, profile,
+};
 use loom_compiler::{CompileError, Options};
 use loom_wire_bytes::xxhash64;
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -187,8 +192,15 @@ pub(super) fn check(
             errors.push((true, error))
         }
     } else {
-        let resolve =
-            |name: &str, from: Option<&str>| resolve(file.as_deref(), docs, env, host, name, from);
+        let imported = RefCell::new(HashMap::new());
+        let resolve = |name: &str, from: Option<&str>| {
+            let module = resolve(file.as_deref(), docs, env, host, name, from)?;
+            let exemptions = exemptions::scan(&module.text);
+            if !exemptions.is_empty() {
+                imported.borrow_mut().insert(module.id.clone().into(), exemptions);
+            }
+            Ok(module)
+        };
         let options = Options {
             trust: env.trust,
             prelude: env.prelude.as_ref(),
@@ -204,7 +216,7 @@ pub(super) fn check(
         };
         let compiled = match prelude_error {
             Some(error) => Err(error.clone()),
-            None => files::check(source, &options, &mut || {
+            None => files::check(source, &options, host.theme.as_ref(), &mut || {
                 crate::check::localization::unknown(source, &host.strings, |text, line| {
                     errors.push((true, CompileError::new(text, line, 1)))
                 })
@@ -223,7 +235,12 @@ pub(super) fn check(
                 stops = e.file.is_none() || e.file.as_deref() == options.source_id;
                 errors.push((true, e))
             }
-            Ok(c) => errors.extend(c.warnings.into_iter().map(|e| (e.strict, e))),
+            Ok(c) => errors.extend(editor_issues(
+                c,
+                file.as_deref().unwrap_or(Path::new("")),
+                source,
+                &imported.borrow(),
+            )),
         }
     }
     doc.local.get_or_init(|| local.map(Rc::new));

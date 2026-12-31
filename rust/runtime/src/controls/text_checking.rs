@@ -41,6 +41,39 @@ impl Span {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Session {
+    pub pending: Option<Span>,
+    pub skipped: Option<Span>,
+}
+
+impl Session {
+    pub fn reset(&mut self) {
+        self.pending = None;
+        self.skipped = None;
+    }
+
+    pub fn record(&mut self, edited: Span, delta: isize, length: isize) {
+        self.pending = Some(record_edit(self.pending, edited, delta, length));
+    }
+
+    pub fn take_pending(&mut self, composing: bool) -> Option<Span> {
+        if composing {
+            return None;
+        }
+        self.pending.take()
+    }
+
+    pub fn take_skipped(&mut self, selection: Span) -> Option<Span> {
+        let skipped = self.skipped?;
+        if !rechecks(skipped, selection) {
+            return None;
+        }
+        self.skipped = None;
+        Some(skipped)
+    }
+}
+
 pub fn record_edit(pending: Option<Span>, edited: Span, delta: isize, length: isize) -> Span {
     let range = pending.map_or(edited, |pending| {
         let follows = pending.location >= edited.location;

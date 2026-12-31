@@ -6,8 +6,6 @@ public struct LoomMetrics {
     public var liveLayers = 0
     public var createdLayers = 0
     public var textLayouts = 0
-    public var idlePasses = 0
-    public var idleRenders = 0
     public var measures = 0
     public var evaluations = 0
 }

@@ -29,35 +29,26 @@ final class ShaderPassTests: XCTestCase {
         """
         Rect().layerEffect("identity", passes: [["shader": "soften", "args": [0.5, 2]]])
         """#, trust: .app))
-
-        XCTAssertNil(LoomShaderPass.list(.list([.record(["shader": .string("soften")])]), trusted: false) { _ in [] })
-        XCTAssertNotNil(LoomShaderPass.list(.list([.record(["shader": .string("soften")])]), trusted: true) { _ in [] })
-        XCTAssertNil(LoomShaderPass.list(.list(Array(repeating: .record(["blur": .int(1)]), count: 9)), trusted: true) { _ in [] })
-        let clamped = try XCTUnwrap(LoomShaderPass.list(.list([.record(["blur": .double(1e9), "scale": .double(0.01)])]), trusted: false) { _ in [] })
-        XCTAssertEqual(clamped[0].radius, LoomShaderPass.maxRadius)
-        XCTAssertEqual(clamped[0].scale, LoomShaderPass.minScale)
-        XCTAssertNil(LoomShaderPass.list(.list([.record(["blur": .double(.nan)])]), trusted: true) { _ in [] })
-        XCTAssertNil(LoomShaderPass.list(.list([.record(["blur": .int(1), "scale": .double(.infinity)])]), trusted: true) { _ in [] })
     }
 
     func testPoolReusesAndStaysBounded() throws {
         guard let device = LoomShaders.shared.device else { throw XCTSkip("Metal device required") }
         let pool = LoomPassTexturePool()
-        let a = try XCTUnwrap(pool.acquire(width: 64, height: 32, device: device))
-        pool.release([a])
-        let b = try XCTUnwrap(pool.acquire(width: 64, height: 32, device: device))
+        let a = try XCTUnwrap(pool.target(width: 64, height: 32, device: device))
+        pool.give([a])
+        let b = try XCTUnwrap(pool.target(width: 64, height: 32, device: device))
         XCTAssertTrue(a === b)
         XCTAssertEqual(pool.created, 1)
         var held: [MTLTexture] = [b]
-        while let t = pool.acquire(width: 1024, height: 1024, device: device) { held.append(t) }
+        while let t = pool.target(width: 1024, height: 1024, device: device) { held.append(t) }
         XCTAssertLessThanOrEqual(pool.bytes, LoomPassTexturePool.byteLimit)
-        XCTAssertNil(pool.acquire(width: 1024, height: 1024, device: device))
-        pool.release(held)
+        XCTAssertNil(pool.target(width: 1024, height: 1024, device: device))
+        pool.give(held)
         XCTAssertLessThanOrEqual(pool.idleCount * 1024 * 1024 * 4, LoomPassTexturePool.idleLimit + 64 * 32 * 4)
-        XCTAssertNotNil(pool.acquire(width: 1024, height: 1024, device: device))
+        XCTAssertNotNil(pool.target(width: 1024, height: 1024, device: device))
         pool.drain()
         XCTAssertEqual(pool.idleCount, 0)
-        XCTAssertNil(pool.acquire(width: 0, height: 4, device: device))
+        XCTAssertNil(pool.target(width: 0, height: 4, device: device))
     }
 
     private func upload(_ alpha: (Int, Int) -> UInt8, width: Int, height: Int) throws -> MTLTexture {
@@ -73,74 +64,44 @@ final class ShaderPassTests: XCTestCase {
         return texture
     }
 
-    private func run(_ steps: [LoomShaderChain.Step], content: MTLTexture, width: Int, height: Int, pool: LoomPassTexturePool) throws -> [UInt8] {
-        let shaders = LoomShaders.shared
-        let queue = try XCTUnwrap(shaders.queue)
-        let builtins = try XCTUnwrap(shaders.passBuiltins)
-        let identity = try XCTUnwrap(shaders.pipeline("identity"))
-        let target = try XCTUnwrap(shaders.makeTexture(width: width, height: height, renderTarget: true))
-        let buffer = try XCTUnwrap(LoomShaderChain.encode(queue: queue, pipeline: identity, builtins: builtins, target: target, size: CGSize(width: width, height: height), scale: 1, time: 0, args: Array(repeating: 0, count: 32), texture: content, inputs: [], steps: steps, pool: pool))
-        return readback(target, buffer: buffer)
-    }
-
-    private func readback(_ target: MTLTexture, buffer: MTLCommandBuffer) -> [UInt8] {
-        let width = target.width, height = target.height
-        if target.storageMode == .managed, let blit = buffer.makeBlitCommandEncoder() {
-            blit.synchronize(resource: target)
-            blit.endEncoding()
-        }
-        buffer.commit()
-        buffer.waitUntilCompleted()
-        XCTAssertNil(buffer.error)
-        var out = [UInt8](repeating: 0, count: width * height * 4)
-        target.getBytes(&out, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        return out
+    private func blurred(_ pass: String, _ content: MTLTexture) throws -> [UInt8] {
+        let source = "Rect().fill(\"#fff\").layerEffect(\"identity\", passes: [[\(pass)]])"
+        return bytes(try ShadedPage(source, width: CGFloat(content.width), height: CGFloat(content.height)).state.picture(over: content))
     }
 
     func testFailedBlurDoesNotCacheAnUnsubmittedSource() throws {
         let shaders = LoomShaders.shared
-        guard LoomShaders.isAvailable, let builtins = shaders.passBuiltins else { throw XCTSkip("Metal device and LoomUI shader library required") }
-        let queue = try XCTUnwrap(shaders.queue)
-        let identity = try XCTUnwrap(shaders.pipeline("identity"))
-        let side = 8
-        let size = CGSize(width: side, height: side)
-        let pool = LoomPassTexturePool(byteLimit: 2 * LoomTexturePoolModel<MTLTexture>.cost(width: side, height: side))
-        let cache = LoomPassSource(pool: pool)
-        let target = try XCTUnwrap(shaders.makeTexture(width: side, height: side, renderTarget: true))
-        let empty = try upload({ _, _ in 0 }, width: side, height: side)
-        let white = try upload({ _, _ in 255 }, width: side, height: side)
-        let blur = LoomShaderChain.Step(pipeline: nil, pass: LoomShaderPass(name: nil, radius: 1, args: [], scale: 1, extendsEdges: true))
-        let uniforms = LoomShaderChain.uniforms(size: size, scale: 1, time: 0, args: Array(repeating: 0, count: 32), contentScale: 1, sourceScale: 1, target: target)
-        func encode(_ content: MTLTexture, key: Int) -> MTLCommandBuffer? {
-            LoomShaderChain.encode(queue: queue, builtins: builtins, target: target, size: size, inputs: [], steps: [blur], pool: pool, cachedSource: (cache, key)) { buffer, output in
-                LoomShaderChain.draw(buffer, identity, into: output, uniforms: uniforms, content: content, source: content, inputs: [])
+        guard LoomShaders.isAvailable, shaders.passBuiltins.count == 2 else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        let pages = try ["#FF0000", "#00FF00"].map { try ShadedPage("MetalView(\"gradient\", \"\($0)\", \"\($0)\", passes: [[\"blur\": 1, \"edge\": \"extend\"]])", width: 8, height: 8) }
+        let frames = try pages.map { try XCTUnwrap($0.state.frame(XCTUnwrap($0.state.programs(shaders)), over: nil, time: 0)) }
+        let pool = LoomPassTexturePool(byteLimit: 2 * LoomTexturePoolModel<MTLTexture>.cost(width: 8, height: 8)), run = LoomSceneRun(pool: pool)
+        let target = try XCTUnwrap(shaders.makeTexture(width: 8, height: 8, renderTarget: true))
+        func draw(_ frame: LoomShaderFrame) throws -> Bool {
+            let buffer = try XCTUnwrap(shaders.queue?.makeCommandBuffer())
+            defer {
+                buffer.commit()
+                buffer.waitUntilCompleted()
             }
+            return run.draw(frame.list, time: 0, isStill: true, shaders: frame.programs, inputs: frame.pictures, samplers: frame.samplers, into: target, in: buffer)
         }
-
-        let initial = try XCTUnwrap(encode(empty, key: 1))
-        XCTAssertEqual(readback(target, buffer: initial)[3], 0)
-        let held = try XCTUnwrap(pool.acquire(width: side, height: side, device: queue.device))
-        XCTAssertNil(encode(white, key: 2))
-        XCTAssertEqual(cache.draws, 1)
-        pool.release([held])
-
-        let retry = try XCTUnwrap(encode(white, key: 2))
-        XCTAssertGreaterThanOrEqual(readback(target, buffer: retry)[3], 254)
-        XCTAssertEqual(cache.draws, 2)
-        XCTAssertEqual(cache.reuses, 0)
-        let hit = try XCTUnwrap(encode(white, key: 2))
-        XCTAssertGreaterThanOrEqual(readback(target, buffer: hit)[3], 254)
-        XCTAssertEqual(cache.draws, 2)
-        XCTAssertEqual(cache.reuses, 1)
+        let held = try XCTUnwrap(pool.target(width: 8, height: 8, device: XCTUnwrap(shaders.device)))
+        XCTAssertFalse(try draw(frames[0]), "no texture is left for the blur")
+        pool.give([held])
+        for (frame, reuses, green) in [(frames[0], 0, 0), (frames[0], 1, 0), (frames[1], 1, 255)] {
+            XCTAssertTrue(try draw(frame))
+            XCTAssertEqual(run.reuses, reuses, "only the same source that was drawn whole is used again")
+            let middle = bytes(try XCTUnwrap(LoomShaders.readBack(target)))[(4 * 8 + 4) * 4 ..< (4 * 8 + 4) * 4 + 4]
+            XCTAssertEqual(middle.map(Int.init).sorted(), [0, 0, 255, 255])
+            XCTAssertEqual(Int(middle[middle.startIndex + 1]), green)
+        }
     }
 
     func testSeparableBlurMatchesReference() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins.count == 2 else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let width = 48, height = 48
         let content = try upload({ x, _ in x >= 22 && x < 26 ? 255 : 0 }, width: width, height: height)
-        let pool = LoomPassTexturePool()
         let sigma: Float = 3
-        let out = try run([.init(pipeline: nil, pass: LoomShaderPass(name: nil, radius: sigma, args: [], scale: 1))], content: content, width: width, height: height, pool: pool)
+        let out = try blurred("\"blur\": \(sigma)", content)
         let reach = Int((sigma * 3).rounded(.up))
         var weights = (0...reach).map { Float(exp(-Double($0 * $0) / Double(2 * sigma * sigma))) }
         let total = weights[0] + 2 * weights[1...].reduce(0, +)
@@ -156,15 +117,14 @@ final class ShaderPassTests: XCTestCase {
         XCTAssertLessThanOrEqual(worst, 2)
         XCTAssertLessThan(out[(row * width + 23) * 4 + 3], 250)
         XCTAssertGreaterThan(out[(row * width + 18) * 4 + 3], 10)
-        let reduced = try run([.init(pipeline: nil, pass: LoomShaderPass(name: nil, radius: sigma, args: [], scale: 0.5))], content: content, width: width, height: height, pool: pool)
+        let reduced = try blurred("\"blur\": \(sigma), \"scale\": 0.5", content)
         var fullSum = 0, reducedSum = 0
         for x in 0..<width {
             fullSum += Int(out[(row * width + x) * 4 + 3])
             reducedSum += Int(reduced[(row * width + x) * 4 + 3])
         }
         XCTAssertEqual(Double(reducedSum), Double(fullSum), accuracy: Double(fullSum) * 0.04)
-        XCTAssertTrue(pool.bytes > 0)
-        let big = try run([.init(pipeline: nil, pass: LoomShaderPass(name: nil, radius: 60, args: [], scale: 1))], content: content, width: width, height: height, pool: pool)
+        let big = try blurred(#""blur": 60"#, content)
         XCTAssertGreaterThan(big[(row * width + 2) * 4 + 3], 0)
         XCTAssertLessThan(big[(row * width + 24) * 4 + 3], 40)
     }
@@ -174,20 +134,11 @@ final class ShaderPassTests: XCTestCase {
         XCTAssertThrowsError(try LoomCompiler.compile(#"Rect().layerEffect("identity", passes: [["blur": [1, 2, 3]]])"#, trust: .app))
         XCTAssertThrowsError(try LoomCompiler.compile(#"Rect().layerEffect("identity", passes: [["blur": 2, "edge": "wrap"]])"#, trust: .app))
         XCTAssertThrowsError(try LoomCompiler.compile(#"Rect().layerEffect("identity", passes: [["shader": "grayscale", "edge": "extend"]])"#, trust: .app))
-        let pass = try XCTUnwrap(LoomShaderPass.list(.list([.record(["blur": .list([.int(3), .int(0)]), "edge": .string("extend"), "scale": .list([.int(1), .double(0.25)])])]), trusted: false) { _ in [] }?.first)
-        XCTAssertEqual(pass.radius, 3)
-        XCTAssertEqual(pass.radiusY, 0)
-        XCTAssertEqual(pass.scale, 1)
-        XCTAssertEqual(pass.scaleY, 0.25)
-        XCTAssertTrue(pass.extendsEdges)
-        XCTAssertNil(LoomShaderPass.list(.list([.record(["blur": .int(1), "edge": .string("mirror")])]), trusted: true) { _ in [] })
-        XCTAssertNil(LoomShaderPass.list(.list([.record(["blur": .list([.int(1)])])]), trusted: true) { _ in [] })
 
-        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins.count == 2 else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let width = 48, height = 48
-        let pool = LoomPassTexturePool()
         let square = try upload({ x, y in x >= 18 && x < 30 && y >= 18 && y < 30 ? 255 : 0 }, width: width, height: height)
-        let horizontal = try run([.init(pipeline: nil, pass: LoomShaderPass(name: nil, radius: 3, radiusY: 0, args: [], scale: 1))], content: square, width: width, height: height, pool: pool)
+        let horizontal = try blurred(#""blur": [3, 0]"#, square)
         func alpha(_ p: [UInt8], _ x: Int, _ y: Int) -> Int { Int(p[(y * width + x) * 4 + 3]) }
         XCTAssertGreaterThan(alpha(horizontal, 15, 24), 20)
         XCTAssertEqual(alpha(horizontal, 24, 15), 0)
@@ -195,17 +146,17 @@ final class ShaderPassTests: XCTestCase {
         XCTAssertEqual(alpha(horizontal, 24, 18), alpha(horizontal, 24, 24), accuracy: 1)
 
         let white = try upload({ _, _ in 255 }, width: width, height: height)
-        let cleared = try run([.init(pipeline: nil, pass: LoomShaderPass(name: nil, radius: 4, args: [], scale: 1))], content: white, width: width, height: height, pool: pool)
-        let extended = try run([.init(pipeline: nil, pass: LoomShaderPass(name: nil, radius: 4, args: [], scale: 1, extendsEdges: true))], content: white, width: width, height: height, pool: pool)
+        let cleared = try blurred(#""blur": 4"#, white)
+        let extended = try blurred(#""blur": 4, "edge": "extend""#, white)
         XCTAssertLessThan(alpha(cleared, 0, 0), 200)
         XCTAssertGreaterThanOrEqual(alpha(extended, 0, 0), 254)
         XCTAssertGreaterThanOrEqual(alpha(extended, 47, 30), 254)
 
         let rows = try upload({ _, y in y % 2 == 0 ? 255 : 0 }, width: width, height: height)
         let columns = try upload({ x, _ in x % 2 == 0 ? 255 : 0 }, width: width, height: height)
-        let squeeze = LoomShaderPass(name: nil, radius: 0.3, args: [], scale: 1, scaleY: 0.25)
-        let squeezedRows = try run([.init(pipeline: nil, pass: squeeze)], content: rows, width: width, height: height, pool: pool)
-        let squeezedColumns = try run([.init(pipeline: nil, pass: squeeze)], content: columns, width: width, height: height, pool: pool)
+        let squeeze = #""blur": 0.3, "scale": [1, 0.25]"#
+        let squeezedRows = try blurred(squeeze, rows)
+        let squeezedColumns = try blurred(squeeze, columns)
         var rowRange = (255, 0), columnRange = (255, 0)
         for y in 8..<40 {
             rowRange = (min(rowRange.0, alpha(squeezedRows, 24, y)), max(rowRange.1, alpha(squeezedRows, 24, y)))
@@ -232,7 +183,7 @@ final class ShaderPassTests: XCTestCase {
         ctx.fill(CGRect(x: 20, y: CGFloat(height - 4 - 16), width: 12, height: 16))
         let content = try XCTUnwrap(ctx.makeImage())
         let size = CGSize(width: width, height: height)
-        let within = LoomShaderPass(name: nil, radius: 3, radiusY: 1, args: [], scale: 1, within: SIMD4(8, 4, 24, 16), linearLight: true)
+        let within = LoomShaderPass(name: nil, radius: 3, radiusY: 1, scale: 1, within: SIMD4(8, 4, 24, 16), linearLight: true)
         let out = try XCTUnwrap(LoomSoftwarePasses.apply([within], to: content, size: size, scale: 1))
         XCTAssertEqual(out.width, width)
         XCTAssertEqual(out.height, height)
@@ -249,15 +200,15 @@ final class ShaderPassTests: XCTestCase {
         stripes.setFillColor(CGColor(colorSpace: LoomRasterSpace.sRGB, components: [0, 0, 0, 1])!)
         for x in stride(from: 1, to: width, by: 2) { stripes.fill(CGRect(x: x, y: 0, width: 1, height: height)) }
         let striped = try XCTUnwrap(stripes.makeImage())
-        let gamma = try XCTUnwrap(LoomSoftwarePasses.apply([LoomShaderPass(name: nil, radius: 4, args: [], scale: 1, extendsEdges: true)], to: striped, size: size, scale: 1))
-        let light = try XCTUnwrap(LoomSoftwarePasses.apply([LoomShaderPass(name: nil, radius: 4, args: [], scale: 1, extendsEdges: true, linearLight: true)], to: striped, size: size, scale: 1))
+        let gamma = try XCTUnwrap(LoomSoftwarePasses.apply([LoomShaderPass(name: nil, radius: 4, scale: 1, extendsEdges: true)], to: striped, size: size, scale: 1))
+        let light = try XCTUnwrap(LoomSoftwarePasses.apply([LoomShaderPass(name: nil, radius: 4, scale: 1, extendsEdges: true, linearLight: true)], to: striped, size: size, scale: 1))
         XCTAssertEqual(try softwareSample(gamma, 24, 20)[0], 128, accuracy: 8)
         XCTAssertEqual(try softwareSample(light, 24, 20)[0], 188, accuracy: 8)
         XCTAssertEqual(try softwareSample(light, 24, 20)[3], 255, accuracy: 1)
-        let clear = try XCTUnwrap(LoomSoftwarePasses.apply([LoomShaderPass(name: nil, radius: 4, args: [], scale: 1)], to: striped, size: size, scale: 1))
+        let clear = try XCTUnwrap(LoomSoftwarePasses.apply([LoomShaderPass(name: nil, radius: 4, scale: 1)], to: striped, size: size, scale: 1))
         XCTAssertLessThan(try softwareSample(clear, 0, 20)[3], 230)
-        XCTAssertNil(LoomSoftwarePasses.apply([LoomShaderPass(name: "grayscale", radius: 0, args: [], scale: 1)], to: striped, size: size, scale: 1))
-        let wide = try XCTUnwrap(LoomSoftwarePasses.apply([LoomShaderPass(name: nil, radius: 40, args: [], scale: 1, extendsEdges: true)], to: striped, size: size, scale: 1))
+        XCTAssertNil(LoomSoftwarePasses.apply([LoomShaderPass(name: "grayscale", radius: 0, scale: 1)], to: striped, size: size, scale: 1))
+        let wide = try XCTUnwrap(LoomSoftwarePasses.apply([LoomShaderPass(name: nil, radius: 40, scale: 1, extendsEdges: true)], to: striped, size: size, scale: 1))
         XCTAssertLessThan(wide.width, width)
         XCTAssertEqual(try softwareSample(wide, wide.width / 2, wide.height / 2)[3], 255)
     }
@@ -350,18 +301,11 @@ final class ShaderPassTests: XCTestCase {
         XCTAssertThrowsError(try LoomCompiler.compile(#"Rect().layerEffect("identity", passes: [["blur": 2, "within": [1, 2]]])"#, trust: .app))
         XCTAssertThrowsError(try LoomCompiler.compile(#"Rect().layerEffect("identity", passes: [["blur": 2, "linear": 1]])"#, trust: .app))
         XCTAssertThrowsError(try LoomCompiler.compile(#"Rect().layerEffect("identity", passes: [["shader": "grayscale", "within": [0, 0, 1, 1]]])"#, trust: .app))
-        let pass = try XCTUnwrap(LoomShaderPass.list(.list([.record(["blur": .int(2), "within": .list([.int(16), .int(16), .int(16), .double(16)]), "linear": .bool(true)])]), trusted: false) { _ in [] }?.first)
-        XCTAssertEqual(pass.within, SIMD4(16, 16, 16, 16))
-        XCTAssertTrue(pass.extendsEdges)
-        XCTAssertTrue(pass.linearLight)
-        XCTAssertNil(LoomShaderPass.list(.list([.record(["blur": .int(2), "within": .list([.int(0), .int(0), .int(0), .int(4)])])]), trusted: true) { _ in [] })
 
-        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins.count == 2 else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let width = 48, height = 48
-        let pool = LoomPassTexturePool()
         let framed = try upload({ x, y in x >= 16 && x < 32 && y >= 16 && y < 32 ? 255 : (x + y) % 2 == 0 ? 255 : 0 }, width: width, height: height)
-        let within = LoomShaderPass(name: nil, radius: 2, args: [], scale: 1, within: SIMD4(16, 16, 16, 16))
-        let clamped = try run([.init(pipeline: nil, pass: within)], content: framed, width: width, height: height, pool: pool)
+        let clamped = try blurred(#""blur": 2, "within": [16, 16, 16, 16]"#, framed)
         func alpha(_ p: [UInt8], _ x: Int, _ y: Int) -> Int { Int(p[(y * width + x) * 4 + 3]) }
         for (x, y) in [(0, 0), (2, 24), (47, 47), (24, 45), (24, 24)] {
             XCTAssertGreaterThanOrEqual(alpha(clamped, x, y), 254, "\(x), \(y)")
@@ -375,8 +319,8 @@ final class ShaderPassTests: XCTestCase {
             }
         }
         texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: bytes, bytesPerRow: width * 4)
-        let gamma = try run([.init(pipeline: nil, pass: LoomShaderPass(name: nil, radius: 4, args: [], scale: 1, extendsEdges: true))], content: texture, width: width, height: height, pool: pool)
-        let light = try run([.init(pipeline: nil, pass: LoomShaderPass(name: nil, radius: 4, args: [], scale: 1, extendsEdges: true, linearLight: true))], content: texture, width: width, height: height, pool: pool)
+        let gamma = try blurred(#""blur": 4, "edge": "extend""#, texture)
+        let light = try blurred(#""blur": 4, "edge": "extend", "linear": true"#, texture)
         let centre = (24 * width + 24) * 4
         XCTAssertEqual(Int(gamma[centre]), 128, accuracy: 8)
         XCTAssertEqual(Int(light[centre]), 188, accuracy: 8)
@@ -384,7 +328,7 @@ final class ShaderPassTests: XCTestCase {
     }
 
     @MainActor func testAFillTakesItsPassesFromThePage() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins.count == 2 else { throw XCTSkip("Metal device and LoomUI shader library required") }
         var document = try LoomCompiler.compile(#"""
         shader keepSharp """
         LOOM_LAYER_EFFECT(keepSharp) { return layer.sample(position) * half(loom_arg(u, 0, 1) + loom_arg(u, 1, 0)); }
@@ -396,8 +340,6 @@ final class ShaderPassTests: XCTestCase {
         let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: 8, height: 8), trust: .app)
         let passes = try XCTUnwrap(view.mountedLayer("target")?.shader).passes
         XCTAssertEqual(passes.map(\.name), ["keepSharp", nil])
-        XCTAssertEqual(passes[0].args[0], 0.5)
-        XCTAssertEqual(passes[0].args[4], 7)
         XCTAssertEqual([passes[0].scale, passes[0].scaleY], [0.5, 0.5])
         XCTAssertEqual([passes[1].radius, passes[1].radiusY], [2, 3])
         XCTAssertEqual(passes[1].within, SIMD4(1, 2, 4, 5))
@@ -405,7 +347,7 @@ final class ShaderPassTests: XCTestCase {
     }
 
     @MainActor func testCustomPassReadsPreviousOutputAndSource() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins.count == 2 else { throw XCTSkip("Metal device and LoomUI shader library required") }
         var document = try LoomCompiler.compile(#"""
         shader keepSharp """
         LOOM_LAYER_EFFECT(keepSharp) {
@@ -414,19 +356,14 @@ final class ShaderPassTests: XCTestCase {
             return max(blurred * half(loom_arg(u, 0, 1)), sharp);
         }
         """
-        Rect().fill("#fff").frame(width: 4, height: 4).layerEffect("identity", passes: [["blur": 2], ["shader": "keepSharp", "args": [0.5], "scale": 0.5]]).id("target")
+        Rect().fill("#fff").frame(width: 32, height: 32).layerEffect("identity", passes: [["blur": 2], ["shader": "keepSharp", "args": [0.5], "scale": 0.5]]).id("target")
         """#, trust: .app)
         try LoomShaderBuild.embedLibrary(&document, file: "passes.loom")
-        let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: 8, height: 8), trust: .app)
-        let state = try XCTUnwrap(view.mountedLayer("target")?.shader)
-        XCTAssertEqual(state.passes.count, 2)
-        XCTAssertEqual(state.passes[1].scale, 0.5)
-        XCTAssertEqual(state.passes[1].args.first, 0.5)
-        let steps = try XCTUnwrap(LoomShaderChain.resolve(state.passes, library: state.library))
-        XCTAssertNotNil(steps[1].pipeline)
         let width = 32, height = 32
-        let content = try upload({ x, _ in x >= 14 && x < 18 ? 255 : 0 }, width: width, height: height)
-        let out = try run(steps, content: content, width: width, height: height, pool: LoomPassTexturePool())
+        let page = try ShadedPage(document, width: 32, height: 32)
+        XCTAssertEqual(page.state.passes.count, 2)
+        XCTAssertEqual(page.state.passes[1].scale, 0.5)
+        let out = bytes(try page.state.picture(over: upload({ x, _ in x >= 14 && x < 18 ? 255 : 0 }, width: width, height: height)))
         let row = height / 2
         XCTAssertGreaterThanOrEqual(out[(row * width + 15) * 4 + 3], 250)
         let side = Int(out[(row * width + 11) * 4 + 3])
@@ -438,7 +375,7 @@ final class ShaderPassTests: XCTestCase {
 
     #if DEBUG || LOOM_TEST_CLOCK
     @MainActor func testBlurRadiusAnimatesOnTheFrameClock() throws {
-        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        guard LoomShaders.isAvailable, LoomShaders.shared.passBuiltins.count == 2 else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let document = try LoomCompiler.compile(#"""
         state r = 0
         Rect().fill("#fff").frame(width: 16, height: 16).layerEffect("identity", passes: [["blur": r]]).animation(duration: 1, curve: "linear").id("target")

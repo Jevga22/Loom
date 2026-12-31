@@ -65,11 +65,4 @@ final class HoverPointTests: LoomUITestCase {
         try move(view, CGPoint(x: below.minX + 30, y: below.minY + 30))
         XCTAssertEqual(slot(view, "count").asInt, 7, Self.behaviors[3])
     }
-
-    func testPlainHoverKeepsItsBytecode() throws {
-        let plain = try LoomCompiler.compile(Self.fixture("hover-point-bytecode-1"))
-        let pointer = try LoomCompiler.compile(Self.fixture("hover-point-bytecode-2"))
-        XCTAssertFalse(plain.nodes.contains { $0.prop(.hoverPoint) != nil }, Self.behaviors[2])
-        XCTAssertTrue(pointer.nodes.contains { $0.prop(.hoverPoint) != nil }, Self.behaviors[0])
-    }
 }

@@ -662,7 +662,14 @@ impl<M: Measurer> Pass<'_, M> {
             let share = if s.has(flag::CEIL_SHARES) {
                 (free0 * f.grow / total0).ceil()
             } else {
-                (free * f.grow / total * unit).floor() / unit
+                let pixels = free * f.grow / total * unit;
+                let whole = pixels.round();
+                let snapped = if (whole - pixels).abs() <= ulp(pixels) * 2.0 {
+                    whole
+                } else {
+                    pixels.floor()
+                };
+                snapped / unit
             };
             let answer = self.size(c, along(share));
             let m = min(

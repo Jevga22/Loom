@@ -468,6 +468,46 @@ fn a_swiped_row_is_hit_where_its_own_transform_draws_it() {
         for name in ["row", "leaf"] {
             let hit = hits.iter().find(|hit| hit.instance == view.named(name)).unwrap_or_else(|| panic!("{name} {transform} {offset} {:?}", view.drawn(name)));
             assert!((hit.point.x - 90.).abs() < 1e-9 && (hit.point.y - 30.).abs() < 1e-9, "{name} {transform} {:?}", hit.point);
+            let identity = view.page.session().instances()[view.named(name) as usize].identity;
+            let local = view.page.element_point(identity, point).unwrap().unwrap();
+            assert!((local.x - 90.).abs() < 1e-9 && (local.y - 30.).abs() < 1e-9, "{name} {transform} {local:?}");
+            let place = view.page.element_place(identity).unwrap().unwrap();
+            let shown = [place.a * 90. + place.c * 30. + place.tx, place.b * 90. + place.d * 30. + place.ty];
+            assert!((shown[0] - point.x).abs() < 1e-9 && (shown[1] - point.y).abs() < 1e-9, "{name} {transform} {shown:?}");
+        }
+    }
+}
+
+#[test]
+fn a_swiped_row_keeps_the_places_and_points_swift_computed() {
+    let flat = [[1., 0., 0., 1., 64., 0., 86., 35.], [1.127631145, 0.410424172, -0.410424172, 1.127631145, 185.816903652, -0.86888902, -17.824164581, 38.296527375], [1., 0., 0., 1., 0., 60., 150., 20.]];
+    let deep = [[0.866025404, 0., 0., 1., 75.521815275, 0., 86., 35.], [0.976557218, 0.410424172, -0.355437759, 1.127631145, 181.018348447, -0.86888902, -17.824164581, 38.296527375], flat[2]];
+    for (turn, wanted) in [("", flat), (r#".rotation3D(30, axis: "y", perspective: 300)"#, deep)] {
+        let mut view = Pointer::load(test_document(&format!(r#"
+            VStack(spacing: 0) {{
+                ZStack {{ Spinner().frame(width: 60, height: 30).padding(leading: 8).rotation(20).scale(1.2).id("leaf") }}.frame(height: 60).fillWidth().id("row").reveal(leading: [["id": "read", "title": "Read"]]) {{ }}{turn}
+                Rect().frame(height: 50).fillWidth().id("still")
+                Spacer()
+            }}.fillHeight()
+        "#)), Trust::App, 300., 200.);
+        let wheel = |view: &mut Pointer, dx, phase| {
+            view.surface.now += 0.05;
+            view.send(&[Touch::Wheel { point: at(150., 30.), dx, dy: 0., phase, momentum: Phase::None, precise: true, modifiers: 0, inverted: true }]);
+        };
+        wheel(&mut view, 0., Phase::Began);
+        (0..10).for_each(|_| wheel(&mut view, 12., Phase::Changed));
+        wheel(&mut view, 0., Phase::Ended);
+        for _ in 0..200 {
+            view.surface.now += 1. / 60.;
+            view.page.step(&[Event::Clock(view.surface.now)], &[], view.surface, &mut Host).unwrap();
+        }
+        for (name, numbers) in ["row", "leaf", "still"].into_iter().zip(wanted) {
+            let identity = view.page.session().instances()[view.named(name) as usize].identity;
+            let place = view.page.element_place(identity).unwrap().unwrap();
+            let point = view.page.element_point(identity, at(150., if name == "still" { 80. } else { 35. })).unwrap().unwrap();
+            for (got, number) in [place.a, place.b, place.c, place.d, place.tx, place.ty, point.x, point.y].into_iter().zip(numbers) {
+                assert!((got - number).abs() < 1e-6, "{name}{turn}: {got} {number} {:?}", view.page.swiped_rows()[0].motion.body().value);
+            }
         }
     }
 }

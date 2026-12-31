@@ -8,16 +8,10 @@ public extension Loom3D {
     static func install() {
         guard !installed else { return }
         installed = true
-        LoomPlugins.sceneModel = { view in
-            guard view.runtime.document.uses(.scene3d) else { return nil }
-            return { [weak view] name, complete in
-                guard let view else { return complete(nil) }
-                if let source = view.models { return complete(source.modelPayloadData(named: name)) }
-                guard view.trust == .app else { return complete(nil) }
-                if let data = ModelLibrary.payload(name) { return complete(data) }
-                guard let load = Loom3D.modelLoader else { return complete(nil) }
-                load(name, complete)
-            }
+        LoomPlugins.sceneModel = { name, complete in
+            if let data = ModelLibrary.payload(name) { return complete(data) }
+            guard let load = Loom3D.modelLoader else { return complete(nil) }
+            load(name, complete)
         }
         for f in LoomStandardLibrary.g3d.functions {
             let name = f.name

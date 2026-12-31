@@ -1,6 +1,6 @@
 use super::*;
 use loom_compiler::{
-    Document as Source, Node, NodeKind, Options, Prop, PropValue, Trust, Value, compile,
+    Action, ActionOp, BinaryOp, Builtin, Document as Source, Expr, Instr, Node, NodeKind, Options, Prop, PropValue, Trust, Value, compile,
     libraries::Libraries,
 };
 use std::collections::BTreeSet;
@@ -131,6 +131,7 @@ fn a_document_says_which_properties_it_sets_and_which_text_has_its_own_font() {
         assert_eq!(set, walked, "{source}");
         super::node_facts::nodes(&decoded).iter().filter(|&&facts| facts & STYLED_TEXT != 0).count()
     };
+    assert_eq!(marked(ROWS), 0);
     assert_eq!(marked("VStack { Text(\"a\") Image(\"b\").font(.title).onTap { } }"), 0);
     assert_eq!(marked("VStack { Text(\"a\").font(.title) Text(\"b\").fontWeight(.bold) Text(\"c\") }"), 2);
 }
@@ -212,13 +213,21 @@ fn mac_page_selection_uses_compiled_features_including_inactive_branches() {
         mac_page_exception(&doc, &tail(&doc))
     };
     assert_eq!(exception(ROWS), None);
+    assert_eq!(exception(r#"Rect().reveal(leading: [["id": "read"]], trailing: [["id": "pin"]]) { emit("tap", action) }"#), None);
     assert_eq!(exception("TextField(\"Name\").secure(false)"), None);
     assert_eq!(exception("state locked = false\nTextField(\"\").secure(locked)"), Some(PrivateInput));
     assert_eq!(exception("state hidden = true\nVStack { if !hidden { TextField(\"\").secure() } }"), Some(PrivateInput));
     assert_eq!(exception("TextField(\"\").contentType(\"oneTimeCode\")"), Some(PrivateInput));
     assert_eq!(exception("TextField(\"\").rich([:])"), Some(RichEditor));
+    assert_eq!(exception("TimePicker(time: 600)"), Some(SegmentedInput));
+    assert_eq!(exception("KeyEntry(text: \"1\")"), Some(SegmentedInput));
+    assert_eq!(exception("meta nativesFollowPaintOrder = true\nText(\"tabs\")"), Some(NativePaintOrder));
+    assert_eq!(exception("meta nativesFollowPaintOrder = false\nText(\"tabs\")"), None);
+    assert_eq!(exception("Button(\"Close\") {}.glass(radius: 18, interactive: true)"), None);
+    assert_eq!(exception(r#"HStack { Text("Rank") }.glass(radius: 10, look: "baked")"#), None);
+    assert_eq!(exception("meta host = \"Test.Host\"\nmeta containerBackground = \"card\"\nText(\"title\")"), Some(HostedContainer));
     assert_eq!(exception("meta sections = \"tabs\"\nText(\"title\")"), Some(SectionControllers));
-    assert_eq!(exception("state rows = [1]\nList { for r in rows key r { Text(\"row\") }.onMove { rows = [] } }"), Some(RowInteraction));
+    assert_eq!(exception("state rows = [1]\nList { for r in rows key r { Text(\"row\") }.onMove { rows = [] } }"), None);
 }
 
 #[test]
@@ -259,4 +268,167 @@ fn a_node_says_whether_its_node3d_names_a_model_file() {
     assert!(!held(PropValue::Constant(Value::string("model")), None));
     assert!(held(PropValue::Expr(0), Some(&[("kind", "box"), ("asset", "a")])));
     assert!(!held(PropValue::Expr(0), Some(&[("kind", "model")])));
+}
+
+fn named(source: &str, list: fn(&loom_runtime::document::Document<'_>) -> Vec<u32>) -> Vec<String> {
+    let bytes = compiled(source).encoded().unwrap();
+    let document = decode(&bytes, DecodeProfile::Bundled).unwrap();
+    let text = |&id: &u32| document.constants.string(loom_runtime::model::StringId(id)).unwrap().to_owned();
+    list(&document).iter().map(text).collect()
+}
+
+#[test]
+fn a_document_names_the_pictures_of_every_branch_once() {
+    use super::host_lists::images;
+    let source = r#"
+state open = false
+state icon = "dynamic"
+VStack {
+    Image("second")
+    if open { Image("hidden") }
+    Image(icon)
+    Image("first").checkmark("tick")
+    Image("second")
+    Image("")
+}
+"#;
+    let mut names = named(source, images);
+    assert_eq!(names[0], "second");
+    names.sort();
+    assert_eq!(names, ["first", "hidden", "second", "tick"]);
+    assert!(named("Text(\"image\")", images).is_empty());
+}
+
+#[test]
+fn screens_are_found_in_expressions_record_keys_and_properties() {
+    use super::host_lists::screens;
+    let source = r#"
+let routes = ["settings.rows": "rows", "other": "x"]
+state on = false
+state next = ""
+VStack { Text("pay.sheet")
+Text(routes[next] ?? "").onTap { next = "settings.main" } }
+"#;
+    let mut names = named(source, screens);
+    names.sort();
+    assert_eq!(names, ["pay.sheet", "settings.main", "settings.rows"]);
+    let many: String = (0..80).map(|i| format!("Text(\"page.n{i}\")\n")).collect();
+    assert_eq!(named(&format!("VStack {{\n{many}}}"), screens).len(), 64);
+    assert!(named("VStack { Text(\"a..b\") Text(\".a\") Text(\"a b.c\") Text(\"x.default\") }", screens).is_empty());
+}
+
+#[test]
+fn a_contract_is_told_the_events_ids_and_roles_of_a_page() {
+    use super::host_lists::{events, ids, roles};
+    let source = r#"
+state on = false
+VStack {
+    Rect().id("border").onTap { emit("close") }
+    if on { Rect().id("scrim").accessibilityRole("button").onTap { if on { emit("close", 1, 2) } else { emit("close") } } }
+    Text("x").id("border").accessibilityRole("button")
+}
+"#;
+    let sorted = |list| {
+        let mut names = named(source, list);
+        names.sort();
+        names
+    };
+    assert_eq!(sorted(ids), ["border", "scrim"]);
+    assert_eq!(sorted(roles), ["button"]);
+    let bytes = compiled(source).encoded().unwrap();
+    let document = decode(&bytes, DecodeProfile::Bundled).unwrap();
+    let mut found: Vec<(&str, u32)> = events(&document)
+        .iter()
+        .map(|&[name, count]| (document.constants.string(loom_runtime::model::StringId(name)).unwrap(), count))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(found, [("close", 0), ("close", 2)]);
+}
+
+#[test]
+fn the_program_of_a_page_runs_from_its_own_bytes() {
+    use crate::page::{expression::evaluate, frame::Writer, host::Asker, library};
+    use loom_runtime::session::Input::{self, List, Text};
+    extern "C" fn ask(_: u64, _: u32, _: u64, _: usize) {}
+    let source = r#"
+state kind = "greeting"
+func screen(name) = "business." + name
+meta analytics = screen(kind)
+meta width = 340
+Text(kind).id("unused")
+"#;
+    let bytes = compiled(source).encoded().unwrap();
+    let prefix = loom_runtime::binary::BinaryPrefix::read(&bytes, DecodeProfile::Bundled.into()).unwrap();
+    let (document, places) = loom_runtime::document::decode_body(prefix, loom_runtime::document::VectorLimits::APP, false).unwrap();
+    let opening = super::host_lists::opening(&document);
+    let [[key, expression]] = opening[..] else { panic!("{opening:?}") };
+    assert_eq!(document.constants.string(loom_runtime::model::StringId(key)), Some("analytics"));
+    let program = [&bytes[..places.tables], &bytes[places.expressions]].concat();
+    let packet = |value: Input<'_>| {
+        let mut writer = Writer(b"LPI1".to_vec());
+        library::input(&mut writer, value).unwrap();
+        writer.0
+    };
+    for (state, expected) in [("greeting", "business.greeting"), ("away", "business.away")] {
+        let input = packet(List(&[List(&[Text(state)]), List(&[])]));
+        let answer = evaluate(Some(&program), expression, false, Some(&input), Asker::new(0, ask));
+        let result = crate::find::<Vec<u8>>(answer.id).unwrap();
+        assert_eq!(result[4..], packet(Text(expected))[4..]);
+        assert!(crate::free(answer.id));
+    }
+    assert!(super::host_lists::plan(&document).is_none());
+}
+
+#[test]
+fn a_plan_is_the_list_of_the_only_binding_of_a_stack() {
+    use super::host_lists::plan;
+    let found = |source: &str| {
+        let bytes = compiled(source).encoded().unwrap();
+        plan(&decode(&bytes, DecodeProfile::Bundled).unwrap())
+    };
+    let row = "let row = [\"n\": event]\n";
+    assert!(found(&format!("state event = nil\nVStack {{\n{row}Text(\"\\(row.n)\") }}")).is_some());
+    assert!(found("state event = nil\nVStack { Text(\"\\(event)\") }").is_none());
+    assert!(found(&format!("state event = nil\nstate more = 1\nVStack {{\n{row}Text(\"\\(row.n) \\(more)\") }}")).is_none());
+}
+
+#[test]
+fn a_document_names_its_calls_fields_and_the_actions_that_only_send_an_event() {
+    use super::host_lists::{calls, fields, sole_events, source_calls};
+    let mut source = compiled("Text(\"a\")");
+    let text = |value: &str| Instr::Push(Value::from(value));
+    source.functions = vec!["network.get".into(), "socket.connect".into()];
+    source.exprs = [
+        vec![text("https://a.example")],
+        vec![text("https://"), text("b.example"), Instr::Concat(2)],
+        vec![text("c"), text("d"), Instr::Binary(BinaryOp::Add)],
+        vec![text("e"), Instr::Call(Builtin::Upper, 1)],
+        vec![Instr::Push(Value::Int(7))],
+        vec![Instr::Push(Value::Null), Instr::Field("peerId".into()), Instr::Field("peerId".into())],
+    ]
+    .map(Expr::new)
+    .into();
+    let host = |argument| ActionOp::Host { function: 0, args: vec![argument] };
+    let emit = |name: &str| ActionOp::Emit { name: name.into(), args: vec![] };
+    let when = |then, otherwise| ActionOp::IfElse { cond: 4, then, otherwise };
+    let action = |ops| Action { ops, overlap: Default::default() };
+    source.actions = vec![
+        action(vec![host(0), when(vec![host(1), ActionOp::Animate { duration: 1, curve: None, ops: vec![host(2)] }], vec![host(3), host(4)])]),
+        action(vec![emit("menu")]),
+        action(vec![when(vec![emit("menu")], vec![])]),
+        action(vec![when(vec![emit("menu")], vec![emit("other")])]),
+        action(vec![emit("menu"), emit("menu")]),
+        action(vec![]),
+    ];
+    let bytes = source.encoded().unwrap();
+    let document = decode(&bytes, DecodeProfile::Bundled).unwrap();
+    let mut found = calls(&document);
+    found.sort();
+    let known = |value: &str| (0, Some(value.to_string()));
+    assert_eq!(found, [(0, None), (0, None), known("cd"), known("https://a.example"), known("https://b.example")]);
+    assert!(source_calls(&document).is_empty());
+    let name = |id: u32| document.constants.string(loom_runtime::model::StringId(id));
+    assert_eq!(fields(&document).into_iter().map(name).collect::<Vec<_>>(), [Some("peerId")]);
+    let menu = Some("menu");
+    assert_eq!(sole_events(&document).into_iter().map(name).collect::<Vec<_>>(), [None, menu, menu, None, None, None]);
 }

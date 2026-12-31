@@ -138,7 +138,6 @@ public struct LoomFlightRegistry<Landing: LoomFlightLandingEntry> {
     public func holdsConcealed(_ layer: LoomHostLayer) -> Bool { pending.contains { $0.launch.conceals === layer } || landings.contains { $0.record.launch.conceals === layer } }
     public func holdsConcealed(_ element: Element) -> Bool { pending.contains { $0.concealedElement === element } || landings.contains { $0.record.concealedElement === element } }
     public func revealed(by record: LoomFlightRecord) -> LoomHostLayer? { record.launch.conceals.flatMap { holdsConcealed($0) ? nil : $0 } }
-    public func revealedElement(by record: LoomFlightRecord) -> Element? { record.concealedElement.flatMap { holdsConcealed($0) ? nil : $0 } }
 
     package mutating func removeAll() -> [LoomFlightRecord] {
         defer { (pending, landings) = ([], []) }

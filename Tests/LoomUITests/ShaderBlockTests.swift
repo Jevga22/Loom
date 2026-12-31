@@ -96,7 +96,7 @@ final class ShaderBlockTests: XCTestCase {
 
     func testEmbeddedLibraryLoadsWithoutCompiling() throws {
         try XCTSkipUnless(LoomShaders.isAvailable, "no Metal device")
-        var doc = try LoomCompiler.compile(ShaderBlockTests.red.replacingOccurrences(of: "solid", with: "solidEmbedded") + "\nMetalView(\"solidEmbedded\", \"red\")")
+        var doc = try LoomCompiler.compile(ShaderBlockTests.red.replacingOccurrences(of: "solid", with: "solidEmbedded") + "\nMetalView(\"solidEmbedded\", \"#ff0000\").frame(width: 4, height: 4).id(\"target\")")
         try LoomShaderBuild.embedLibrary(&doc, file: "embedded.loom")
         XCTAssertNotNil(doc.meta["shaderLibrary"])
         let decoded = try Document(data: doc.encoded())
@@ -104,7 +104,7 @@ final class ShaderBlockTests: XCTestCase {
         let key = try XCTUnwrap(LoomShaders.library(for: decoded.meta, shaders: LoomShaderCode.shaders(in: decoded.meta), portableOnly: false) { called = true })
         XCTAssertNotNil(LoomShaders.shared.pipeline("solidEmbedded", library: key))
         XCTAssertFalse(called)
-        let image = try XCTUnwrap(LoomShaders.renderImage("solidEmbedded", content: nil, size: CGSize(width: 4, height: 4), scale: 1, args: [.string("#ff0000")], library: key))
+        let image = try ShadedPage(decoded, width: 4, height: 4).state.picture()
         let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: 4, height: 4))
         let p = ctx.data!.assumingMemoryBound(to: UInt8.self)
@@ -184,13 +184,13 @@ final class ShaderBlockTests: XCTestCase {
 
     func testUntrustedViewsUseOnlyCuratedShadersWithBoundedArguments() throws {
         try XCTSkipUnless(LoomShaders.isAvailable, "no Metal device")
-        let (v, w) = try view("VStack { Text(\"a\").layerEffect(\"pixellate\", 500).id(\"p\"); Text(\"b\").shader(\"identity\").id(\"i\") }", trust: .untrusted)
-        let p = try XCTUnwrap(shaded(v, "p"))
-        XCTAssertEqual(p.args[0], LoomShaderCode.maxUntrustedArgument)
+        let (v, w) = try view("VStack { Text(\"a\").layerEffect(\"pixellate\", 500).id(\"p\"); Text(\"a\").layerEffect(\"pixellate\", 64).id(\"most\"); Text(\"b\").shader(\"identity\").id(\"i\") }", trust: .untrusted)
+        let p = try XCTUnwrap(shaded(v, "p")), most = try XCTUnwrap(shaded(v, "most")?.list)
+        XCTAssertEqual(p.list, most)
         XCTAssertEqual(p.budget, 0.002)
         v.trust = .app
         v.updateNow()
-        XCTAssertEqual(shaded(v, "p")?.args[0], 500)
+        XCTAssertNotEqual(shaded(v, "p")?.list, most)
         w.close()
     }
 

@@ -1099,3 +1099,27 @@ fn a_page_without_content_over_media_gets_no_layers_for_it() {
         assert!(on.0.is_empty());
     }
 }
+
+#[test]
+fn a_page_hears_its_players_in_order_and_once() {
+    use loom_motion::MediaEvent::{Ended, Failed, Loaded, Looped, Reached};
+
+    let app = App::open(r#"
+        state heard = []
+        ZStack { Media("gif:wave").frame(width: 20, height: 20).onChange { heard = heard + [[newValue.event, newValue.frame ?? newValue.frames]] } }
+    "#, [100., 100.], 0, 17);
+    let media = crate::with_page_snapshot(app.id, |s| s.session.instances().iter().position(|i| i.kind == loom_runtime::layout::tree::Kind::Media as u8)).flatten().unwrap() as u32;
+    let hear = || app.advance(&[Text("send"), Double(1.), List(&[Int(14)]), Bool(false)]).last().copied();
+    let heard = || app.advance(&[Text("read"), Int(0)]);
+    let none = heard();
+    assert_eq!((hear(), heard()), (Some(0), none));
+    for event in [Loaded { frames: 4 }, Reached { frame: 2 }, Looped { frame: 3 }, Ended { frame: 1 }, Failed] {
+        crate::media_played(app.id, media, event);
+    }
+    assert_eq!(hear(), Some(1));
+    let told = [("load", Int(4)), ("frame", Int(2)), ("loop", Int(3)), ("end", Int(1)), ("failed", Null)].map(|(name, value)| [Text(name), value]);
+    let told = told.each_ref().map(|pair| List(pair));
+    assert_eq!(heard(), written(List(&told)));
+    assert_eq!((hear(), heard()), (Some(0), written(List(&told))));
+    crate::media_played(0, media, Failed);
+}

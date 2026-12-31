@@ -12,9 +12,7 @@ extension Screen {
         answerRustWishes()
         if Self.rustTypist == nil { publish() } else { publishRustField() }
         if parent == nil { (GlassHost.size, GlassHost.scale) = (size, scale) }
-        renderPageMedia { screen in
-            if screen.hostedPage?.sendMediaEvents() == true { redraw(196) }
-        }
+        if mediaPlayed { renderPageMedia { if $0.hostedPage?.hearMedia() == true { redraw(196) } } }
         if hostedPage != nil, parent == nil, let next = describe(at: time) { RenderWindows.current.wake(after: next, reason: 105) }
     }
 

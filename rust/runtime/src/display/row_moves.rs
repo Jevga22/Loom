@@ -1,8 +1,8 @@
 use super::{Rgba, View, motion::Tone};
+use crate::hashing::{Map, Set};
 use crate::identity::InstanceId;
 use crate::layout::{page::PageLayout, tree::NIL};
 use loom_motion::Curve;
-use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct RowMoves {
@@ -13,7 +13,7 @@ pub(crate) struct RowMoves {
     queued: Queued,
     leaving: Vec<Leaving>,
     lifts: Vec<Lift>,
-    lifted_elements: HashSet<u32>,
+    lifted_elements: Set<u32>,
     pub(super) watched: Vec<InstanceId>,
     pub(super) ghosts: Vec<(Leaving, f64)>,
     pub(super) dropped: Vec<InstanceId>,
@@ -102,6 +102,7 @@ impl PageLayout {
         self.row_moves.queued = Queued::default();
         self.row_moves.leaving.clear();
         self.row_moves.lifts.clear();
+        self.row_moves.lifted_elements.clear();
     }
 
     pub(crate) fn follow_row_moves(&mut self, fades: bool, backdrop: Option<&str>) -> bool {
@@ -133,14 +134,14 @@ impl PageLayout {
             return;
         }
         let use_index = places.len() > 8;
-        let list_by_id: Option<HashMap<InstanceId, u32>> = use_index.then(|| {
-            let mut map = HashMap::with_capacity(self.lists.len());
+        let list_by_id: Option<Map<InstanceId, u32>> = use_index.then(|| {
+            let mut map = Map::with_capacity_and_hasher(self.lists.len(), Default::default());
             for &list in &self.lists {
                 map.entry(self.identity(list)).or_insert(list);
             }
             map
         });
-        let mut keys_by_list: HashMap<u32, HashMap<u64, usize>> = HashMap::new();
+        let mut keys_by_list: Map<u32, Map<u64, usize>> = Map::default();
         let mut stack = Vec::new();
         for &(id, index) in places {
             let Some(list) = list_by_id
@@ -174,7 +175,7 @@ impl PageLayout {
         let (mut leaving, mut coming, mut lifted) = (Vec::new(), Vec::new(), Vec::new());
         let lifts = self.row_moves.backdrop.as_deref().and_then(|token| self.theme.resolve_color(token)).is_some();
         let use_index = noted.len() > 8;
-        let mut keys_by_list: HashMap<u32, HashMap<u64, usize>> = HashMap::new();
+        let mut keys_by_list: Map<u32, Map<u64, usize>> = Map::default();
         let mut stack = Vec::new();
         for Noted { list, key, place, parts } in noted {
             if !self.has(list) {
@@ -230,7 +231,7 @@ impl PageLayout {
             self.row_moves.leaving = leaving;
         }
         let mut lifts = std::mem::take(&mut self.row_moves.lifts);
-        let lifted_set: Option<HashSet<(u32, InstanceId)>> = (lifted.len() > 8 && !lifts.is_empty())
+        let lifted_set: Option<Set<(u32, InstanceId)>> = (lifted.len() > 8 && !lifts.is_empty())
             .then(|| lifted.iter().map(|part| (part.element, part.id)).collect());
         let over: Vec<_> = lifts
             .extract_if(.., |lift| {
@@ -242,9 +243,9 @@ impl PageLayout {
             })
             .collect();
         let use_sets = lifted.len() > 8;
-        let coming_set: Option<HashSet<(u32, InstanceId)>> =
+        let coming_set: Option<Set<(u32, InstanceId)>> =
             (use_sets && coming.len() > 8).then(|| coming.iter().map(|part| (part.element, part.id)).collect());
-        let over_comes: Option<HashSet<(u32, InstanceId)>> = (use_sets && over.len() > 8)
+        let over_comes: Option<Set<(u32, InstanceId)>> = (use_sets && over.len() > 8)
             .then(|| over.iter().filter(|lift| lift.comes).map(|lift| (lift.part.element, lift.part.id)).collect());
         for &part in &lifted {
             let key = (part.element, part.id);
@@ -265,10 +266,11 @@ impl PageLayout {
             self.row_moves.lifted_elements.extend(lifts.iter().map(|lift| lift.part.element));
         }
         self.row_moves.lifts = lifts;
-        let changed = over.into_iter().map(|lift| lift.part).chain(lifted);
-        for part in changed.filter(|&part| self.has(part)).collect::<Vec<_>>() {
-            self.repaint(part.element);
-            self.layout.tree.forget_reach(part.element);
+        for part in over.into_iter().map(|lift| lift.part).chain(lifted) {
+            if self.has(part) {
+                self.repaint(part.element);
+                self.layout.tree.forget_reach(part.element);
+            }
         }
         self.row_moves.color = if self.row_moves.lifts.is_empty() {
             None
@@ -300,11 +302,11 @@ impl PageLayout {
     }
 }
 
-fn build_key_index(page: &PageLayout, list: u32) -> HashMap<u64, usize> {
+fn build_key_index(page: &PageLayout, list: u32) -> Map<u64, usize> {
     let Some((_, keys)) = page.keys.get(&list) else {
-        return HashMap::new();
+        return Map::default();
     };
-    let mut map = HashMap::with_capacity(keys.len());
+    let mut map = Map::with_capacity_and_hasher(keys.len(), Default::default());
     for (pos, &key) in keys.iter().enumerate() {
         map.entry(key).or_insert(pos);
     }

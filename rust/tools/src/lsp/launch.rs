@@ -86,6 +86,9 @@ impl Launch {
         parsed.require("lsp", 0..=0).map_err(named)?;
         let (base, mut host) = self.base(parsed.values.contains_key("--profile"))?;
         let config = parsed.environment_from(base, |_, raw| host.manifests.push(raw.clone()))?;
+        if self.host == Value::Null && config.profile.as_ref().is_none_or(|p| p.theme_directory.is_none()) {
+            host.theme = config.standalone_theme();
+        }
         if let Some(profile) = config.profile {
             host.name = profile.name;
             host.module_paths = profile.module_paths;

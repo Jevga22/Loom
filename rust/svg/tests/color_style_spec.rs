@@ -181,3 +181,63 @@ fn opacity_inheritance_survives_filters_masks_and_clips() {
     ];
     check_opacity_pairs(cases);
 }
+
+#[test]
+fn gradient_color_interpolation_unset_inherits_the_parent() {
+    for limits in [Limits::APP, Limits::UNTRUSTED] {
+        for kind in ["linearGradient", "radialGradient"] {
+            let read = |root: &str, css: &str, defs: &str, gradient: &str| {
+                let svg = format!(
+                    "<svg viewBox='0 0 10 10' {root}><style>{css}</style><defs {defs}><{kind} id='g' {gradient}><stop stop-color='black'/><stop offset='1' stop-color='white'/></{kind}></defs><rect width='10' height='10' fill='url(#g)'/></svg>"
+                );
+                let out = compile(&svg, &limits).unwrap();
+                assert!(out.warnings.is_empty(), "{svg}: {:?}", out.warnings);
+                out.vector
+            };
+            let root = "color-interpolation='linearRGB'";
+            let linear = read(root, "", "", "");
+            let srgb = read("", "", "", "");
+            assert!(linear.gradients[0].colors.len() > 2);
+            assert_eq!(srgb.gradients[0].colors.len(), 2);
+            assert_ne!(linear.encoded(), srgb.encoded());
+            for (css, defs, gradient) in [
+                ("", "", "color-interpolation='unset'"),
+                ("", "color-interpolation='unset'", ""),
+                ("", "", "style='color-interpolation: UnSeT'"),
+                ("#g { color-interpolation: unset; }", "", ""),
+                ("defs { color-interpolation: unset; }", "", ""),
+            ] {
+                assert_eq!(
+                    read(root, css, defs, gradient).encoded(),
+                    linear.encoded(),
+                    "{kind}: {css} {defs} {gradient}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn gradient_color_interpolation_explicit_values_still_override() {
+    let read = |root: &str, attrs: &str| {
+        let svg = format!(
+            "<svg viewBox='0 0 10 10' {root}><linearGradient id='g' {attrs}><stop stop-color='black'/><stop offset='1' stop-color='white'/></linearGradient><rect width='10' height='10' fill='url(#g)'/></svg>"
+        );
+        let out = compile(&svg, &Limits::APP).unwrap();
+        assert!(out.warnings.is_empty(), "{svg}: {:?}", out.warnings);
+        out.vector.encoded()
+    };
+    let root = "color-interpolation='linearRGB'";
+    let srgb = read("", "");
+    let linear = read(root, "");
+    for attrs in [
+        "color-interpolation='initial'",
+        "color-interpolation='sRGB'",
+        "color-interpolation='auto'",
+    ] {
+        assert_eq!(read(root, attrs), srgb, "{attrs}");
+    }
+    assert_eq!(read(root, "color-interpolation='inherit'"), linear);
+    assert_eq!(read("", "color-interpolation='linearRGB'"), linear);
+    assert_eq!(read("", "color-interpolation='unset'"), srgb);
+}

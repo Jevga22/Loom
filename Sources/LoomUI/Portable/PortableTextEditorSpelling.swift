@@ -38,15 +38,18 @@ extension LoomTypesetEditor {
         isSecret = secret
         requests.cancel()
         requests = DispatchWorkItem {}
-        textChecking.reset()
+        if let id = lines.editor?.id { _ = loom_checking_record(id, true, false, .init(), 0, length) }
         if secret { checkText(in: NSRange(location: 0, length: length), skippingCaretWord: false) } else { checkSpellingAgain() }
         refresh()
     }
 
     private func checkSpellingAgain() {
         let all = NSRange(location: 0, length: length)
-        guard composition == nil else { return textChecking.recordEdit(range: all, delta: 0, textLength: length) }
-        checkText(in: all, skippingCaretWord: textChecking.skippedRange != nil)
+        guard composition == nil else {
+            lines.hasFlags = loom_checking_record(lines.session, false, true, all.checking, 0, length)
+            return
+        }
+        checkText(in: all, skippingCaretWord: lines.editor.map { loom_checking_mark($0.id, 0).hasSkipped } == true)
         refreshSelection()
         correctWord(typed: false)
     }

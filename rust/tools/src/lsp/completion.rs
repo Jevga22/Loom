@@ -1851,6 +1851,7 @@ struct Word<'a> {
     identifier: String,
     next: Option<String>,
     next_start: usize,
+    names_block: bool,
     units: &'a Units,
 }
 
@@ -1889,6 +1890,9 @@ impl<'a> Edits<'a> {
             Some(Word {
                 identifier,
                 next: tokens.symbol(at + 1).map(str::to_owned),
+                names_block: tokens.ident(at + 1).is_some()
+                    && tokens[at + 1].loc.line == tokens[at].loc.line
+                    && tokens.is_symbol(at + 2, "{"),
                 next_start: tokens.get(at + 1).map_or(name.end, start),
                 name,
                 units,
@@ -1918,7 +1922,7 @@ impl Word<'_> {
             return whole();
         }
         let block = " {  }";
-        let has_block = next == Some("{")
+        let has_block = (next == Some("{") || label == "catch" && self.names_block)
             && matches!(
                 item.kind,
                 "view" | "component" | "modifier" | "timer" | "keyword"
@@ -1932,7 +1936,12 @@ impl Word<'_> {
                 return short();
             }
             let bare = insert.strip_suffix(block).filter(|_| has_block);
-            return Some((self.name.clone(), bare.unwrap_or(insert).into()));
+            let text = if has_block && rest.is_some_and(|s| s.starts_with(block)) {
+                label
+            } else {
+                bare.unwrap_or(insert)
+            };
+            return Some((self.name.clone(), text.into()));
         }
         if rest == Some(" ") {
             return if self.units.is(self.name.end, ' ') {

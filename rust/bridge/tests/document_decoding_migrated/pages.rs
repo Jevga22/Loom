@@ -245,3 +245,20 @@ VStack {}
         assert!(!session.has_handler("missing"));
     }
 }
+
+#[test]
+fn a_page_of_one_spacer_opens_empty_and_a_page_without_nodes_does_not() {
+    let mut document = compiled("Spacer()", CompileTrust::App);
+    let bytes = document.encoded().unwrap();
+    let opened = Session::open(decode(&bytes, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
+    let restricted = Session::open_restricted(&bytes, Trust::Untrusted, &[], &[]).unwrap();
+    for session in [opened, restricted] {
+        let kinds: Vec<_> = session.instances().iter().map(|instance| instance.kind).collect();
+        assert_eq!(kinds, [Kind::Spacer as u8]);
+        assert!(session.properties().is_empty());
+    }
+    document.nodes.clear();
+    let bytes = document.encoded().unwrap();
+    let refused = decode(&bytes, DecodeProfile::Bundled).err().unwrap();
+    assert_eq!(refused.message, "no nodes");
+}

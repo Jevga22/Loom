@@ -521,16 +521,20 @@ impl PageLayout {
         Ok(())
     }
 
+    pub(super) fn forget_answers(&mut self) {
+        let held = self.answers.press.iter().map(|held| held.0);
+        let scales = self.answers.scales.iter().map(|scale| scale.element);
+        let ripples = self.answers.ripples.iter().map(|ripple| ripple.element);
+        for e in held.chain(scales).chain(ripples).chain(self.answers.pulls.elements()) {
+            self.layout.tree.forget_reach(e);
+        }
+    }
+
     pub(super) fn tick_answers(&mut self, stage: &Stage) -> bool {
         self.answers.now = stage.time;
         if !self.answers.is_paused && !self.answers.is_empty() {
             if std::mem::take(&mut self.answers.is_due) {
-                let held = self.answers.press.iter().map(|held| held.0);
-                let scales = self.answers.scales.iter().map(|scale| scale.element);
-                let ripples = self.answers.ripples.iter().map(|ripple| ripple.element);
-                for e in held.chain(scales).chain(ripples).chain(self.answers.pulls.elements()) {
-                    self.layout.tree.forget_reach(e);
-                }
+                self.forget_answers();
                 self.passes += 1;
             }
             self.answers.follow(stage);

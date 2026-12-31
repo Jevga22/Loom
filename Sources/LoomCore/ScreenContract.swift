@@ -24,14 +24,9 @@ public struct LoomScreenContract: Codable, Equatable {
         self.states = states
         handlers = Dictionary(document.handlers.map { ($0.name, $0.parameters) }, uniquingKeysWith: { first, _ in first })
         var signals = [String: Set<Int>]()
-        for op in document.actions.flatMap(\.ops) {
-            op.visit { if case let .emit(name, args) = $0 { signals[name, default: []].insert(args.count) } }
-        }
+        for (name, count) in document.names.events { signals[name, default: []].insert(count) }
         events = signals.mapValues { $0.sorted() }
-        ids = Set(document.nodes.compactMap { node -> String? in
-            guard case let .constant(.string(id))? = node.prop(.id), !id.isEmpty else { return nil }
-            return id
-        }).sorted()
+        ids = document.names.ids.sorted()
     }
 
     public var hostEvents: [String: [Int]] {

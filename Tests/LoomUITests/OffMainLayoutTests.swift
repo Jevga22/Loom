@@ -42,10 +42,8 @@ final class OffMainLayoutTests: XCTestCase {
 
     func settle(_ view: LoomView) {
         for _ in 0..<12 {
-            view.waitForTextWarming()
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002))
         }
-        view.waitForTextWarming()
     }
 
     func rowFrames(_ view: LoomView) -> [Int: CGFloat] {

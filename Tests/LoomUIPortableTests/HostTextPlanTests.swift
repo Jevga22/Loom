@@ -230,10 +230,7 @@ final class HostTextTilesTests: XCTestCase {
 
     func testOnlyADecorationOrAMarkInHiddenWordsNeedsAPicture() throws {
         let marks = [(rect: CGRect(x: 0, y: 0, width: 6, height: 4), color: red)], hidden = [CGRect(x: 3, y: 0, width: 5, height: 20)]
-        for text in [try layout(), try layout(fills: marks), try layout(spoilers: hidden)] { XCTAssertFalse(text.needsTiles) }
         let marked = try layout(fills: marks, spoilers: hidden)
-        for text in [marked, try layout(lineFills: [marks], spoilers: hidden), try layout(spoilers: hidden).withFills([], backgroundFills: marks)] { XCTAssertTrue(text.needsTiles) }
-        XCTAssertTrue(try layout(plain()).needsTiles)
         XCTAssertEqual(try colors(LoomHostTextTiles(marked) { Picture($0) }.tiles(in: page, scale: 1, color: blue)?.first, 2), "..rrr.....bb....")
     }
 

@@ -128,11 +128,28 @@ impl Codegen<'_> {
         self.emit_action_ops(stmts, scope, true)
     }
 
+    fn is_scalar(&self, ty: &LoomType) -> bool {
+        let LoomType::Named(name) = ty.unwrapped() else { return false };
+        matches!(name.as_str(), "string" | "int" | "double" | "number" | "bool")
+            || self.file.types.get(name).is_some_and(|t| t.payloads.is_empty() && matches!(t.shape, TypeShape::Enumeration(_)))
+    }
+
+    fn check_list_edit(&self, ty: &LoomType, edit: &str, scope: &Scope, loc: Location) -> Result<()> {
+        let other = self.is_scalar(ty) || matches!(ty.unwrapped(), LoomType::Dictionary(..)) || self.declaration(ty).is_some();
+        if other && !scope.has_params() {
+            return Err(error(format!("{edit} needs a list, got {ty}"), Some(loc)));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_mutation(&self, statement: &Stmt, scope: &Scope) -> Result<()> {
         if self.file.state_types.is_empty() {
             return Ok(());
         }
         let indexed = |ty: &LoomType, index: &Ast, loc| -> Result<Option<LoomType>> {
+            if self.is_scalar(ty) && !scope.has_params() {
+                return Err(error(format!("cannot set an item of {ty}"), Some(loc)));
+            }
             if let Some(element) = ty.element() {
                 return Ok(Some(element.clone()));
             }
@@ -163,8 +180,16 @@ impl Codegen<'_> {
                 }
             }
             Stmt::Append(name, value, loc) => {
-                if let Some(element) = self.target_type(name, *loc, scope)?.and_then(LoomType::element) {
-                    self.require_type(value, element, scope, Some(*loc), 0)?;
+                if let Some(ty) = self.target_type(name, *loc, scope)? {
+                    self.check_list_edit(ty, "append", scope, *loc)?;
+                    if let Some(element) = ty.element() {
+                        self.require_type(value, element, scope, Some(*loc), 0)?;
+                    }
+                }
+            }
+            Stmt::Remove(name, _, loc) => {
+                if let Some(ty) = self.target_type(name, *loc, scope)? {
+                    self.check_list_edit(ty, "remove", scope, *loc)?;
                 }
             }
             Stmt::SetIndex(name, index, value, loc) => {
@@ -189,6 +214,8 @@ impl Codegen<'_> {
                             let expected = fields.get(field)
                                 .ok_or_else(|| error(format!("unknown field {field} on {item}"), Some(*loc)))?;
                             self.require_type(value, expected, scope, Some(*loc), 0)?;
+                        } else if self.is_scalar(&holder) && !scope.has_params() {
+                            return Err(error(format!("unknown field {field} on {holder}"), Some(*loc)));
                         }
                     }
                 }

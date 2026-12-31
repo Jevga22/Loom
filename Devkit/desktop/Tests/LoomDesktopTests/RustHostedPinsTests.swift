@@ -143,7 +143,6 @@ final class RustHostedPinsTests: XCTestCase {
         func film(rust: Bool, scale: Double, pinsInRust: Bool = false) throws -> [Data] {
             let (page, rows, over) = try screens(list, pins, rust: rust, rightToLeft: scale == 2)
             over.pinRows(to: rows)
-            if !pinsInRust { over.hostedRefusal = (ObjectIdentifier(over.runtime), "Swift draws the pins") }
             let p = CGPoint(x: 150, y: 150)
             func wheel(_ dy: Double) -> () -> Void { { _ = rows.scroll(p, dx: 0, dy: dy, precise: true) } }
             func glide(_ dy: Double) -> () -> Void { { _ = rows.glide(p, dx: 0, dy: dy) } }

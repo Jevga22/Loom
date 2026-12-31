@@ -1,13 +1,14 @@
 use super::{AccessHost, Event, Input, Page, Session, Surface, TextHost};
 use crate::{
     display::{PinBounds, PinLayer, PinSpan},
+    hashing::Map,
     identity::{InstanceId, encoded},
     layout::rows::known,
     model::Value,
     values::{Error, Result, Values},
 };
 use loom_motion::TimingCurve;
-use std::{collections::{BTreeMap, HashMap}, ops::Range, sync::{Arc, Mutex, Weak}};
+use std::{collections::BTreeMap, ops::Range, sync::{Arc, Mutex, Weak}};
 
 const ROW_PIN: u16 = 292;
 const PARKED: f64 = -100_000.;
@@ -60,7 +61,7 @@ impl Rule {
 struct Rows {
     list: InstanceId,
     revision: u64,
-    indices: Arc<HashMap<Key, usize>>,
+    indices: Arc<Map<Key, usize>>,
     offsets: Vec<f64>,
     heights: Vec<f64>,
     origin: f64,
@@ -213,7 +214,7 @@ impl Page<'_> {
                 old.indices.clone()
             } else {
                 self.session.with_row_keys(list, 0..size as u32, |values, keys| {
-                    let mut indices = HashMap::with_capacity(keys.len());
+                    let mut indices = Map::with_capacity_and_hasher(keys.len(), Default::default());
                     for (i, &key) in keys.iter().enumerate() {
                         indices.entry(encoded(values, &[key])?).or_insert(i);
                     }
@@ -243,7 +244,7 @@ impl Placed {
 
 struct Frozen {
     list: List,
-    pins: HashMap<InstanceId, Placed>,
+    pins: Map<InstanceId, Placed>,
 }
 
 impl Frozen {
@@ -308,7 +309,7 @@ pub struct Motion {
 }
 
 impl Motion {
-    fn play(&mut self, id: InstanceId, moves: &mut HashMap<InstanceId, Vec<Move>>, follow: &Follow, surface: Surface) -> f64 {
+    fn play(&mut self, id: InstanceId, moves: &mut Map<InstanceId, Vec<Move>>, follow: &Follow, surface: Surface) -> f64 {
         if let Some((hop, duration)) = self.hop.take() {
             moves.entry(id).or_default().push(Move { start: surface.now, duration,
                 timing: TimingCurve::new([0.5, 1. + 0.4 / 3., 1., 1.]), frames: vec![(0., hop), (1., 0.)] });
@@ -356,15 +357,15 @@ pub struct RowPins {
     revision: u64,
     viewport: Option<(usize, Range<usize>)>,
     held: BTreeMap<String, bool>,
-    placed: HashMap<InstanceId, Placed>,
+    placed: Map<InstanceId, Placed>,
     frozen: Option<Frozen>,
     waiting: Option<Arc<Mutex<Published>>>,
     release: Option<(u64, Transition)>,
-    moves: HashMap<InstanceId, Vec<Move>>,
+    moves: Map<InstanceId, Vec<Move>>,
     rest: Option<f64>,
     slides: bool,
     scale: f64,
-    pub motions: HashMap<InstanceId, Motion>,
+    pub motions: Map<InstanceId, Motion>,
     pub departing: bool,
     flight_end: Option<f64>,
     pub tracks: NativeTracks,
@@ -553,7 +554,7 @@ impl RowPins {
                 scale, viewport: list.height,
             };
             let mut leaders = vec![0; entries.len()];
-            let mut placed = HashMap::with_capacity(entries.len());
+            let mut placed = Map::with_capacity_and_hasher(entries.len(), Default::default());
             let new_flight = follow.flight_end.zip(self.flight_end).is_none_or(|(end, old)| (end - old).abs() > 1e-7);
             self.flight_end = follow.flight_end;
             let spot = if native { offset } else { follow.path.last().copied().unwrap_or(offset) };

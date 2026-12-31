@@ -3,7 +3,7 @@ import XCTest
 @testable import LoomCore
 
 final class DecodeOptimizationTests: XCTestCase {
-    func testEveryInstructionAndActionSurvivesPreparedAndDirectReads() throws {
+    func testEveryInstructionAndActionSurvivesARead() throws {
         let code: [Instr] = [
             .frame(3), .push(.double(-2.5)), .store(2), .slot(0), .local(2), .field("key"), .index,
             .unary(.neg), .binary(.add), .jumpIfFalse(12), .shortCircuit(.coalesce, 12), .jump(12),
@@ -34,25 +34,15 @@ final class DecodeOptimizationTests: XCTestCase {
             nodes: [Node(kind: .spacer)], functions: ["host.first", "host.second"]
         )
         let data = document.encoded()
-        let prefix = try Document.prepareBinaryPrefix(data)
-        XCTAssertEqual(prefix.encodedByteCount, data.count)
         XCTAssertEqual(try Document(data: data), document)
-        XCTAssertEqual(try Document(binaryPrefix: prefix), document)
-        XCTAssertEqual(try Document(binaryPrefix: prefix).encoded(), data)
+        XCTAssertEqual(try Document(data: data).encoded(), data)
     }
 
-    func testSummaryStopsAtTheHeaderAndPrefixSeparatesBodyErrors() throws {
+    func testSummaryStopsAtTheHeader() throws {
         let header = Data([76, 79, 79, 77, 2, 0, 2, 1, 97, 3, 97, 46, 98, 0, 1, 0, 2, 1, 1])
         XCTAssertEqual(try Document.summary(of: header), Document.Summary(title: "a", state: ["a"], functions: ["a.b"]))
-        let prepared = try Document.prepareBinaryPrefix(header)
-        XCTAssertThrowsError(try Document(binaryPrefix: prepared)) { error in
-            XCTAssertEqual((error as? DecodeError)?.offset, header.count)
-            XCTAssertEqual((error as? DecodeError)?.message, "unexpected end")
-        }
-        XCTAssertThrowsError(try Document.prepareBinaryPrefix(Data(header.prefix(12)))) { error in
-            XCTAssertEqual((error as? DecodeError)?.offset, 10)
-            XCTAssertEqual((error as? DecodeError)?.message, "string past end")
-        }
+        assertFailure(header, "unexpected end", at: header.count)
+        assertFailure(header.prefix(12), "string past end", at: 10)
     }
 
     func testCustomDepthAboveTheCompactTreeHeight() throws {
@@ -372,15 +362,6 @@ final class DecodeOptimizationTests: XCTestCase {
         XCTAssertEqual(decoded, document)
         XCTAssertEqual(decoded.nodes.map { Array($0.children) }, nodes.map { Array($0.children) })
         XCTAssertEqual(decoded.encoded(), document.encoded())
-    }
-
-    func testPreparedPrefixMatchesDirectDecodeAndRejectsTruncatedBody() throws {
-        let document = Document(title: "Settings", nodes: [Node(kind: .spacer)])
-        let data = document.encoded()
-        let prefix = try Document.prepareBinaryPrefix(data)
-        XCTAssertEqual(try Document(binaryPrefix: prefix), try Document(data: data))
-        let truncated = try Document.prepareBinaryPrefix(Data(data.dropLast()))
-        XCTAssertThrowsError(try Document(binaryPrefix: truncated))
     }
 
     private enum PayloadEnd {
@@ -749,17 +730,6 @@ final class DecodeOptimizationTests: XCTestCase {
         return try LoomVector.decode(fixture.bytes)
     }
 
-    func testLegacyRecordKeepsOriginalKeyOrderOnReopen() throws {
-        let row = LoomRecord(["\u{1100}\u{1161}": .int(1), "\u{AC00}a": .int(2)])
-        let source = Document(state: [StateSlot(name: "row", initial: .record(row))], nodes: [Node(kind: .spacer)])
-        let legacy = source.encoded(formatVersion: 4)
-        let prefix = try Document.prepareBinaryPrefix(legacy)
-        for document in try [Document(data: legacy), Document(binaryPrefix: prefix)] {
-            XCTAssertEqual(document, source)
-            XCTAssertEqual(try Document(data: document.encoded()), source)
-        }
-    }
-
     func testNegativeVectorBudgetsFailAfterTheFirstVector() throws {
         var content = VectorContent()
         content.width = 1
@@ -774,16 +744,7 @@ final class DecodeOptimizationTests: XCTestCase {
             limits.vectors[keyPath: key] = -1
             let noVectors = empty.encoded(formatVersion: 5)
             XCTAssertEqual(try Document(data: noVectors, limits: limits), empty)
-            let prefix = try Document.prepareBinaryPrefix(noVectors, limits: limits)
-            XCTAssertEqual(try Document(binaryPrefix: prefix), empty)
-            for data in [single, two] {
-                assertFailure(data, "vectors over limit", at: single.count, limits: limits)
-                let prepared = try Document.prepareBinaryPrefix(data, limits: limits)
-                XCTAssertThrowsError(try Document(binaryPrefix: prepared)) { error in
-                    XCTAssertEqual((error as? DecodeError)?.message, "vectors over limit")
-                    XCTAssertEqual((error as? DecodeError)?.offset, single.count)
-                }
-            }
+            for data in [single, two] { assertFailure(data, "vectors over limit", at: single.count, limits: limits) }
         }
     }
 

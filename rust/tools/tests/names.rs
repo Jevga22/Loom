@@ -78,8 +78,8 @@ fn names_lead_to_visible_declarations() {
     );
     check(
         "on size(n) { after(1) { open = }\non color(n) { tone = n‸ }",
-        Some("0:8 n"),
-        &["0:8 n", "1:9 n", "1:21 n"],
+        Some("1:9 n"),
+        &["1:9 n", "1:21 n"],
     );
     check(
         "func f(a, b) = a + b‸\nstate a = f(1, 2)\nstate b = a",

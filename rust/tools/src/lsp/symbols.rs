@@ -149,6 +149,20 @@ fn slice(source: &Units, range: Range<usize>) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+fn starts_next_item(tokens: &[Token], at: usize) -> bool {
+    let line = tokens[at].loc.line;
+    at > 0
+        && tokens[at - 1].loc.line < line
+        && tokens.ident(at).is_some()
+        && tokens
+            .get(at + 1)
+            .is_some_and(|next| match next.kind {
+                TokenKind::Ident(_) => next.loc.line == line,
+                TokenKind::Symbol(":" | "(") => !tokens.is_symbol(at - 1, "["),
+                _ => false,
+            })
+}
+
 pub(super) fn read_type(tokens: &[Token], from: usize, source: &Units) -> (Option<String>, usize) {
     let mut at = from;
     let Some(first) = tokens.get(at).map(start) else {
@@ -157,6 +171,9 @@ pub(super) fn read_type(tokens: &[Token], from: usize, source: &Units) -> (Optio
     let mut depth = 0;
     let mut last = first;
     while at < tokens.len() {
+        if starts_next_item(tokens, at) {
+            break;
+        }
         match &tokens[at].kind {
             TokenKind::Symbol("[") => {
                 depth += 1;
@@ -271,6 +288,7 @@ type Bound = (String, Option<String>, Range<usize>, bool);
 struct Scan<'a> {
     tokens: &'a [Token],
     source: &'a Units,
+    items: Vec<usize>,
     open: Vec<(Frame, Option<usize>)>,
     ends: HashMap<usize, usize>,
     bodies: HashSet<usize>,
@@ -536,6 +554,7 @@ impl Symbols {
         let mut scan = Scan {
             tokens,
             source,
+            items: units::items_after_open_bracket(tokens),
             open: Vec::new(),
             ends: HashMap::new(),
             bodies: HashSet::new(),
@@ -545,6 +564,14 @@ impl Symbols {
         let mut i = 0;
         while i < tokens.len() {
             let word = tokens.ident(i);
+            let at = start(&tokens[i]);
+            if scan.items.binary_search(&at).is_ok() {
+                for (mut frame, _) in scan.open.drain(..).rev() {
+                    frame.range.end = at;
+                    scan.ends.insert(frame.range.start, at);
+                    self.frames.push(frame)
+                }
+            }
             match &tokens[i].kind {
                 TokenKind::Symbol("=>") => {
                     let scope = end(&tokens[i])..scan.lambda_end(i);
@@ -655,7 +682,11 @@ impl Symbols {
         word: Option<&str>,
         next: Option<&str>,
     ) -> Option<usize> {
-        let (tokens, source) = (scan.tokens, scan.source);
+        let (mut tokens, source) = (scan.tokens, scan.source);
+        let at = start(&tokens[i]);
+        if let Some(&item) = scan.items.iter().find(|&&item| item > at) {
+            tokens = &tokens[..tokens.partition_point(|t| start(t) < item)]
+        }
         let word = word?;
         if word == "import" {
             if let Some(name) = next {

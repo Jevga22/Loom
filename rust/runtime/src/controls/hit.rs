@@ -771,6 +771,44 @@ impl HitWalk {
         .unwrap_or_default()
     }
 
+    pub fn place(&mut self, tree: &HitTree<'_>, root: u32, instance: u32, slid: impl Fn(u32) -> f64) -> Option<crate::display::Affine> {
+        use crate::display::Affine as Place;
+        let mut place = Place::scaled(1., 1.);
+        let mut id = instance;
+        loop {
+            let node = tree.nodes.get(id as usize)?;
+            let f = node.frame;
+            if !node.transparent {
+                if id != instance {
+                    if let Some(i) = node.content_pose {
+                        let super::hit::Affine { a, b, c, d, tx, ty } = *tree.content_poses.get(i as usize)?;
+                        place = place.then(Place { a, b, c, d, tx, ty }.inverse()?);
+                    }
+                    if let Some(offset) = node.scroll_offset {
+                        place = place.then(Place::moved(-offset.x, -offset.y));
+                    }
+                }
+                place = place.then(Place::moved(f.x + f.width.min(0.), f.y + f.height.min(0.)));
+            }
+            if let Some(slot) = node.pose
+                && (node.plugin_pose || !node.transparent)
+            {
+                let middle = Point { x: f.x + f.width * 0.5 - slid(id), y: f.y + f.height * 0.5 };
+                place = place.then(tree.poses.get(slot as usize)?.tangent(middle)?);
+            }
+            if id == root {
+                return Some(place);
+            }
+            let parent = node.parent.filter(|parent| *parent < id)?;
+            let above = tree.nodes.get(parent as usize)?;
+            let edge = above.pinned_children.slice(tree.edges)?.iter().chain(above.children.slice(tree.edges)?.iter()).find(|e| e.child == id)?;
+            if let Some(shift) = edge.pinned_shift.map(|s| s.screen(tree.pin_offset)) {
+                place = place.then(Place::moved(0., shift));
+            }
+            id = parent;
+        }
+    }
+
     pub fn point_inside(
         &mut self,
         tree: &HitTree<'_>,

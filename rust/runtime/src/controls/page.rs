@@ -1951,15 +1951,28 @@ impl ControlPage {
     }
 
     fn pin_headers(&mut self, session: &Session<'_>, page: &PageLayout) -> Result<()> {
-        for at in 0..self.lists.len() {
+        for at in (0..self.lists.len()).rev() {
             let list = self.lists[at];
             let Some((views, shift)) = page.pinned_views_inline(list) else { continue };
+            let host = page.header_host(list);
+            let stacks = page.stacks_rows(host);
+            let top = if stacks { list } else { host };
+            let shift = PinPosition::Viewport(shift);
             for &view in views.as_slice() {
                 self.nodes[self.by_element[view as usize] as usize].is_header = true;
-                let (mut child, mut shift) = (view, Some(shift));
-                while child != list {
-                    self.pin(self.by_element[child as usize], shift.take().map(PinPosition::Viewport))?;
+                let (mut child, mut own) = (view, Some(shift));
+                while child != top {
+                    self.pin(self.by_element[child as usize], own.take())?;
                     child = page.layout.tree.n(child).parent;
+                }
+            }
+            if stacks {
+                let mut stacked = Vec::new();
+                page.stacked_views(views.as_slice(), &mut stacked);
+                for view in stacked {
+                    let header = self.by_element[view as usize];
+                    self.nodes[header as usize].is_header = true;
+                    self.pin_in(self.by_element[host as usize], header, Some(shift))?;
                 }
             }
         }
@@ -2377,6 +2390,10 @@ impl ControlPage {
 
     fn pin(&mut self, child: u32, shift: Option<PinPosition>) -> Result<()> {
         let parent = self.nodes.get(child as usize).and_then(|n| n.parent).ok_or(Error::InvalidReference)?;
+        self.pin_in(parent, child, shift)
+    }
+
+    fn pin_in(&mut self, parent: u32, child: u32, shift: Option<PinPosition>) -> Result<()> {
         let node = &mut self.nodes[parent as usize];
         if node.pinned_children.slice(&self.edges).is_some_and(|edges| edges.iter().any(|e| e.child == child)) {
             return Ok(());

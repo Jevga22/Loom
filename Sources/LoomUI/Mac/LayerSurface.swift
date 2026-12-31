@@ -12,6 +12,13 @@ final class LoomSurface {
     var variableBlur: LoomVariableBlur?
     var displacement: LoomBackdropDisplacement?
     var hostChanged = false
+    weak var page: LoomPageLayers?
+
+    deinit {
+        guard let page else { return }
+        if let hostedGlass { page.recycleHostedGlass(hostedGlass) }
+        if let glassGroup { page.recycleGlassGroup(glassGroup, reattachMembers: false) }
+    }
 }
 
 extension LoomLayer {

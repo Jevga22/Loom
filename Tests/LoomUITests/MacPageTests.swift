@@ -128,6 +128,160 @@ final class MacPageTests: XCTestCase, PageEvents {
         XCTAssertTrue(releases.first === ticket)
     }
     @available(macOS 14.0, *)
+    func testAccountHeaderAcceptsProvidersBeforeOrAfterMount() throws {
+        let avatar = "settingsRoot:avatar:1:peer:2:letters:22"
+        let doc = try LoomCompiler.compile("""
+            state header = ["status": "", "video": "settingsRootVideo:info:1"]
+            HStack {
+                Image("\(avatar)").frame(width: 54, height: 54)
+                Media(header.video).frame(width: 54, height: 54)
+                if header.status != "" { Media(header.status).frame(width: 20, height: 20) }
+            }
+            """)
+        for late in [false, true] {
+            let images = FakeImageSource()
+            images.prefix = "settingsRoot:avatar:"
+            images.synchronous = false
+            var players: [String: TestPlayer] = [:]
+            let layers: LoomHostedLayerFactory = { element in
+                let player = TestPlayer(key: element.style.image)
+                players[player.key] = player
+                return player
+            }
+            let app = LoomApplicationPage(id: "header", document: doc, context: LoomUIContext(theme: .light, localize: { $0 }),
+                initialState: [:], frame: CGRect(x: 0, y: 0, width: 320, height: 120), images: late ? nil : images,
+                layers: late ? nil : layers, trust: .app)
+            let host = try XCTUnwrap(app.platformView as? LoomMacPageView)
+            app.onFailure = { XCTFail(String(describing: $0)) }
+            app.startSources()
+            if late {
+                host.images = images
+                host.hostedLayers = layers
+                host.updateNow()
+            }
+            drain()
+            let video = try XCTUnwrap(players["settingsRootVideo:info:1"])
+            XCTAssertNotNil(video.layer.superlayer)
+            let request = try XCTUnwrap(images.loads.first)
+            XCTAssertEqual(request.name, avatar)
+            request.update(nil, false)
+            XCTAssertEqual(images.live, 1)
+            let photo = FakeImageSource.image("photo")
+            request.update(photo, true)
+            let status = "settingsRootStatus:2:1:4:1:5"
+            app.set(["header": ["video": "settingsRootVideo:info:1", "status": .string(status)]])
+            host.updateNow()
+            let mark = try XCTUnwrap(players[status])
+            XCTAssertNotNil(mark.layer.superlayer)
+            XCTAssertNotNil(video.layer.superlayer)
+            func showsPhoto(_ layer: CALayer) -> Bool {
+                layer.contents as AnyObject? === photo || layer.sublayers?.contains(where: showsPhoto) == true
+            }
+            XCTAssertTrue(showsPhoto(try XCTUnwrap(host.layer)))
+            app.page?.close()
+            XCTAssertNil(mark.layer.superlayer)
+            XCTAssertNil(video.layer.superlayer)
+            XCTAssertEqual(images.cancelled, [avatar])
+        }
+    }
+
+    @available(macOS 14.0, *)
+    func testPageKeepsAnUnresolvedAvatarUntilThePeerAndPhotoArrive() throws {
+        let document = try LoomCompiler.compile(#"VStack { Image("peer:1").frame(width: 44, height: 44) }"#)
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        context.platform.directPage = "peer"
+        let images = FakeImageSource()
+        images.synchronous = false
+        let app = LoomApplicationPage(id: "peer", document: document, context: context, initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 320, height: 120), images: images, trust: .app)
+        app.onFailure = { XCTFail(String(describing: $0)) }
+        app.onReady = { self.readyCount += 1 }
+        app.startSources()
+        drain()
+        let load = try XCTUnwrap(images.loads.first)
+        XCTAssertEqual(load.size, CGSize(width: 44, height: 44))
+        XCTAssertEqual(load.scale, 2)
+        load.update(nil, false)
+        XCTAssertEqual(images.live, 1)
+        XCTAssertEqual(readyCount, 0)
+        let initials = FakeImageSource.image("initials"), photo = FakeImageSource.image("photo")
+        load.update(initials, false)
+        var layers = [try XCTUnwrap(app.platformView.layer)], avatar: CALayer?
+        while let layer = layers.popLast() {
+            if layer.contents as AnyObject? === initials { avatar = layer }
+            layers += layer.sublayers ?? []
+        }
+        let mounted = try XCTUnwrap(avatar)
+        load.update(photo, true)
+        XCTAssertTrue(mounted.contents as AnyObject? === photo)
+        XCTAssertEqual(readyCount, 1)
+        app.page?.close()
+        load.update(initials, false)
+        XCTAssertFalse(mounted.contents as AnyObject? === initials)
+        XCTAssertEqual(images.cancelled, ["peer:1"])
+    }
+
+    @available(macOS 14.0, *)
+    func testNamedTrackPlaysOnceOnEitherMount() throws {
+        let doc = try LoomCompiler.compile(#"Rect().frame(width: 10, height: 10).id("fade").keyframes(opacity: [1, 0], duration: 1)"#)
+        for direct in [false, true] {
+            let app = LoomApplicationPage(id: "motion", document: doc, context: .init(theme: .light, localize: { $0 }),
+                initialState: [:], frame: CGRect(x: 0, y: 0, width: 30, height: 30), trust: .app, mountsPlatformView: direct)
+            app.startSources()
+            app.platformView.updateNow()
+            XCTAssertEqual(app.view == nil, direct)
+            let target = CALayer()
+            XCTAssertFalse(app.platformView.playKeyframes(of: "absent", onto: target))
+            XCTAssertTrue(app.platformView.playKeyframes(of: "fade", onto: target))
+            XCTAssertFalse((target.animationKeys() ?? []).isEmpty)
+            XCTAssertTrue(app.view?.keyframeMirrors.isEmpty ?? true)
+        }
+    }
+
+    @available(macOS 14.0, *)
+    func testApplicationPicturesFollowTheSource() throws {
+        let doc = try LoomCompiler.compile(#"VStack { Image("peer:1").frame(width: 30, height: 20) }"#)
+        for direct in [true, false] {
+            var context = LoomUIContext(theme: .light, localize: { $0 })
+            context.platform.directPage = direct ? "photos" : "other"
+            let first = FakeImageSource(), next = FakeImageSource()
+            first.synchronous = false
+            let app = LoomApplicationPage(id: "photos", document: doc, context: context, initialState: [:],
+                                          frame: CGRect(x: 0, y: 0, width: 90, height: 90), images: first, trust: .app)
+            app.startSources()
+            XCTAssertEqual(app.view == nil, direct)
+            app.platformView.updateNow()
+            drain()
+            let root = try XCTUnwrap(app.platformView.layer)
+            func shows(_ image: CGImage, in layer: CALayer) -> Bool {
+                layer.contents as AnyObject? === image || layer.sublayers?.contains { shows(image, in: $0) } == true
+            }
+            let load = try XCTUnwrap(first.loads.last)
+            XCTAssertEqual(load.name, "peer:1")
+            XCTAssertEqual(load.size, CGSize(width: 30, height: 20))
+            if direct { XCTAssertEqual(load.scale, 2) }
+            let a = FakeImageSource.image("a"), b = FakeImageSource.image("b")
+            load.update(a, false)
+            XCTAssertTrue(shows(a, in: root))
+            load.update(nil, false)
+            load.update(b, true)
+            XCTAssertTrue(shows(b, in: root))
+            XCTAssertEqual(first.loads.count, 1)
+            app.platformView.images = next
+            app.platformView.updateNow()
+            drain()
+            XCTAssertEqual(first.cancelled, ["peer:1"], "direct = \(direct)")
+            XCTAssertEqual(next.loads.count, 1)
+            load.update(a, false)
+            XCTAssertTrue(shows(FakeImageSource.image("peer:1"), in: root))
+            app.platformView.images = nil
+            app.platformView.updateNow()
+            drain()
+            XCTAssertEqual(next.cancelled, ["peer:1"], "direct = \(direct)")
+        }
+    }
+
+    @available(macOS 14.0, *)
     func testApplicationPageMountsDecodedImage() throws {
         let doc = try LoomCompiler.compile("""
             state key = 1
@@ -178,8 +332,172 @@ final class MacPageTests: XCTestCase, PageEvents {
         check(try LoomCompiler.compile("state hidden = false\nVStack { if hidden { TextField(\"Pin\").secure(hidden) } }"), false)
         check(try LoomCompiler.compile(#"TextField("Credential").contentType("password")"#), false)
         check(try LoomCompiler.compile(#"TextField("Public").secure(false)"#), true)
+        check(try LoomCompiler.compile(#"Button("Close") {}.glass(radius: 18)"#), true)
+        check(try LoomCompiler.compile(#"HStack { Text("Rank") }.glass(radius: 10, look: "baked")"#), true)
+        check(try LoomCompiler.compile("meta host = \"Test.Host\"\nmeta containerBackground = \"card\"\nText(\"Title\")"), false)
         context.platform.directPage = "off"
         check(plain, false)
+    }
+
+    @available(macOS 14.0, *)
+    func testDirectSceneAndPhysicsReceiveGameKeysOnce() throws {
+        for scene in [#"Scene3D(shadows: false) { Mesh(.box) }"#, #"""
+        Physics(gravity: [0, 0]) {
+            Sprite("hero", clip: "idle").frame(width: 20, height: 20).body(.platformer)
+        }
+        """#] {
+            let assets = scene.hasPrefix("Physics") ? #"""
+            import p2d
+            pixels art(palette: ["a": "#ff0000"], size: [2, 2], data: "aa\naa")
+            spritesheet hero(image: "art", frame: 2, clips: ["idle": ["frames": [0]]])
+            """# : ""
+            let document = try LoomCompiler.compile("""
+            \(assets)
+            state presses = []
+            on key(name, down) { presses = presses + [[name, down]] }
+            \(scene).frame(width: 120, height: 100)
+            """)
+            let app = LoomApplicationPage(id: "world", document: document, context: .init(theme: .light, localize: { $0 }),
+                initialState: [:], frame: CGRect(x: 0, y: 0, width: 120, height: 100), trust: .app)
+            defer { app.page?.close() }
+            app.onFailure = { XCTFail(String(describing: $0)) }
+            let host = try XCTUnwrap(app.platformView as? LoomMacPageView)
+            app.startSources()
+            host.updateNow()
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13))
+                if type == .keyDown { host.keyDown(with: event) } else { host.keyUp(with: event) }
+            }
+            XCTAssertEqual(host.session.value(of: "presses"), .list([.list(["w", true]), .list(["w", false])]))
+        }
+    }
+
+    @available(macOS 14.0, *)
+    func testDirectImageParticlesUseTheExistingEmitter() throws {
+        let document = try LoomCompiler.compile("""
+        state shown = true
+        if shown {
+            Particles(image: "star", birthRate: 20, lifetime: 1.5).frame(width: 82, height: 36)
+        }
+        """)
+        var theme = LoomTheme.light
+        let image = FakeImageSource.image("star")
+        theme.images = { $0 == "star" ? image : nil }
+        let app = LoomApplicationPage(id: "sparks", document: document, context: .init(theme: theme, localize: { $0 }),
+            initialState: [:], frame: CGRect(x: 0, y: 0, width: 180, height: 80), trust: .app)
+        defer { app.page?.close() }
+        let host = try XCTUnwrap(app.platformView as? LoomMacPageView)
+        app.onFailure = { XCTFail(String(describing: $0)) }
+        app.startSources()
+        host.updateNow()
+        func sparks(_ layer: CALayer) -> CAEmitterLayer? {
+            (layer as? CAEmitterLayer) ?? layer.sublayers?.lazy.compactMap(sparks).first
+        }
+        let root = try XCTUnwrap(host.layer)
+        let emitter = try XCTUnwrap(sparks(root))
+        XCTAssertEqual(emitter.bounds.size, CGSize(width: 82, height: 36))
+        let cell = try XCTUnwrap(emitter.emitterCells?.first)
+        XCTAssertTrue(cell.contents as AnyObject? === image)
+        XCTAssertEqual(cell.birthRate, 20)
+        app.set(["shown": false])
+        host.updateNow()
+        XCTAssertNil(sparks(root))
+    }
+
+    @available(macOS 14.0, *)
+    func testDirectGlassMatchesTheOriginalSurfaceAndReleasesItsHost() throws {
+        let document = try LoomCompiler.compile("""
+        state shown = true
+        ZStack {
+            if shown {
+                HStack {
+                    Text("Label").frame(width: 84, height: 32).glass(radius: 14, tint: .accent, interactive: true)
+                    Rect().frame(width: 68, height: 32).glass(radius: 16, look: "baked")
+                }.glassGroup(spacing: 4)
+            }
+        }.fillWidth().fillHeight()
+        """)
+        let frame = CGRect(x: 0, y: 0, width: 220, height: 64)
+        for theme in [LoomTheme.light, .dark] {
+            var images: [Data] = []
+            for original in [true, false] {
+                var context = LoomUIContext(theme: theme, localize: { $0 })
+                context.platform.directPage = original ? "off" : nil
+                let app = LoomApplicationPage(id: "glass", document: document, context: context, initialState: [:], frame: frame, trust: .app)
+                defer { app.page?.close() }
+                XCTAssertEqual(app.view != nil, original)
+                app.startSources()
+                app.platformView.updateNow()
+                app.view?.waitForBackgroundWork()
+                app.view?.rustPage?.prepareSnapshot()
+                let layer = try XCTUnwrap(app.platformView.layer)
+                let image = try XCTUnwrap(LoomLayerSnapshot.image(of: layer, native: (2, LoomRasterSpace.sRGB)))
+                images.append(try XCTUnwrap(image.dataProvider?.data as Data?))
+            }
+            XCTAssertTrue(images[0].contains { $0 != images[0][0] })
+            XCTAssertEqual(images[0], images[1])
+        }
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        let pane = try LoomCompiler.compile("Rect().fill(.accent).fillWidth().fillHeight()")
+        let child = LoomView(document: pane)
+        context.makeGlass = { _ in LoomDocumentModalView.HostedControl(view: child) }
+        context.platform.directPage = nil
+        let app = LoomApplicationPage(id: "glass", document: document, context: context, initialState: [:], frame: frame, trust: .app)
+        defer { app.page?.close() }
+        let host = try XCTUnwrap(app.platformView as? LoomMacPageView)
+        autoreleasepool {
+            app.startSources()
+            host.updateNow()
+            XCTAssertTrue(child.isDescendant(of: host))
+            app.set(["shown": false])
+            host.updateNow()
+        }
+        drain()
+        XCTAssertFalse(child.isDescendant(of: host))
+    }
+
+    @available(macOS 14.0, *)
+    func testDirectRowsKeepTheFirstVisibleKeyWhenPagesChangeAboveAndBelow() throws {
+        let document = try LoomCompiler.compile("""
+        state sections = ["rest": []]
+        ScrollView {
+            List(spacing: 0) {
+                for row in sections.rest key row.id { Rect().frame(height: 40).fillWidth().id(row.id) }.rowHeight(40)
+            }
+        }.id("rows").fillHeight().fillWidth()
+        """)
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        context.platform.directPage = nil
+        let app = LoomApplicationPage(id: "list", document: document, context: context, initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 260, height: 160), trust: .app)
+        app.startSources()
+        let page = try XCTUnwrap(app.page)
+        defer { page.close() }
+        let view = try XCTUnwrap(app.platformView as? LoomMacPageView)
+        func row(_ index: Int) -> Row { Row(key: "r\(index)", value: ["id": .string("r\(index)")]) }
+        try page.replaceRows("sections.rest", after: nil, removing: [], inserting: (0..<20).map(row))
+        view.updateRows(in: "rows", holding: nil, keepingOffset: false, animated: false)
+        var moved: CGFloat?
+        view.onUpdate = { [weak view] _ in moved = view?.rowViewport(in: "")?.offset }
+        view.scrollRows(in: "rows", to: 173, animated: false)
+        XCTAssertEqual(moved, 173)
+        let first = try XCTUnwrap(view.visibleRows(within: "rows").first)
+        XCTAssertEqual(first.key, .string("r4"))
+        XCTAssertEqual(first.rect.minY, -13, accuracy: 0.01)
+        let held = try XCTUnwrap(view.rowPosition(in: "rows"))
+        XCTAssertEqual(held, .init(key: first.key, offset: first.rect.minY))
+        try page.replaceRows("sections.rest", after: nil, removing: [], inserting: [row(-1)])
+        view.updateRows(in: "rows", holding: held, keepingOffset: false, animated: false)
+        XCTAssertEqual(view.rowViewport(in: "rows")?.offset, 213)
+        try page.replaceRows("sections.rest", after: "r19", removing: [], inserting: [row(20)])
+        view.updateRows(in: "rows", holding: nil, keepingOffset: true, animated: false)
+        XCTAssertEqual(view.visibleRows(within: "rows").first?.rect, first.rect)
+        XCTAssertEqual(view.renderedRow(at: CGPoint(x: 10, y: 4), within: "rows")?.key, first.key)
+        view.scrollRows(in: "rows", to: 0, animated: false)
+        try page.replaceRows("sections.rest", after: nil, removing: [], inserting: [row(-2)])
+        view.updateRows(in: "rows", holding: nil, keepingOffset: true, animated: false)
+        XCTAssertEqual(view.visibleRows(within: "rows").first?.key, .string("r-2"))
     }
 
     @available(macOS 14.0, *)
@@ -278,6 +596,37 @@ final class MacPageTests: XCTestCase, PageEvents {
             layers += layer.sublayers ?? []
         }
         XCTFail("Missing theme pattern")
+    }
+
+    @available(macOS 14.0, *)
+    func testStyledLabelMatchesTheOriginalPageInBothThemes() throws {
+        let doc = try LoomCompiler.compile("""
+            VStack {
+                Text("Title").fontWeight(.semibold).textAlign(.center).frame(width: 210, height: 32)
+                Text("Two lines of text in a narrow frame").lineLimit(2).frame(width: 140)
+                Text("A **marked** word").markdown().selectable()
+            }
+            """)
+        let rect = CGRect(x: 0, y: 0, width: 240, height: 140)
+        for theme in [LoomTheme.light, .dark] {
+            var pictures = [Data]()
+            for original in [true, false] {
+                var context = LoomUIContext(theme: theme, localize: { $0 })
+                context.platform.directPage = original ? "off" : nil
+                let app = LoomApplicationPage(id: "labels", document: doc, context: context, initialState: [:], frame: rect, trust: .app)
+                defer { app.page?.close() }
+                XCTAssertEqual(app.view != nil, original)
+                app.startSources()
+                app.platformView.updateNow()
+                app.view?.waitForBackgroundWork()
+                app.view?.rustPage?.prepareSnapshot()
+                let layer = try XCTUnwrap(app.platformView.layer)
+                let image = try XCTUnwrap(LoomLayerSnapshot.image(of: layer, native: (2, LoomRasterSpace.sRGB)))
+                pictures.append(try XCTUnwrap(image.dataProvider?.data as Data?))
+            }
+            XCTAssertTrue(pictures[0].contains { $0 != pictures[0][0] })
+            XCTAssertEqual(pictures[0], pictures[1])
+        }
     }
 
     @available(macOS 14.0, *)

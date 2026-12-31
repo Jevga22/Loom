@@ -69,7 +69,7 @@ final class RustSceneLayerTests: XCTestCase {
         let document = try LoomCompiler.compile("Scene3D(shadows: false) { Mesh(.box) }")
         for trust in [LoomTrust.app, .user] {
             let view = LoomView(document: document, models: Models(), trust: trust, rendersInitially: false)
-            let load = try XCTUnwrap(LoomPlugins.sceneModel?(view))
+            let load = try XCTUnwrap(view.sceneModel)
             var answers: [Data?] = []
             load("here") { answers.append($0) }
             load("missing") { answers.append($0) }

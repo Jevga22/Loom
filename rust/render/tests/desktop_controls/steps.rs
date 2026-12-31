@@ -120,6 +120,16 @@ fn a_press_picks_the_nearest_drawn_step() {
 }
 
 #[test]
+fn a_right_to_left_slider_puts_its_first_step_on_the_right() {
+    let mut screen = Setup { steps: r#"["1h", "1d", "1w", "Never"]"#, value: "1", ..Setup::default() }.mirrored().open();
+    assert_eq!(screen.pick(370., 47.).as_deref(), Some("0"));
+    screen.tab();
+    screen.key("left");
+    screen.frame_at(screen.now + 0.6);
+    assert_eq!(screen.picked(), ["1"]);
+}
+
+#[test]
 fn a_press_above_the_track_does_nothing() {
     let mut screen = open(TIMES);
     assert_eq!(screen.pick(262., 19.), None);

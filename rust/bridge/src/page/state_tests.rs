@@ -14,6 +14,26 @@ on more() { rows.append(["id": 7, "text": "made here"]) }
 "#;
 
 #[test]
+fn the_first_direct_scene_starts_its_clock_and_delivers_ticks() {
+    use crate::mac_display::{open_with_controls, slide_tests::accept};
+    let page = PointerPage::at_size(r#"
+        state ticks = 0
+        on tick(dt) { ticks = ticks + 1 }
+        Scene3D(ticks: true, shadows: false) { Mesh(.box) }.frame(width: 100, height: 60)
+    "#, 0, [100, 60], 1., 1 << 25);
+    motion_tests::hosted(page.0);
+    let display = open_with_controls(true).id;
+    for time in [0., 1.01, 1.03, 1.05] {
+        let result = crate::border::loom_ca_present(display, page.0, 1., 0, Some(accept), time);
+        assert_eq!(result & 4, 4, "time {time} status {result}");
+    }
+    crate::with_page_snapshot(page.0, |s| {
+        assert!(s.session.values().integer(s.session.state()[0]).unwrap() > 0);
+    }).unwrap();
+    assert!(crate::free(display));
+}
+
+#[test]
 fn only_the_direct_mac_host_requests_frames_until_the_slide_finishes() {
     use crate::mac_display::{open_with_controls, slide_tests::accept};
     let document = motion_tests::test_document(r##"
@@ -1941,6 +1961,107 @@ fn the_direct_mac_host_returns_short_pages_to_the_top_and_keeps_real_travel() {
         assert_eq!(offset(), 0., "reverse wheel at height {height}");
         assert!(crate::free(display));
     }
+}
+
+#[test]
+fn the_direct_mac_host_hands_off_pinned_rows_and_commits_once_on_release() {
+    let page = PointerPage::at_size(r#"
+        state result = ""
+        ScrollView {
+            List(spacing: 0) {
+                Rect().frame(height: 20).fillWidth()
+                for row in ["a", "b", "c", "pending"] key row {
+                    Rect().fill(.accent).frame(height: 60).fillWidth().id(row).moveDisabled(row == "pending")
+                }.rowHeight(60).onMove { result = result + "\(from)>\(to)" }
+            }
+        }.fillWidth().fillHeight()
+    "#, 0, [300, 320], 1., (1 << 24) | (1 << 25));
+    motion_tests::hosted(page.0);
+    let moving = || {
+        let handle = crate::find::<super::PageHandle>(page.0).unwrap();
+        let guard = handle.lock().unwrap();
+        let page = &guard.as_ref().unwrap().page;
+        (page.lifted_row_hole(), page.host_motion_schedule().0)
+    };
+    let result = || ask(page.0, &[text("read"), int(0)]).unwrap();
+    let display = crate::mac_display::open_with_controls(true).id;
+    let handoff = || {
+        let shown = crate::border::loom_ca_present(display, page.0, 2., 0, Some(crate::mac_display::slide_tests::accept), 0.);
+        assert_ne!(shown, crate::FAILED);
+        assert_eq!(shown & 4, 0, "a native row flight must not keep the display link running");
+    };
+    page.send_at(0, [150., 50.], &[int(1)], 2.);
+    page.send_at(6, [150., 120.], &[int(3)], 2.1);
+    assert_eq!(moving(), (Some(1), false));
+    handoff();
+    assert!(crate::mac_display::painted_tracks(page.0).contains(&6));
+    page.send_at(6, [150., 232.], &[int(3)], 2.35);
+    assert_eq!(moving(), (Some(2), false));
+    assert_eq!(result(), text(""));
+    page.send_at(1, [150., 232.], &[vec![0], vec![1]], 2.62);
+    assert_eq!(moving(), (None, false));
+    assert_eq!(result(), text("0>2"));
+    handoff();
+    let tracks = crate::mac_display::painted_tracks(page.0);
+    assert!(tracks.contains(&6), "{tracks:?}");
+    super::advance_display(page.0, 3.).unwrap();
+    assert_eq!(result(), text("0>2"));
+    assert!(!crate::mac_display::painted_tracks(page.0).contains(&6));
+    page.send_at(0, [150., 50.], &[int(1)], 4.);
+    page.send_at(6, [150., 120.], &[int(3)], 4.1);
+    page.send_at(1, [150., 120.], &[vec![0], vec![2]], 4.2);
+    assert_eq!(moving(), (None, false));
+    assert_eq!(result(), text("0>2"));
+    assert!(crate::free(display));
+}
+
+#[test]
+fn the_direct_mac_host_holds_one_row_and_plays_its_release_on_the_display() {
+    let page = PointerPage::at_size(r#"
+        state picked = ""
+        VStack(spacing: 0) {
+            for row in ["a", "b"] key row {
+                Rect().frame(width: 300, height: 62)
+                    .reveal(leading: [["id": "read", "title": "Read"]], trailing: [["id": "pin", "title": "Pin"]]) { picked = row + action }.id(row)
+            }
+        }
+    "#, 0, [300, 124], 1., (1 << 24) | (1 << 25));
+    motion_tests::hosted(page.0);
+    let rows = || {
+        let handle = crate::find::<super::PageHandle>(page.0).unwrap();
+        let guard = handle.lock().unwrap();
+        let page = &guard.as_ref().unwrap().page;
+        (page.host_swipe_rows(), page.held_swipe())
+    };
+    let swipe = |now: f64, y: f64, dx: f64, id: &str| {
+        for (i, phase) in [1, 4, 4, 8].into_iter().enumerate() {
+            let result = page.send_at(3, [150., y], &[num(if phase == 8 { 0. } else { dx }), int(0), int(phase), int(0), vec![2], int(0), vec![2]], now + i as f64 * 0.09);
+            assert_ne!(result[result.len() - 17] & 4, 0, "unclaimed {id} phase {phase}");
+            let (shown, held) = rows();
+            assert_eq!(held.is_some(), phase != 8);
+            let active = shown.iter().filter(|r| r.active).collect::<Vec<_>>();
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0].name, id);
+            if phase == 8 { assert!(active[0].open); }
+        }
+        let tracks = crate::mac_display::painted_tracks(page.0);
+        assert!(tracks.contains(&0), "{tracks:?}");
+        let handle = crate::find::<super::PageHandle>(page.0).unwrap();
+        let mut lock = handle.lock().unwrap();
+        let page = &mut lock.as_mut().unwrap().page;
+        assert!(!page.host_motion_schedule().0);
+        assert!(page.settling_rows().iter().any(|row| row.duration > 0. && row.offsets.len() > 2));
+    };
+    let press = |time, at, action| {
+        page.send_at(0, at, &[int(1)], time);
+        page.send_at(1, at, &[vec![0], vec![1]], time + 0.1);
+        assert_eq!(ask(page.0, &[text("read"), int(0)]).unwrap(), text(action));
+    };
+    swipe(2., 31., 19., "a");
+    swipe(4., 93., -19., "b");
+    press(6., [268., 93.], "bpin");
+    swipe(8., 31., 19., "a");
+    press(10., [30., 31.], "aread");
 }
 
 #[test]

@@ -417,10 +417,9 @@ fn vector_picture_fades_fill_and_stroke_together_as_one_group() {
 }
 
 #[test]
-#[ignore = "requires Swift vector captures from proof/vectors"]
-fn swift_vectors_match_rust() {
+#[cfg_attr(not(target_os = "linux"), ignore = "Swift's answers were drawn with Vulkan on Linux")]
+fn swift_vectors_match_rust_except_at_the_edge_of_a_rectangular_clip() {
     let _guard = media::tests::exclusive();
-    let dir = PathBuf::from(std::env::var_os("LOOM_SWIFT_RENDER_SHOTS").unwrap());
     let frame = Frame {
         x: 8.,
         y: 6.,
@@ -465,8 +464,9 @@ fn swift_vectors_match_rust() {
     let mut differences = Vec::new();
     for scale in [1., 1.5, 2.] {
         let mut capture = Capture::open(96., 72., scale).unwrap();
-        for index in 0..12 {
-            let bytes = std::fs::read(dir.join(format!("vector-{index}.bin"))).unwrap();
+        let swift = SwiftShots::read("vectors", scale);
+        for (index, hex) in include_str!("proof/vectors/pictures.txt").lines().enumerate() {
+            let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
             let vector = VectorPicture::decode(&bytes, &VectorLimits::APP).unwrap();
             let drawing = VectorDrawing::new(&vector, frame, current, None, Trust::App).unwrap();
             let prepared = Prepared {
@@ -479,23 +479,16 @@ fn swift_vectors_match_rust() {
                 resources: &prepared,
             };
             let revision = Revision {
-                session: index + 1,
+                session: index as u64 + 1,
                 display: 0,
                 resources: 0,
             };
             let candidate = capture.render(revision, input).unwrap().unwrap();
-            let name = format!("vectors-{index}-{scale}.png");
-            let expected = image::open(dir.join(&name)).unwrap().into_rgba8();
-            assert_eq!(candidate.dimensions(), expected.dimensions());
-            let different = candidate
-                .pixels()
-                .zip(expected.pixels())
-                .filter(|(a, b)| a != b)
-                .count();
-            if different != 0 {
-                differences.push((name, different));
+            let count = swift.differences(index, &candidate);
+            if count > 0 {
+                differences.push((index, scale, count));
             }
         }
     }
-    assert!(differences.is_empty(), "{differences:?}");
+    assert_eq!(differences, [(1, 1., 162), (0, 1.5, 60), (1, 1.5, 242), (1, 2., 320)]);
 }

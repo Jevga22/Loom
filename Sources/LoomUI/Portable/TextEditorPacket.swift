@@ -10,6 +10,16 @@ struct TextEditorPacket {
         return value.isNaN ? 0 : max(-limit, min(limit, value))
     }
 
+    mutating func byte(_ value: UInt8) { bytes.append(value) }
+
+    mutating func append(_ other: Self) { bytes.append(contentsOf: other.bytes) }
+
+    mutating func color(_ color: LoomColor?) {
+        some(color?.srgbComponents) { packet, rgba in
+            for index in 0..<4 { packet.number(CGFloat(min(1, max(0, rgba[index])))) }
+        }
+    }
+
     mutating func flag(_ value: Bool) { bytes.append(value ? 1 : 0) }
 
     mutating func count(_ value: Int) {

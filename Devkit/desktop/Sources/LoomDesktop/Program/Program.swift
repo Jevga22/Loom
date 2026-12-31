@@ -18,20 +18,6 @@ public enum LoomDesktopProgram {
             let options = try Options(Array(CommandLine.arguments.dropFirst()), startsSounds: true)
             Log.verbose = options.verbose
             if let text = options.spell { exit(loom_host_spell(text, options.verbose)) }
-            #if LOOM_CAPTURE
-            func reportJSON(_ value: Any) throws -> Never {
-                print(try DesktopDocumentTests.jsonString(value))
-                exit(0)
-            }
-            if let screen = options.screen {
-                if options.drive {
-                    try DesktopDocumentTests.drive(screen, options: options)
-                    exit(0)
-                }
-                if let predicate = options.query { try reportJSON(DesktopDocumentTests.query(screen, predicate: predicate, options: options)) }
-            }
-            if let variants = options.previews { try reportJSON(DesktopDocumentTests.previews(options.screen, variantsText: variants, options: options)) }
-            #endif
             #if os(macOS)
             ReducedMotion.install()
             ReducedMotion.followVoiceOver()

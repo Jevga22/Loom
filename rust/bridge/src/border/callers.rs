@@ -15,8 +15,9 @@ fn field_keys_and_commands_come_from_the_same_complete_selector() {
     assert_eq!(read(b"deleteBackward:").command, editing::FieldCommand::DeleteBackward);
     for (selector, key) in [("moveUp:", "up"), ("moveDown:", "down"), ("insertTab:", "tab"), ("insertBacktab:", "tab"), ("scrollPageUp:", "pageUp"),
         ("pageUp:", "pageUp"), ("scrollPageDown:", "pageDown"), ("pageDown:", "pageDown"), ("cancelOperation:", "escape")] {
-        // SAFETY: a found key is one of the static strings of the key table.
-        assert_eq!(unsafe { std::ffi::CStr::from_ptr(read(selector.as_bytes()).key) }.to_str(), Ok(key), "{selector}");
+        let &(_, named) = editing::FIELD_KEYS.iter().find(|(name, _)| name.to_bytes() == selector.as_bytes()).unwrap();
+        assert_eq!(named.to_str(), Ok(key), "{selector}");
+        assert_eq!(read(selector.as_bytes()).key, named.as_ptr(), "{selector}");
     }
     for name in ["insertNewline:", "deleteBackward:", "moveLeft:", "moveUp", &format!("moveUp:{}", "a".repeat(65_536))] {
         assert!(read(name.as_bytes()).key.is_null(), "{name}");

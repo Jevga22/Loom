@@ -1,0 +1,30 @@
+state items = range(60)
+state on = [2, 5]
+state faded = -1
+state slid = -1
+state tall = -1
+state leads = false
+state closed = false
+state tint = "accent"
+
+on turn(i) { on = contains(on, i) ? filter(on, k => k != i) : on + [i] }
+on fade(i) { faded = faded == i ? -1 : i }
+on slide(i) { slid = slid == i ? -1 : i }
+on grow(i) { tall = tall == i ? -1 : i }
+on lead() { leads = !leads }
+on close() { closed = !closed }
+on paint() { tint = tint == "accent" ? "red" : "accent" }
+on lift(i) { items = [i] + filter(items, k => k != i) }
+
+VStack(spacing: 0) {
+    if leads { HStack { Text("lead"); Rect().fill("green").frame(width: 9, height: 9) }.padding(4).background("card") }
+    ScrollView { List(spacing: 0) {
+        for i in items key i {
+            HStack(spacing: 6) {
+                Text("row \(i)")
+                Toggle(value: contains(on, i)).controlled().tint(tint).frame(width: 44, height: 24).disabled(closed)
+                HStack { Text("more") }.offset(x: slid == i ? 40 : 0).animation(0.4)
+            }.padding(4).frame(height: tall == i ? 70 : 40).background("card").pressScale(0.9).opacity(faded == i ? 0.3 : 1).animation(0.4)
+        }
+    } }.fillWidth().fillHeight()
+}.background("background")

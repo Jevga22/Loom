@@ -38,22 +38,6 @@ final class StripWheelTests: XCTestCase {
         XCTAssertEqual(strip.scrollOffset.x, 80)
     }
 
-    func testATrackpadGestureStaysWithWhatItsFirstEventChose() throws {
-        let (view, page, strip) = try make()
-        view.scrollWheel(with: wheel(dy: -10, phase: 1), at: onStrip)
-        view.scrollWheel(with: wheel(dy: -10, dx: -20, phase: 2), at: onStrip)
-        view.scrollWheel(with: wheel(dx: -20, momentum: 2), at: onStrip)
-        XCTAssertEqual(strip.scrollOffset.x, 0)
-        XCTAssertGreaterThan(page.scrollOffset.y, 0)
-        let before = page.scrollOffset.y
-        view.scrollWheel(with: wheel(phase: 4), at: onStrip)
-        view.scrollWheel(with: wheel(momentum: 3), at: onStrip)
-        view.scrollWheel(with: wheel(dx: -30, phase: 1), at: onStrip)
-        view.scrollWheel(with: wheel(dx: -30, phase: 2), at: onStrip)
-        XCTAssertEqual(strip.scrollOffset.x, 60)
-        XCTAssertEqual(page.scrollOffset.y, before)
-    }
-
     func testScrollObserversSeeStripScrollsOnlyWhenTheyAskForThem() throws {
         let (view, _, strip) = try make()
         var plain: [String] = []
@@ -66,19 +50,6 @@ final class StripWheelTests: XCTestCase {
         view.scroll(try XCTUnwrap(view.firstScroll()), by: 20)
         XCTAssertEqual(plain.count, 1)
         XCTAssertEqual(strips.count, 2)
-    }
-
-    func testAZeroFirstEventDoesNotDecideAndTheFirstMovingEventDoes() throws {
-        let (view, page, strip) = try make()
-        view.scrollWheel(with: wheel(phase: 1), at: onStrip)
-        view.scrollWheel(with: wheel(dx: -30, phase: 2), at: onStrip)
-        XCTAssertEqual(strip.scrollOffset.x, 30)
-        view.scrollWheel(with: wheel(phase: 4), at: onStrip)
-        view.scrollWheel(with: wheel(momentum: 3), at: onStrip)
-        view.scrollWheel(with: wheel(phase: 1), at: onStrip)
-        view.scrollWheel(with: wheel(dy: -20, phase: 2), at: onStrip)
-        XCTAssertEqual(strip.scrollOffset.x, 30)
-        XCTAssertEqual(page.scrollOffset.y, 20)
     }
 
     func testMomentumWithoutALatchStillHonoursTheStripRule() throws {
@@ -124,14 +95,5 @@ final class StripWheelTests: XCTestCase {
         view.scroll(strip, byX: -last)
         view.scrollWheel(with: wheel(dx: 80, phase: 1), at: onStrip)
         XCTAssertEqual(strip.scrollOffset.x, 0)
-    }
-
-    func testAGestureThatTurnsHorizontalDropsTheBuffer() throws {
-        let (view, _, strip) = try make()
-        view.scrollWheel(with: wheel(phase: 1), at: onStrip)
-        view.scrollWheel(with: wheel(dx: -20, phase: 2), at: onStrip)
-        XCTAssertTrue(view.bufferedStripEvents.isEmpty)
-        XCTAssertTrue(view.releasedStripEvents.isEmpty)
-        XCTAssertEqual(strip.scrollOffset.x, 20)
     }
 }

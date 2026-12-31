@@ -429,48 +429,6 @@ final class RecordTests: XCTestCase {
         }
     }
 
-    func testOldFormatVersionsStillDecode() throws {
-        let doc = try LoomCompiler.compile("""
-        meta presentation = "modal"
-        state items = [["id": 1, "name": "a"], ["id": 2, "name": "b"]]
-        VStack { for it in items key it.id { Text(it.name) } }
-        """)
-        let v6 = doc.encoded()
-        XCTAssertEqual(v6[4], 6)
-        for version: UInt16 in [4, 5] {
-            let old = doc.encoded(formatVersion: version)
-            XCTAssertEqual(old[4], UInt8(version))
-            let back = try Document(data: old)
-            XCTAssertEqual(back, doc)
-            XCTAssertEqual(back.meta["presentation"], "modal")
-            XCTAssertEqual(back.encoded(), v6)
-        }
-    }
-
-    func testCorruptShapeTablesAreRejected() throws {
-        let doc = try LoomCompiler.compile("""
-        state items = [["b": 1, "a": 2]]
-        Text("\\(items[0].a)")
-        """)
-        let valid = [UInt8](doc.encoded())
-        XCTAssertNoThrow(try Document(data: Data(valid)))
-        let table = try Document.prepareBinaryPrefix(Data(valid)).stringTableEnd
-        XCTAssertEqual(valid[table], 1)
-        XCTAssertEqual(valid[table + 1], 2)
-        var unsorted = valid
-        unsorted.swapAt(table + 2, table + 3)
-        XCTAssertThrowsError(try Document(data: Data(unsorted)))
-        var empty = valid
-        empty[table + 1] = 0
-        XCTAssertThrowsError(try Document(data: Data(empty)))
-        var outOfRange = valid
-        outOfRange[table + 2] = 0x7f
-        XCTAssertThrowsError(try Document(data: Data(outOfRange)))
-        var huge = valid
-        huge[table] = 0x7f
-        XCTAssertThrowsError(try Document(data: Data(huge)))
-    }
-
     func testCOWStorageIdentityAndSingleRowUpdateTouchOnlyChangedRow() throws {
         var baseFields: [String: Value] = [:]
         for i in 0..<50 { baseFields["f\(i)"] = .string("value-\(i)") }

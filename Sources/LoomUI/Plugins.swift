@@ -12,10 +12,20 @@ package protocol LoomPage2D: LoomPageScene {
 
 extension LoomPlugins {
     package typealias SceneModel = (String, @escaping (Data?) -> Void) -> Void
-    package static var sceneModel: ((LoomView) -> SceneModel?)?
+    package static var sceneModel: SceneModel?
 }
 
 extension LoomView {
+    package var sceneModel: LoomPlugins.SceneModel? {
+        guard runtime.document.uses(.scene3d), let load = LoomPlugins.sceneModel else { return nil }
+        return { [weak self] name, complete in
+            guard let self else { return complete(nil) }
+            if let models { return complete(models.modelPayloadData(named: name)) }
+            guard trust == .app else { return complete(nil) }
+            load(name, complete)
+        }
+    }
+
     package func sceneCall(_ name: String, _ args: [Value], _ action: Bool) -> Value? {
         guard presentsPageScenes else { return nil }
         let result = rustPage?.sceneCall(name, args, action)

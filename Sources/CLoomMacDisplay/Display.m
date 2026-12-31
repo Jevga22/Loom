@@ -2369,25 +2369,29 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
             }
             uint32_t resource = s->kind == displacementGroup ? LoomMacResourceGlass : s->kind == shaderGroup ? LoomMacResourceShader : s->kind;
             if (!mask && resource != LoomMacResourceShader && resource != LoomMacResourceGlass && resource != LoomMacResourceGlassGroup && (resource < LoomMacResourceText || resource > LoomMacResourceControl)) return true;
+            BOOL isShader = resource == LoomMacResourceShader;
+            LoomShaderList *shader = isShader ? [[LoomShaderList alloc] initWithWords:children count:count bytes:bytes length:length] : nil;
             id prepared;
             if (resource == LoomMacResourceText && !(s->flags & (1 << 14)) && s->args[3] > 0) {
                 prepared = smoothedLine([[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding], frame.size, s);
             } else if (s->kind == shaderGroup && (s->flags & 2) && display.blurLayer) {
                 prepared = display.blurLayer(CGSizeMake(s->args[0], s->args[1]), CGSizeMake(s->args[2], s->args[3]),
-                    CGRectMake(s->color[0], s->color[1], s->color[2], s->color[3]), (uint32_t)s->args[4], s->args[5]);
+                    CGRectMake(s->color[0], s->color[1], s->color[2], s->color[3]), (uint32_t)s->args[4], s->args[5], shader);
             } else {
-                prepared = !mask && display.resourceContent ? display.resourceContent(resource,identity,instance,frame,resource == LoomMacResourceText ? ((s->flags >> 8) & 1) | ((s->flags >> 10) & 30) : 0) : nil;
+                prepared = !mask && display.resourceContent ? display.resourceContent(resource,identity,instance,frame,resource == LoomMacResourceText ? ((s->flags >> 8) & 1) | ((s->flags >> 10) & 30) : 0, shader) : nil;
             }
             CALayer *content = [prepared isKindOfClass:CALayer.class] ? prepared : nil;
-            NSString *name = nil;
-            if (!prepared) {
-                name = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+            NSString *name = isShader ? @"shader" : nil;
+            if (!prepared && !isShader) {
+                BOOL label = !display.resourceContent && resource == LoomMacResourceText && (s->flags & (64 | 128));
+                name = label ? @"" : [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
                 BOOL picture = !display.resourceContent && (resource == LoomMacResourcePicture || resource == LoomMacResourceMedia);
-                BOOL rich = !display.resourceContent && resource == LoomMacResourceText && (s->flags & 64);
-                if ((picture || rich || (resource == LoomMacResourcePicture && instance == UINT32_MAX && [name hasPrefix:@"swipe:"])) && display.resourceLayer) {
-                    BOOL checkmark = resource == LoomMacResourcePicture && (s->flags & 128);
-                    prepared = display.resourceLayer(resource,identity,instance,name,frame,checkmark);
-                    if (checkmark && prepared) {
+                BOOL surface = !display.resourceContent && (resource == LoomMacResourceGlass || resource == LoomMacResourceGlassGroup || resource == LoomMacResourceControl);
+                if ((surface || picture || label || (resource == LoomMacResourcePicture && instance == UINT32_MAX && [name hasPrefix:@"swipe:"])) && display.resourceLayer) {
+                    BOOL paint = (label || resource == LoomMacResourcePicture) && (s->flags & 128);
+                    prepared = display.resourceLayer(resource,identity,instance,name ?: @"",frame,paint,label ? ((s->flags >> 8) & 1) | ((s->flags >> 10) & 30) : 0);
+                    if ((surface || label) && !prepared) return false;
+                    if (paint && prepared) {
                         setObj(display->_prepared, identifier, prepared);
                         return true;
                     }
@@ -2417,8 +2421,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
             if (content && s->kind == shaderGroup) {
                 CALayer *source = display.shaderSource ? display.shaderSource(content) : nil;
                 if (!source || source == content) {
-                    if (!name) name = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
-                    display->_fallbackReason = [NSString stringWithFormat:@"Missing shader input for %@",name];
+                    display->_fallbackReason = [NSString stringWithFormat:@"Missing shader input for instance %u",instance];
                     return false;
                 }
                 if (!display->_preparedSources) display->_preparedSources = CFDictionaryCreateMutable(NULL, 8, NULL, &kCFTypeDictionaryValueCallBacks);

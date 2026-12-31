@@ -70,12 +70,12 @@ public final class Request {
 }
 
 public final class Ticket {
-    package var provider: AnyObject?
-    package var pending: Bool { finish != nil }
+    package var provider: LoomImageRequest?
+    package var pending: Bool { !attached && finish != nil }
     fileprivate let request: MediaRequest
-    fileprivate var finish: ((Media?) -> Bool)?
+    fileprivate var finish: ((Media?, LoomPixelImage?, Bool) -> Bool)?
     fileprivate var sent = false, attached = false
-    fileprivate init(_ request: MediaRequest, _ finish: @escaping (Media?) -> Bool) {
+    fileprivate init(_ request: MediaRequest, _ finish: @escaping (Media?, LoomPixelImage?, Bool) -> Bool) {
         self.request = request; self.finish = finish
     }
 }
@@ -225,6 +225,19 @@ public final class Page {
         }
     }
 
+    package func deliver(_ ticket: Ticket, picture: LoomPixelImage?, animated: Bool) {
+        guard let finish = ticket.finish, session != nil else { return }
+        if let picture {
+            guard picture.width > 0, picture.height > 0, picture.width <= LoomRuntimeLimits.bitmapPixels / picture.height,
+                  picture.bytesPerRow > 0, picture.bytesPerRow <= 4 * LoomRuntimeLimits.bitmapPixels / picture.height else {
+                try? deliver(ticket, result: .failure(PageFailure(.invalid, .deliver)))
+                return
+            }
+        }
+        _ = finish(nil, picture, animated)
+        if picture != nil, !ticket.attached { ticket.attached = true; checkReady() }
+    }
+
     public func deliver(_ ticket: Ticket, result: Result<Media, PageFailure>) throws {
         _ = try current(.deliver)
         guard tickets[ObjectIdentifier(ticket)] === ticket, let finish = ticket.finish else { throw PageFailure(.stale, .deliver, ticket: ticket) }
@@ -234,11 +247,11 @@ public final class Page {
         ticket.finish = nil
         switch result {
         case let .failure(error):
-            _ = finish(nil)
+            _ = finish(nil, nil, false)
             events?.failed(self, failure: PageFailure(error.reason, .deliver, ticket: ticket))
         case let .success(media):
-            guard media.fits(ticket.request), finish(media) else {
-                _ = finish(nil)
+            guard media.fits(ticket.request), finish(media, nil, false) else {
+                _ = finish(nil, nil, false)
                 let failure = PageFailure(.invalid, .deliver, ticket: ticket)
                 events?.failed(self, failure: failure)
                 throw failure
@@ -293,7 +306,7 @@ public final class Page {
         }
     }
 
-    package func media(_ source: String, request: MediaRequest, finish: @escaping (Media?) -> Bool) -> () -> Void {
+    package func media(_ source: String, request: MediaRequest, finish: @escaping (Media?, LoomPixelImage?, Bool) -> Bool) -> () -> Void {
         let ticket = Ticket(request, finish)
         tickets[ObjectIdentifier(ticket)] = ticket
         DispatchQueue.main.async { [weak self] in
@@ -302,6 +315,11 @@ public final class Page {
             self.events?.mediaNeeded(self, ticket: ticket, source: source, request: request)
         }
         return { [weak self] in self?.release(ticket) }
+    }
+
+    package func replacePictures() {
+        presented = false
+        for ticket in tickets.values { release(ticket) }
     }
 
     private func release(_ ticket: Ticket) {

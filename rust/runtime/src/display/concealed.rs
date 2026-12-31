@@ -27,7 +27,7 @@ impl Concealed {
     }
 
     #[inline(always)]
-    pub(super) fn holds(&self, e: u32) -> bool {
+    pub(crate) fn holds(&self, e: u32) -> bool {
         !self.hidden.is_empty() && self.hidden.contains(&e)
     }
 

@@ -6,6 +6,7 @@ const PAGE: [f64; 2] = [400., 900.];
 const TEXTS: [u32; 6] = [0, 8, 10, 14, 22, 23];
 
 static ASKED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static LETTERS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 extern "C" fn changed() {}
 
@@ -20,12 +21,19 @@ extern "C" fn app(page: u64, kind: u32, request: u64, length: usize) {
         }
         return;
     }
+    let letters = LETTERS.lock().unwrap().clone();
+    if kind == 10 && !letters.is_empty() {
+        let packet = [&b"LPI1"[..], &letters].concat();
+        assert!(loom_bridge::loom_page_answer(request, packet.as_ptr(), packet.len()));
+        return;
+    }
     answer(page, kind, request, length);
 }
 
 fn opened(source: &str, fonts: Vec<u8>) -> Page {
     crate::desktop::fonts::loom_host_on_fonts(changed);
     ASKED.lock().unwrap().clear();
+    LETTERS.lock().unwrap().clear();
     placed(Page::shown(PAGE, test_page::open_with(source, &[], fonts, app, &["drawsTexts"])))
 }
 
@@ -237,6 +245,42 @@ fn the_titles_of_segments_are_measured_where_they_are_drawn() {
     let page = opened(r#"VStack { Segments(titles: ["One", "Two hundred"], selected: 0) Text("Below") }"#, vec![0]);
     assert!(!places(&page).is_empty());
     assert_eq!(asked_texts(), 0);
+}
+
+#[test]
+fn a_double_click_takes_one_word_where_words_have_no_spaces_between_them() {
+    let _guard = exclusive();
+    for (shown, words) in [
+        ("我们明天去北京大学图书馆看书", &["我们", "明天", "去", "北京", "大学", "图书", "馆", "看书"][..]),
+        ("新しい写真を送ってください", &["新しい", "写真", "を", "送", "って", "くだ", "さい"]),
+        ("ภาษาไทยง่าย", &["ภาษา", "ไทย", "ง่าย"]),
+        ("ordinary words", &["ordinary", " ", "words"]),
+    ] {
+        let mut page = opened(&format!(r#"VStack(alignment: .leading) {{ Text("{shown}").selectable() }}"#), vec![0]);
+        let [x, y, width, height] = places(&page)[0];
+        let letter = width / shown.chars().count() as f64;
+        let parts = shown.char_indices().enumerate().map(|(index, (at, c))| {
+            let left = letter * index as f64;
+            list(&[int(at as i64), int((at + c.len_utf8()) as i64), num(left), num(left + letter), flag(false)])
+        });
+        let parts = list(&parts.collect::<Vec<_>>());
+        let line = [int(0), int(shown.len() as i64), num(0.), num(width), num(height / 2.), num(height * 0.8), num(height * 0.2), num(width), parts];
+        *LETTERS.lock().unwrap() = list(&[num(height), num(height), list(&[list(&line)])]);
+        let mut found = Vec::new();
+        for index in 0..shown.chars().count() {
+            let at = [x + letter * (index as f64 + 0.5), y + height / 2.];
+            let place = [num(at[0]), num(at[1]), int(0), flag(true)];
+            let reply = page.reply(&place, &[list(&[int(0), num(at[0]), num(at[1]), int(2)])]);
+            let start = reply.windows(4).position(|mark| mark == b"LPT1").unwrap() + 4;
+            let mut state = Reader(&reply[start..]);
+            state.text();
+            state.take(12);
+            found.push(state.text());
+            page.up(at);
+        }
+        let wanted = words.iter().flat_map(|word| word.chars().map(move |_| *word)).collect::<Vec<_>>();
+        assert_eq!(found, wanted);
+    }
 }
 
 fn lines_at_width_30(words: &str) -> (f64, f64) {

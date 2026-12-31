@@ -225,17 +225,6 @@ extension UserPreludeTests {
         XCTAssertEqual(again.resolve(id: "settings.rows", bundled: rows).1, .bundled)
     }
 
-    func testScreenLiteralsComeFromExpressionsRecordKeysAndProps() throws {
-        let document = try LoomCompiler.compile("""
-        let routes = ["settings.rows": "rows", "other": "x"]
-        state on = false
-        state next = ""
-        VStack { Text("pay.sheet")
-        Text(routes[next] ?? "").onTap { next = "settings.main" } }
-        """, trust: .app)
-        XCTAssertEqual(Set(LoomUserPrelude.screenLiterals(in: document)), ["pay.sheet", "settings.main", "settings.rows"])
-    }
-
     func testPreludeTextsHashOnceAndPackWithoutChangingTheirText() throws {
         let text = String(repeating: prelude + "\n", count: 400)
         let packed = LoomPreludeText(text)

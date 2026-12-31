@@ -186,20 +186,6 @@ final class ScrollFrameCommitTests: LoomUITestCase {
         XCTAssertEqual(probe.committedMarks, 3)
     }
 
-    func testPrefetchQueuedBeforeFramesStartWaitsForTheNextFrame() throws {
-        let (view, _) = try makeView(rows: 400) { ProbeRow() }
-        view.runtime.set("rowHeight", .int(40))
-        view.updateNow()
-        XCTAssertTrue(view.hasPendingPrefetch)
-        let passes = view.metrics.idlePasses
-        LoomFrameCommit.beginFrames()
-        defer { LoomFrameCommit.endFrames() }
-        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
-        XCTAssertEqual(view.metrics.idlePasses, passes)
-        LoomFrameCommit.frame {}
-        XCTAssertEqual(view.metrics.idlePasses, passes + 1)
-    }
-
     func testUpdateWithHostedViewsCommitsOnceWithTheRunLoop() throws {
         let probe = CommitProbe()
         var probing = false

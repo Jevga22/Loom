@@ -44,8 +44,8 @@ public final class LoomPicture {
 }
 
 public extension LoomPictureDrawing {
-    func render() -> LoomPicture? {
-        LoomSoftwarePicture(self, grid: { LoomPixelGrid($0) }).map { LoomPicture($0, scale: scale, isHighQuality: isHighQuality) }
+    func render(corners: LoomImageOptions? = nil) -> LoomPicture? {
+        LoomSoftwarePicture(self, corners: corners, grid: { LoomPixelGrid($0) }).map { LoomPicture($0, scale: scale, isHighQuality: isHighQuality) }
     }
 
     func image(adjusting pixels: (_ pixels: inout [UInt8], _ width: Int, _ height: Int, _ bytesPerRow: Int) -> Void) -> LoomPixelImage? {

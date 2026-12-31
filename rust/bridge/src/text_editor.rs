@@ -3,7 +3,7 @@
 use crate::{LoomBridgeAnswer, bytes, keep, with};
 use loom_render::text::editor::{
     Attachment, Cell, Edge, Editor, Font, Given, Hit, Layout, ParagraphStyle, Room, Rules, Selection,
-    Place, Settings, Style, Styled, Typing, Words,
+    Place, Settings, Style, Styled, Typing, Underline, Words,
 };
 use loom_runtime::{controls::{Point, text_checking::{self, Span}}, model::Frame};
 use std::{
@@ -171,6 +171,20 @@ impl Input<'_> {
         })
     }
 
+    fn mark_op(&mut self) -> Option<MarkOp> {
+        match self.take()? {
+            [0] => Some(MarkOp::ClearUnderlines),
+            [1] => Some(MarkOp::Underline(self.range()?, Underline::Marked)),
+            [2] => Some(MarkOp::Underline(self.range()?, Underline::Clause)),
+            [3] => Some(MarkOp::Ink(
+                self.range()?,
+                self.some(|i| Some([i.number()?, i.number()?, i.number()?, i.number()?]))?,
+            )),
+            [4] => Some(MarkOp::Edit(self.range()?, self.count()?)),
+            _ => None,
+        }
+    }
+
     fn end<T>(&self, value: T) -> Option<T> {
         self.0.is_empty().then_some(value)
     }
@@ -217,6 +231,13 @@ impl Output {
     }
 }
 
+enum MarkOp {
+    ClearUnderlines,
+    Underline(Range<usize>, Underline),
+    Ink(Range<usize>, Option<[f64; 4]>),
+    Edit(Range<usize>, usize),
+}
+
 struct State {
     range: Range<usize>,
     units: Vec<u16>,
@@ -224,6 +245,7 @@ struct State {
     settings: Settings,
     typing: Typing,
     given: Option<(Frame, Frame, Vec<Given>)>,
+    marks: Vec<MarkOp>,
 }
 
 impl State {
@@ -245,16 +267,18 @@ impl State {
         let caret_width = input.number()?;
         let heights = input.some(Input::point)?;
         let given = input.some(|input| Some((input.frame()?, input.frame()?, input.list(Input::line)?)))?;
+        let marks = input.list(Input::mark_op)?;
         let typing = Typing {
             height: heights.map_or_else(|| Layout::typed_height(&style.font), |heights| heights.x),
             line_height: heights.map_or_else(|| Layout::typed_height(plain), |heights| heights.y),
             style,
             caret_width,
         };
-        input.end(Self { range, units, runs, settings, typing, given })
+        input.end(Self { range, units, runs, settings, typing, given, marks })
     }
 
-    fn apply(self, layout: &mut Layout) -> Option<()> {
+    fn apply(self, editor: &mut Editor) -> Option<()> {
+        let layout = &mut editor.layout;
         let length = self.runs.iter().try_fold(0, |all: usize, run| all.checked_add(run.0))?;
         if self.range.end > layout.text().len() || length != self.units.len() {
             return None;
@@ -266,6 +290,18 @@ impl State {
         layout.typing = self.typing;
         if let Some((used, extra, lines)) = self.given {
             layout.give(used, extra, &lines);
+        }
+        for mark in self.marks {
+            match mark {
+                MarkOp::ClearUnderlines => editor.underlines.clear_all(),
+                MarkOp::Underline(range, kind) => editor.underlines.set(range, kind),
+                MarkOp::Ink(range, Some(color)) => editor.inks.set(range, color),
+                MarkOp::Ink(range, None) => editor.inks.clear(range),
+                MarkOp::Edit(range, inserted) => {
+                    editor.underlines.edit(range.clone(), inserted);
+                    editor.inks.edit(range, inserted);
+                }
+            }
         }
         Some(())
     }
@@ -288,8 +324,11 @@ pub fn open(previous: u64, _: &[u8]) -> LoomBridgeAnswer {
     if previous != 0 {
         edit(previous, |old| {
             editor.marks = std::mem::take(&mut old.marks);
+            editor.checking = std::mem::take(&mut old.checking);
             editor.corrections = std::mem::take(&mut old.corrections);
             editor.wheel = std::mem::take(&mut old.wheel);
+            editor.underlines = old.underlines.clone();
+            editor.inks = old.inks.clone();
         });
     }
     keep(|_: &Kept| 0, || Some(Mutex::new(editor)))
@@ -340,12 +379,27 @@ pub fn corrected(id: u64, token: u64, range: Range<usize>) {
 pub struct Mark {
     state: isize,
     spelling: Span,
+    has_skipped: bool,
 }
 
 pub fn mark(id: u64, index: isize) -> Mark {
     edit(id, |editor| {
         let (_, state) = editor.marks.at(index).unwrap_or_default();
-        Mark { state, spelling: editor.marks.misspelling(index).unwrap_or_default() }
+        Mark {
+            state,
+            spelling: editor.marks.misspelling(index).unwrap_or_default(),
+            has_skipped: editor.checking.skipped.is_some(),
+        }
+    })
+}
+
+pub fn typed_range(id: u64, caret: usize) -> Span {
+    edit(id, |editor| {
+        editor
+            .layout
+            .text()
+            .typed_range(caret)
+            .map_or(Span::default(), |range| Span::new(range.start as isize, range.len() as isize))
     })
 }
 
@@ -376,8 +430,8 @@ pub fn spelling_frames(id: u64, x: f64, y: f64) -> LoomBridgeAnswer {
 
 pub fn lay(id: u64, input: &[u8]) -> LoomBridgeAnswer {
     answer(id, |editor, output| {
+        State::read(&mut Input(input))?.apply(editor)?;
         let layout = &mut editor.layout;
-        State::read(&mut Input(input))?.apply(layout)?;
         output.some(layout.used(), Output::frame);
         output.frame(layout.last_empty_line());
         output.number(layout.typing.height);
@@ -385,6 +439,11 @@ pub fn lay(id: u64, input: &[u8]) -> LoomBridgeAnswer {
             output.count(at);
             output.frame(line);
             output.point(glyph);
+        });
+        output.flag(!editor.underlines.is_empty() || !editor.inks.is_empty());
+        output.list(editor.underlines.runs().iter(), |output, (range, kind)| {
+            output.range(range);
+            output.flag(*kind == Underline::Clause);
         });
         Some(())
     })
@@ -445,27 +504,13 @@ pub fn frames(id: u64, input: &[u8]) -> LoomBridgeAnswer {
         let picture = if input.0.is_empty() {
             None
         } else {
-            use loom_render::text::editor::Underline;
             let area = input.frame()?;
             let scale = input.number()?;
-            let mut end = 0;
-            let marks = input.list(|input| {
-                let mark = input.range()?;
-                if mark.start < end || mark.end > range.end {
-                    return None;
-                }
-                end = mark.end;
-                let kind = if input.flag()? {
-                    Underline::Clause
-                } else {
-                    Underline::Marked
-                };
-                Some((mark, kind))
-            })?;
+            let showing = input.some(Input::range)?;
             if scale <= 0. || range != (0..editor.layout.text().len()) {
                 return None;
             }
-            input.end(Some((area, scale, marks)))?
+            input.end(Some((area, scale, showing)))?
         };
         let layout = &mut editor.layout;
         if range.end > layout.text().len() {
@@ -485,8 +530,15 @@ pub fn frames(id: u64, input: &[u8]) -> LoomBridgeAnswer {
             output.list(layout.turned(&part.row).iter(), Output::range);
         });
         output.list(layout.bands(&range).into_iter(), Output::frame);
-        if let Some((area, scale, marks)) = picture {
-            let (letters, fills) = layout.picture_frames(area, scale, &marks)?;
+        if let Some((area, scale, showing)) = picture {
+            let (underlines, inks) = editor.shown_marks(showing);
+            let (letters, fills) = editor.layout.picture_frames(area, scale, &underlines)?;
+            output.list(inks.into_iter(), |output, (range, rgba)| {
+                output.range(&range);
+                for channel in rgba {
+                    output.number(channel);
+                }
+            });
             output.list(letters.into_iter(), |output, (range, origin, token)| {
                 output.range(&range);
                 output.point(origin);

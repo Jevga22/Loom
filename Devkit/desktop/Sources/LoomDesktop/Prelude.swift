@@ -15,7 +15,6 @@ struct Prelude {
     let source: Source
     var text: String { source.text }
     let libraries: LoomLibraries
-    let withoutDialogs: LoomLibraries
     let nativeControls: Set<NodeKind>
 
     private static let lock = NSLock()
@@ -38,7 +37,6 @@ struct Prelude {
         guard let file else {
             source = .none
             libraries = .standard
-            withoutDialogs = .standard
             nativeControls = []
             return
         }
@@ -58,7 +56,7 @@ struct Prelude {
         let whole = families.isEmpty || LoomPreludeBundle(core) != nil ? core
             : LoomPreludeBundle(core: core + "\n" + (try Self.forwarding(contracts)), families: families).text
         source = Source(Self.expand(whole))
-        withoutDialogs = try Self.registry(declarations)
+        let withoutDialogs = try Self.registry(declarations)
         libraries = declarations == nil ? withoutDialogs : Self.withDialogs(withoutDialogs)
         nativeControls = declarations != nil ? [.textField] : []
     }

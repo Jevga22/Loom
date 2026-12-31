@@ -304,4 +304,25 @@ final class NativeControlStageTests: OpenStageTestCase {
         XCTAssertEqual(inside.shakes, 0)
         XCTAssertFalse(view.window?.focusTarget === inside.field)
     }
+
+    func testAHostedViewIsNotPicturedOnceItsProtectionIsAsked() throws {
+        for content in ["TextField(\"Name\", text: $name)", "Media(\"video\")"] {
+            for (own, around) in [("", ""), (".preventsCapture(secret)", ""), ("", ".preventsCapture(secret)")] {
+                let input = Input(), note = "\(content)\(own) in a view\(around)"
+                let (view, _) = try show("""
+                state secret = false
+                state name = "Hosted"
+                ZStack { \(content).frame(width: 200, height: 40)\(own).id("name") }\(around)
+                """, context(hosted: input))
+                view.media = { _, _ in input }
+                view.updateNow()
+                draw()
+                let anchor = try XCTUnwrap(InteractionContentAnchor(region: { .init(view: input.field, rect: input.field.bounds) }).resolve(), note)
+                XCTAssertNotNil(anchor.transitionImage(), note)
+                view.set("secret", .bool(true))
+                XCTAssertTrue(input.field.superview === view, note)
+                XCTAssertEqual(anchor.transitionImage() != nil, own + around == "", note)
+            }
+        }
+    }
 }

@@ -427,7 +427,6 @@ public final class Images {
             return loom_host_page_borrowed_picture(picture.id, picture.scale, template, isHosted, picture.isLent,
                                                    leaving?.id ?? 0, leaving?.scale ?? 1, leaving?.arrival ?? 0)
         }
-        if let id = painter?.artworks[name] { return loom_page_artwork(id, size.width, size.height) }
         if name == "\u{1f}wallpaper" {
             if let painter { return painter.themeWallpaperPicture().map { borrowed(HostPicture(id: $0)) } ?? LoomPageImage() }
             if let known = themePictures[name] { return known.map { borrowed(HostPicture(id: $0.picture.id)) } ?? LoomPageImage() }

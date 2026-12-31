@@ -829,17 +829,14 @@ final class LayerScrollPhysicsTests: VisibleWindowTestCase {
 
     func testAGlideFindsTheTextOfTheRowsItCreatesAlreadyShaped() throws {
         let (view, _) = try makeHistory()
-        view.waitForTextWarming()
         try flick(view, speed: 12000)
         let warmed = view.textSystem.warmed
         var shaped = 0
         for _ in 0..<240 where (view.layerScrollMotion.gliding != nil) {
-            view.waitForTextWarming()
             let before = view.textSystem.mainLayouts
             advance(view)
             shaped += view.textSystem.mainLayouts - before
         }
-        view.waitForTextWarming()
         XCTAssertGreaterThan(view.textSystem.warmed, warmed, "the glide went beyond the rows that were shaped before it")
         XCTAssertEqual(shaped, 0, "a glide shaped the text of a new row on the main thread")
     }
@@ -848,11 +845,9 @@ final class LayerScrollPhysicsTests: VisibleWindowTestCase {
         let (view, _) = try makeHistory()
         try flick(view, speed: 12000)
         for _ in 0..<900 where (view.layerScrollMotion.gliding != nil) { advance(view) }
-        view.waitForTextWarming()
         let warmed = view.textSystem.warmed, shaped = view.textSystem.mainLayouts
         try flick(view, speed: -6000)
         for _ in 0..<900 where (view.layerScrollMotion.gliding != nil) { advance(view) }
-        view.waitForTextWarming()
         XCTAssertEqual(view.textSystem.warmed, warmed)
         XCTAssertEqual(view.textSystem.mainLayouts, shaped)
     }
@@ -1031,7 +1026,6 @@ final class LayerScrollPhysicsTests: VisibleWindowTestCase {
             try flick(view, speed: 6000)
             for step in 0..<30 where (view.layerScrollMotion.gliding != nil) {
                 if step == 10 {
-                    view.waitForTextWarming()
                     change(view)
                     view.updateNow()
                 }
@@ -1047,7 +1041,6 @@ final class LayerScrollPhysicsTests: VisibleWindowTestCase {
         let (view, _) = try makeHistory(names: false)
         try flick(view, speed: 6000)
         advance(view, frames: 2)
-        view.waitForTextWarming()
         TextRasterizer.shared.waitForPending()
         change(view)
         let list = try XCTUnwrap(view.runtime.lazyForEaches.first), rows = list.children.count, drawn = TextRasterizer.shared.rendered

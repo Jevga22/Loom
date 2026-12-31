@@ -91,15 +91,4 @@ final class ShaderPassTests: XCTestCase {
             _ = try shot("MetalView(\"halves\", passes: [[\"blur\": 100], [\"shader\": \"mirror\", \"scale\": 0.125], [\"blur\": [0, 5]]]).frame(width: \(width), height: \(height))")
         }
     }
-
-    func testPassPointerInjectsBeyondExplicitArgs() throws {
-        let stage = try PaintStage(Self.shaders + "\nMetalView(\"halves\", passes: [[\"shader\": \"swap\", \"pointer\": 2]]).frame(width: 40, height: 20)", CGSize(width: 40, height: 20), paper: .clear, trust: .app)
-        stage.frame(0)
-        var passes = try XCTUnwrap(LoomShaderPass.list(stage.session.runtime.root.style.shader.fields?["passes"] ?? .null, trusted: true) {
-            LoomShaderArguments.packScalars($0, limit: LoomShaderArguments.unlimited) { _ in .zero }
-        })
-        XCTAssertEqual(passes.first?.args.count, LoomShaderArguments.scalarCount)
-        XCTAssertTrue(LoomShaderPass.inject(SIMD4(0.5, -0.5, 1, 0), into: &passes))
-        XCTAssertEqual(LoomShaderArguments.unpack(passes[0].args)[2], SIMD4(0.5, -0.5, 1, 0))
-    }
 }

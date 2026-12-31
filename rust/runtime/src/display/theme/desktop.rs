@@ -1,4 +1,5 @@
 use super::{Theme, unpacked};
+use std::borrow::Cow;
 
 const COLORS: &[(&str, u32, u32)] = &[
     ("highlight", 0xf0f0f3ff, 0x323236ff),
@@ -58,14 +59,15 @@ const DERIVED: &[(&str, &str)] = &[
 
 impl Theme {
     pub fn with_desktop_defaults(mut self) -> Self {
+        self.tokens.reserve(COLORS.len() + DERIVED.len());
         for &(name, day, night) in COLORS {
             self.tokens
-                .entry(name.into())
+                .entry(Cow::Borrowed(name))
                 .or_insert_with(|| unpacked(if self.dark { night } else { day }));
         }
         for &(name, source) in DERIVED {
             if let Some(&color) = self.tokens.get(source) {
-                self.tokens.entry(name.into()).or_insert(color);
+                self.tokens.entry(Cow::Borrowed(name)).or_insert(color);
             }
         }
         self

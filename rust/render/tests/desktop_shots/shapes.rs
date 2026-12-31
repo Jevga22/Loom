@@ -1,4 +1,9 @@
-use crate::{desktop_input::Screen, picture::Picture, pointer::surface};
+use crate::{
+    desktop_input::{Screen, at},
+    picture::Picture,
+    pointer::surface,
+};
+use loom_runtime::session::Input;
 
 const EVEN_ODD: &str = r#", fillRule: "evenOdd""#;
 const FLAT: &str = "M10 40 H70";
@@ -23,7 +28,7 @@ fn a_click_follows_the_fractional_frame() {
 }
 
 fn guarded(screen: &Screen) -> bool {
-    screen.page.snapshot().unwrap().display.drawing().unwrap().guarded
+    screen.page.snapshot().unwrap().display.drawing().is_some_and(|drawing| drawing.guarded)
 }
 
 #[test]
@@ -44,6 +49,59 @@ fn hidden_protected_views_do_not_raise_the_shield_but_visible_children_do() {
         }.frame(width: 200, height: 200, alignment: .topLeading)
     "#;
     assert!(guarded(&Screen::open(moved_back, surface(200., 200.))));
+}
+
+#[test]
+fn the_shield_follows_the_state_beside_scrolled_and_turned_views() {
+    let mut screen = Screen::open(
+        "state secret = false\nZStack { Rect().fill(.red).frame(width: 40, height: 40).preventsCapture(secret) }",
+        surface(200., 200.),
+    );
+    for (time, secret) in [(0., false), (1., true), (2., false)] {
+        screen.now = time;
+        screen.set("secret", Input::Bool(secret));
+        screen.frame();
+        assert_eq!(guarded(&screen), secret, "{time}");
+    }
+    let mut screen = Screen::open(
+        r#"state angle = 0.0
+        state opacity = 1.0
+        ZStack {
+            ScrollView(.horizontal) { Rect().frame(width: 400, height: 40) }.id("first").frame(width: 120, height: 40)
+            ZStack {
+                ScrollView(.horizontal) { Rect().frame(width: 400, height: 40).preventsCapture() }.id("second").frame(width: 120, height: 40)
+            }.rotation(angle).opacity(opacity)
+            Rect().frame(width: 10, height: 10)
+        }"#,
+        surface(200., 200.),
+    );
+    for (index, angle) in [0., 30., 0., 0.].into_iter().enumerate() {
+        screen.now = index as f64 + 1.;
+        screen.set("angle", Input::Double(angle));
+        screen.set("opacity", Input::Double(if index == 1 || index == 2 { 0.6 } else { 1. }));
+        screen.frame();
+        assert!(guarded(&screen), "{index}");
+    }
+}
+
+#[test]
+fn a_protected_row_counts_while_it_is_in_view() {
+    let mut screen = Screen::open(
+        r#"ScrollView {
+            VStack(spacing: 0) {
+                Rect().fill(.blue).frame(width: 200, height: 600)
+                Rect().fill(.red).frame(width: 200, height: 100).preventsCapture()
+            }
+        }.frame(width: 200, height: 200)"#,
+        surface(200., 200.),
+    );
+    assert!(!guarded(&screen));
+    for (time, dy, protected) in [(1., -500., true), (2., 500., false)] {
+        screen.scroll(at(100., 100.), 0., dy, true);
+        screen.now = time;
+        screen.frame();
+        assert_eq!(guarded(&screen), protected, "{dy}");
+    }
 }
 
 fn masked(mask: &str, modifiers: &str, scale: f32, depth: usize) -> Picture {

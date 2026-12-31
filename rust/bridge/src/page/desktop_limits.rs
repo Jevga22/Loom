@@ -41,8 +41,11 @@ fn an_untrusted_timeline_of_sixty_seconds_ends_at_ten_seconds() {
 fn an_untrusted_timeline_stops_after_a_hundred_repeats() {
     let (mut limited, mut free) = pair(r#".keyframes(opacity: [1, 0.5], duration: 1, curve: "linear", repeat: 1000)"#);
     assert!(limited.draw(99.5, &[]).is_some());
-    assert_eq!(limited.draw(101., &[]), None);
-    assert!(free.draw(101., &[]).is_some());
+    assert!(limited.played(99.5).is_none(), "a loop with an end stays with the page");
+    assert_eq!(limited.drawn_until(101., &[]), None);
+    assert!(limited.played(101.).is_none());
+    assert!(free.drawn_until(101., &[]).is_some());
+    assert!(free.played(101.).is_some());
 }
 
 #[test]

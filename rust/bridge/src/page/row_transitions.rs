@@ -942,8 +942,11 @@ fn preparing_a_row_outside_the_viewport_does_not_wake_its_page() {
             let wake = page.draw((i + 1) as f64 / 90., &[]);
             assert_eq!(page.offset("scroll"), y);
             if y == 210. {
-                assert!(wake.is_some(), "{view}");
+                assert!(page.due().is_some_and(|wait| wait <= 1. / 60.), "{view}");
+                assert_eq!(page.played(page.time).is_some(), view.starts_with("Rect"), "{view}");
             } else {
+                assert!(page.played(page.time).is_none(), "{view}");
+                assert!(page.due().is_none_or(|wait| wait > 0.5), "{view}: only the scroll bar waits");
                 idle.push(wake);
             }
         }
@@ -965,8 +968,9 @@ fn a_fixed_offset_moves_the_entire_cycle_out_of_view() {
         }.fillWidth().fillHeight()
     "##);
     for (i, x) in [500, 0, -500, 0].into_iter().enumerate() {
-        let wake = page.draw(i as f64, &[("x", Input::Int(x))]);
+        let wake = page.drawn_until(i as f64, &[("x", Input::Int(x))]);
         assert_eq!(wake.is_some(), x == 0);
+        assert_eq!(page.played(i as f64).is_some(), x == 0);
     }
 }
 

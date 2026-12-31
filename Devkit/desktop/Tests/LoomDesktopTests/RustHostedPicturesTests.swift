@@ -49,7 +49,7 @@ final class RustHostedPicturesTests: DesktopStageTestCase {
             _ = inner.scroll(CGPoint(x: 20, y: 40), dx: 0, dy: -45, precise: true)
             draw()
             all += try pictures()
-            XCTAssertEqual(inner.drawsRustPage, rust, inner.hostedRefusal?.reason ?? inner.fallbackReason ?? "")
+            XCTAssertEqual(inner.drawsRustPage, rust, inner.fallbackReason ?? "")
             return all
         }
         let swift = try take(rust: false), rust = try take(rust: true)

@@ -11,10 +11,6 @@ public enum LoomBuiltinModules {
 
     public static var hostSource: String { LoomHostModules.source }
 
-    public static func isBuiltin(_ path: String) -> Bool {
-        path.hasPrefix("loom:") || LoomHostModules.text(path) != nil
-    }
-
     public static func text(_ path: String) -> String? {
         if let host = LoomHostModules.text(path) { return host }
         guard names.contains(path) else { return nil }

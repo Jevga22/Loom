@@ -14,7 +14,6 @@ final class HostModuleTests: XCTestCase {
         """#)
         XCTAssertTrue(runtime.handle("run", []))
         XCTAssertEqual(runtime.value(of: "output"), .string("Hi, Ann"))
-        XCTAssertTrue(LoomBuiltinModules.isBuiltin("probehost:greeting"))
         XCTAssertTrue(LoomBuiltinModules.hostNames.contains("probehost:greeting"))
     }
 

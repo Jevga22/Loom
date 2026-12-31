@@ -49,7 +49,7 @@ fn state(range: Range<usize>, text: &str, width: f64) -> Packet {
 }
 
 fn typed(packet: Packet) -> Vec<u8> {
-    packet.counts(&[0, 0]).numbers(&[1.]).flags(&[false, false]).0.0
+    packet.counts(&[0, 0]).numbers(&[1.]).flags(&[false, false]).counts(&[0]).0.0
 }
 
 pub(crate) fn opened(text: &str, width: f64) -> u64 {
@@ -134,6 +134,8 @@ fn a_change_answers_with_the_places_of_the_text() {
     assert_eq!((empty.y, empty.height), (40., 20.));
     assert_eq!(answer.number(), Some(20.));
     assert_eq!(answer.list(|_| Some(())), Some(vec![]));
+    assert_eq!(answer.flag(), Some(false));
+    assert_eq!(answer.list(|_| Some(())), Some(vec![]));
     assert_eq!(answer.end(()), Some(()));
 }
 
@@ -155,6 +157,8 @@ fn a_text_brings_the_rules_of_its_lines() {
     let empty = answer.frame().unwrap();
     assert_eq!((empty.x, empty.y, empty.width), (0., 67., 40.));
     assert_eq!(answer.number(), Some(20.));
+    assert_eq!(answer.list(|_| Some(())), Some(vec![]));
+    assert_eq!(answer.flag(), Some(false));
     assert_eq!(answer.list(|_| Some(())), Some(vec![]));
     assert_eq!(answer.end(()), Some(()));
     let request = Packet::default().counts(&[0, 10]).flags(&[false]);
@@ -186,9 +190,10 @@ fn a_text_brings_the_rules_of_its_lines() {
     );
     answer.list(Input::frame).unwrap();
     assert_eq!(answer.end(()), Some(()));
-    let picture = request.numbers(&[0., 0., 40., 87., 2.]).counts(&[0]);
+    let picture = request.numbers(&[0., 0., 40., 87., 2.]).flags(&[false]);
     let reply = read(frames(id, &picture.0.0));
     let mut placed = Input(reply.strip_prefix(bytes.as_slice()).unwrap());
+    assert_eq!(placed.count(), Some(0));
     let runs = placed.list(|input| Some((input.range()?, input.point()?.x, input.flag()?)));
     assert_eq!(
         runs.unwrap(),
@@ -294,7 +299,7 @@ fn lines_given_by_the_mac_are_used_as_they_are() {
     for (at, x) in [(0, 5.), (1, 12.), (2, 33.), (3, 20.)] {
         packet = packet.counts(&[at]).numbers(&[x]);
     }
-    let bytes = read(lay(id, &packet.counts(&[1, 2, 3]).0.0));
+    let bytes = read(lay(id, &packet.counts(&[1, 2, 3, 0]).0.0));
     let mut answer = Input(&bytes);
     assert_eq!(answer.some(Input::frame).unwrap().unwrap().height, 36.);
     assert_eq!(answer.frame().unwrap().y, 21.);
@@ -307,4 +312,53 @@ fn lines_given_by_the_mac_are_used_as_they_are() {
     assert_eq!([caret(1), caret(2), caret(3)], [(12., 0., 21.), (33., 0., 21.), (20., 0., 21.)]);
     assert_eq!(caret(4), (0., 21., 17.));
     assert_eq!(hit(id, 22., 3.).index, 3);
+}
+
+#[test]
+fn typing_request_checks_the_paragraph_up_to_the_caret() {
+    let text = "one two\nthree 👍 four\n";
+    let id = opened(text, 200.);
+    assert_eq!(typed_range(id, 0), Span::default());
+    assert_eq!(typed_range(id, 3), Span::new(0, 3));
+    assert_eq!(typed_range(id, 8), Span::new(0, 8));
+    assert_eq!(typed_range(id, 16), Span::new(8, 8));
+    assert_eq!(typed_range(id, text.encode_utf16().count()), Span::new(8, text.encode_utf16().count() as isize - 8));
+    assert!(free(id));
+    let empty = opened("", 200.);
+    assert_eq!(typed_range(empty, 0), Span::default());
+    assert!(free(empty));
+}
+
+#[test]
+fn underlines_and_inks_follow_edits_and_snapshots_in_the_editor() {
+    let id = opened("abcdef", 200.);
+    let mut marks = state(0..0, "", 200.).counts(&[0, 0]).numbers(&[1.]).flags(&[false, false]).counts(&[3]);
+    marks.0.0.push(1);
+    marks = marks.counts(&[1, 5]);
+    marks.0.0.push(2);
+    marks = marks.counts(&[2, 3]);
+    marks.0.0.push(3);
+    marks = marks.counts(&[0, 6]).flags(&[true]).numbers(&[1., 0., 0., 1.]);
+    let bytes = read(lay(id, &marks.0.0));
+    let mut answer = Input(&bytes);
+    answer.some(Input::frame).unwrap();
+    answer.frame().unwrap();
+    answer.number().unwrap();
+    answer.list(|_| Some(())).unwrap();
+    assert_eq!(answer.flag(), Some(true));
+    let underlines = answer.list(|input| Some((input.range()?, input.flag()?))).unwrap();
+    assert_eq!(underlines, [(1..2, false), (2..3, true), (3..5, false)]);
+    let live = open(id, &[]).id;
+    let mut shifted = state(0..0, "abXYef", 200.).counts(&[0, 0]).numbers(&[1.]).flags(&[false, false]).counts(&[2]);
+    shifted.0.0.push(4);
+    shifted = shifted.counts(&[2, 4, 2]);
+    shifted.0.0.push(3);
+    shifted = shifted.counts(&[0, 2]).flags(&[false]);
+    read(lay(live, &shifted.0.0));
+    assert_eq!(edit(id, |e| e.underlines.runs().to_vec()), [(1..2, Underline::Marked), (2..3, Underline::Clause), (3..5, Underline::Marked)]);
+    assert_eq!(edit(live, |e| e.underlines.runs().to_vec()), [(1..2, Underline::Marked), (4..5, Underline::Marked)]);
+    assert_eq!(edit(id, |e| e.inks.runs().to_vec()), [(0..6, [1., 0., 0., 1.])]);
+    assert_eq!(edit(live, |e| e.inks.runs().to_vec()), [(4..6, [1., 0., 0., 1.])]);
+    assert_eq!(edit(live, |e| e.shown_marks(Some(1..5))), (vec![(1..2, Underline::Marked), (4..5, Underline::Marked)], vec![(0..1, [0., 0., 0., 0.]), (4..5, [1., 0., 0., 1.]), (5..6, [0., 0., 0., 0.])]));
+    assert!(free(live) && free(id));
 }

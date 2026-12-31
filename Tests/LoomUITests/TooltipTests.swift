@@ -133,11 +133,6 @@ final class TooltipTests: LoomUITestCase {
         view.renderMargins = (100, 250)
         let scroll = try XCTUnwrap(view.firstScroll())
         view.scroll(scroll, by: 120)
-        let deadline = Date().addingTimeInterval(5)
-        while view.hasPendingPrefetch && Date() < deadline {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
-        }
-        XCTAssertFalse(view.hasPendingPrefetch)
         let renders = view.renderer.renders
         let previous = try XCTUnwrap(region(view, "row 4"))
 

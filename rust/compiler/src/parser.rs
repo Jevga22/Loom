@@ -112,6 +112,15 @@ pub struct Parser {
     pub(crate) found_unclosed_brace: bool,
     collect_warnings: bool,
     warnings: Vec<CompileError>,
+    labels: BTreeMap<u64, ArgumentLabel>,
+    bound_names: BTreeSet<String>,
+}
+
+struct ArgumentLabel {
+    function: String,
+    index: usize,
+    label: String,
+    loc: Location,
 }
 
 fn is_named(name: &str) -> bool {
@@ -175,6 +184,8 @@ impl Parser {
             found_unclosed_brace: false,
             collect_warnings: false,
             warnings: Vec::new(),
+            labels: BTreeMap::new(),
+            bound_names: BTreeSet::new(),
         }
     }
 
@@ -338,6 +349,40 @@ impl Parser {
         }
     }
 
+    fn note_label(&mut self, function: &str, index: usize) {
+        if !self.collect_warnings || !self.is_symbol_at(":", 1) {
+            return;
+        }
+        let Some(label) = self.current_ident().map(str::to_owned) else { return };
+        let loc = self.loc();
+        self.labels.insert(loc.offset, ArgumentLabel { function: function.to_owned(), index, label, loc });
+    }
+
+    fn check_labels(&mut self, f: &FileAst) {
+        for ArgumentLabel { function, index, label, loc } in std::mem::take(&mut self.labels).into_values() {
+            if self.bound_names.contains(&function) {
+                continue;
+            }
+            let params = match f.functions.iter().find(|g| g.name == function) {
+                Some(pure) => &pure.params,
+                None => match f.action_functions.get(&function) {
+                    Some(action) => &action.params,
+                    None => continue,
+                },
+            };
+            if let Some(parameter) = params.get(index)
+                && *parameter != label
+            {
+                let mut warning = Self::error_at(
+                    format!("{function} takes its arguments by position, so {label}: gives the value of {parameter}"),
+                    loc,
+                );
+                warning.strict = true;
+                self.warnings.push(warning);
+            }
+        }
+    }
+
     fn take_label(&mut self) -> Option<String> {
         let label = if self.is_symbol_at(":", 1) { self.take_ident(0) } else { None };
         if label.is_some() {
@@ -370,6 +415,7 @@ impl Parser {
             f.functions.retain(|function| function_names.remove(&function.name));
             f.functions.reverse();
         }
+        self.check_labels(&f);
         f.spans = std::mem::take(&mut self.spans);
         Ok(f)
     }
@@ -567,6 +613,7 @@ impl Parser {
                 while !self.is_symbol(")") {
                     let at = self.loc();
                     let parameter = self.ident()?;
+                    self.bound_names.insert(parameter.clone());
                     if self.is_symbol(":") {
                         self.next();
                         annotations.insert(parameter.clone(), self.type_name()?);
@@ -653,6 +700,7 @@ impl Parser {
                 return Err(Self::error_at(format!("duplicate parameter {parameter}"), at));
             }
             params.push(parameter.clone());
+            self.bound_names.insert(parameter.clone());
             if self.is_symbol(":") {
                 self.next();
                 annotations.insert(parameter, self.type_name()?);
@@ -982,6 +1030,9 @@ impl Parser {
         }
         self.next();
         let item = self.ident()?;
+        if inline {
+            self.bound_names.insert(item.clone());
+        }
         let mut index = None;
         if self.is_symbol(",") {
             self.next();
@@ -1020,6 +1071,12 @@ impl Parser {
             self.next();
         }
         let body = if self.is_symbol("{") { Some(self.view_block()?) } else { None };
+        if body.is_some() {
+            self.bound_names.extend(arguments.iter().filter_map(|a| match a {
+                Expr::Ident(parameter, _) => Some(parameter.clone()),
+                _ => None,
+            }));
+        }
         Ok(View::Slot(name, arguments, body, l))
     }
 
@@ -1028,6 +1085,7 @@ impl Parser {
         self.next();
         let l = self.loc();
         let name = self.ident()?;
+        self.bound_names.insert(name.clone());
         let mut declared = None;
         if self.is_symbol(":") {
             self.next();
@@ -1126,10 +1184,11 @@ impl Parser {
         Ok(self.finished_list(out))
     }
 
-    fn call_args(&mut self) -> Result<Vec<Expr>> {
+    fn call_args(&mut self, function: &str, receivers: usize) -> Result<Vec<Expr>> {
         self.expect("(")?;
         let mut args = Vec::new();
         while !self.is_symbol(")") {
+            self.note_label(function, args.len() + receivers);
             self.skip_label();
             args.push(self.expr()?);
             self.comma_or(")")?;
@@ -1155,7 +1214,7 @@ impl Parser {
         }
         if let Some(name) = self.current_ident().filter(|_| self.is_symbol_at("(", 1)).map(str::to_owned) {
             self.next();
-            let args = self.call_args()?;
+            let args = self.call_args(&name, 0)?;
             return Ok((name, args, timeout));
         }
         Err(self.error("expected a function call after await"))
@@ -1360,6 +1419,7 @@ impl Parser {
         let mutable = self.is_ident("var");
         self.next();
         let name = self.ident()?;
+        self.bound_names.insert(name.clone());
         let mut declared = None;
         if self.is_symbol(":") {
             self.next();
@@ -1389,7 +1449,7 @@ impl Parser {
     fn mutation(&mut self, l: Location) -> Result<Stmt> {
         let name = self.ident()?;
         if self.is_symbol("(") {
-            let args = self.call_args()?;
+            let args = self.call_args(&name, 0)?;
             return Ok(Stmt::CallAction { name, args, loc: l });
         }
         let mut awaited = Vec::new();
@@ -1615,7 +1675,7 @@ impl Parser {
                     let call_location = self.loc();
                     self.next();
                     let mut args = vec![e];
-                    args.extend(self.call_args()?);
+                    args.extend(self.call_args(&f, 1)?);
                     e = Expr::Call(f, args, call_location);
                 } else {
                     self.next();
@@ -1766,6 +1826,7 @@ impl Parser {
     #[inline(never)]
     fn single_lambda(&mut self, l: Location) -> Result<Expr> {
         let name = self.ident()?;
+        self.bound_names.insert(name.clone());
         self.next();
         Ok(Expr::Lambda(vec![name], Box::new(self.expr()?), l))
     }
@@ -1782,6 +1843,7 @@ impl Parser {
         }
         self.next();
         self.next();
+        self.bound_names.extend(params.iter().cloned());
         Ok(Expr::Lambda(params, Box::new(self.expr()?), l))
     }
 
@@ -1805,6 +1867,7 @@ impl Parser {
         let mut args = Vec::new();
         let mut labels = Vec::new();
         while !self.is_symbol(")") {
+            self.note_label(&name, args.len());
             labels.push(self.take_label());
             args.push(self.expr()?);
             self.comma_or(")")?;
@@ -2010,6 +2073,8 @@ impl Parser {
                 }
                 self.warnings.append(&mut lexer.warnings);
                 self.warnings.append(&mut sub.warnings);
+                self.labels.append(&mut sub.labels);
+                self.bound_names.append(&mut sub.bound_names);
                 self.environment_slots = sub.environment_slots;
                 code.clear();
                 in_code = false;

@@ -24,37 +24,16 @@ public final class LoomPickedImages: LoomImageSource {
         return name
     }
 
-    public func image(_ name: String) -> LoomPixelImage? {
-        images.first(where: { $0.name == name })?.image
-    }
+    public func image(_ name: String) -> LoomPixelImage? { images.first { $0.name == name }?.image }
+    public func remove(_ name: String) { images.removeAll { $0.name == name } }
+    public func removeAll() { images.removeAll() }
 
-    public func remove(_ name: String) {
-        images.removeAll(where: { $0.name == name })
-    }
-
-    public func removeAll() {
-        images.removeAll()
-    }
-
-    private func owns(_ name: String) -> Bool {
-        name.hasPrefix(LoomPickedImages.prefix)
-    }
-
-    public func handles(_ name: String) -> Bool {
-        owns(name) || fallback?.handles(name) == true
-    }
-
-    public func appliesTransforms(_ name: String) -> Bool {
-        !owns(name) && fallback?.appliesTransforms(name) == true
-    }
-
-    public func drawsRowThumbInWindowSpace(_ name: String) -> Bool {
-        !owns(name) && fallback?.drawsRowThumbInWindowSpace(name) == true
-    }
-
-    public func contentIdentity(_ name: String) -> String {
-        owns(name) ? name : fallback?.contentIdentity(name) ?? name
-    }
+    private func owns(_ name: String) -> Bool { name.hasPrefix(Self.prefix) }
+    public func handles(_ name: String) -> Bool { owns(name) || fallback?.handles(name) == true }
+    public func appliesTransforms(_ name: String) -> Bool { !owns(name) && fallback?.appliesTransforms(name) == true }
+    public func drawsRowThumbInWindowSpace(_ name: String) -> Bool { !owns(name) && fallback?.drawsRowThumbInWindowSpace(name) == true }
+    public func contentIdentity(_ name: String) -> String { owns(name) ? name : fallback?.contentIdentity(name) ?? name }
+    public func inlineMedia(_ id: String, size: CGSize, tint: LoomColor) -> LoomInlineMedia? { fallback?.inlineMedia(id, size: size, tint: tint) }
 
     public func thumbnailImage(_ name: String, size: CGSize, scale: CGFloat) -> LoomPixelImage? {
         owns(name) ? nil : fallback?.thumbnailImage(name, size: size, scale: scale)
@@ -64,30 +43,18 @@ public final class LoomPickedImages: LoomImageSource {
         owns(name) ? image(name) != nil : fallback?.hasReadyImage(name, size: size, scale: scale, options: options) == true
     }
 
-    public func inlineMedia(_ id: String, size: CGSize, tint: LoomColor) -> LoomInlineMedia? {
-        fallback?.inlineMedia(id, size: size, tint: tint)
-    }
-
     public func imageSize(_ name: String, scale: CGFloat) -> CGSize? {
-        if owns(name) {
-            return image(name)?.pointSize(scale: max(1, scale))
-        }
-        return fallback?.imageSize(name, scale: scale)
+        owns(name) ? image(name)?.pointSize(scale: max(1, scale)) : fallback?.imageSize(name, scale: scale)
     }
 
     public func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
-        if owns(name) {
-            update(image(name), false)
-            return nil
-        }
-        return fallback?.loadImage(name, size: size, scale: scale, update: update)
+        guard owns(name) else { return fallback?.loadImage(name, size: size, scale: scale, update: update) }
+        update(image(name), false)
+        return nil
     }
 
     public func loadImage(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
-        if owns(name) {
-            update(image(name), false)
-            return nil
-        }
+        if owns(name) { update(image(name), false); return nil }
         guard let fallback else { return nil }
         return fallback.appliesTransforms(name) ? fallback.loadImage(name, size: size, scale: scale, options: options, update: update) : fallback.loadImage(name, size: size, scale: scale, update: update)
     }

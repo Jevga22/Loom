@@ -742,6 +742,54 @@ fn preview(folder: &Path, source: &str, mut drawn: impl FnMut(PageSnapshot<'_, '
 }
 
 #[test]
+fn previews_returns_the_component_sheet_inline() {
+    let folder = support::Folder::new();
+    fs::write(
+        folder.join("profile.json"),
+        r#"{"name":"Test","libraries":[],"prelude":"prelude.loom","contracts":"contracts.json"}"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("prelude.loom"),
+        r#"component Badge(label = "New") { Text(label).id("badge") }"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("contracts.json"),
+        r#"{"Badge":{"family":"test","version":1,"summary":"Badge","parameters":["label"],"sample":"label: \"Live\""}}"#,
+    )
+    .unwrap();
+    let args = [
+        "@Badge",
+        r#"[{"theme":"both","width":80,"height":40}]"#,
+        "--profile",
+        folder.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    let mut host = Host::default();
+    let report = command_with_host(&args, |shot| {
+        shot.preview_raster(&mut host, |surface, _| {
+            PictureLayer::covering(Frame {
+                width: f64::from(surface.width * surface.scale),
+                height: f64::from(surface.height * surface.scale),
+                ..Frame::default()
+            })
+            .map_err(|error| format!("{error:?}"))
+        })
+    })
+    .unwrap();
+    let report = json::read(report.as_bytes(), json::NODE_LIMIT, json::DEPTH_LIMIT, true).unwrap();
+    assert_eq!(report.field("variants").as_list().unwrap().len(), 2);
+    assert_eq!(report.field("png"), &Value::Null);
+    let encoded = report.field("images").as_list().unwrap()[0].string("base64").unwrap();
+    let png = loom_wire_bytes::decode_base64(encoded.as_bytes()).unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    let size = |offset| i64::from(u32::from_be_bytes(png[offset..offset + 4].try_into().unwrap()));
+    assert_eq!(report.integer("width"), Some(size(16)));
+    assert_eq!(report.integer("height"), Some(size(20)));
+}
+
+#[test]
 fn previews_find_the_pictures_beside_the_page() {
     let folder = support::Folder::new();
     fs::create_dir(folder.join("media")).unwrap();

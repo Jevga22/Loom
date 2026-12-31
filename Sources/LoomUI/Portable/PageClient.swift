@@ -329,28 +329,42 @@ public extension LoomView {
         return (viewRect(fromProjection: frame), viewRect(fromProjection: visible))
     }
 
+}
+
+public extension LoomPageView {
+    internal var rowSession: LoomRustSession? {
+        #if os(macOS) && !LOOM_PORTABLE
+        if let direct = self as? LoomMacPageView { return direct.session }
+        #endif
+        return (self as? LoomView)?.runtime
+    }
+
     func revealRow(_ key: String, within scope: String, topInset: CGFloat, direction: Int? = nil, previous: String? = nil) {
-        guard var reader = presentedPage?.observe([.string("keyboardRow"), .string(scope), .string(key), .double(topInset), direction.map(Value.int) ?? .null, previous.map(Value.string) ?? .null]),
-              let y = reader.double(), reader.isAtEnd, let owner = scrollElement(id: scope) else { return }
-        scroll(owner, toOffset: y, animated: false)
+        guard let page = (self as? LoomView)?.presentedPage ?? rowSession?.handle,
+              var reader = page.observe([.string("keyboardRow"), .string(scope), .string(key), .double(topInset), direction.map(Value.int) ?? .null, previous.map(Value.string) ?? .null]),
+              let y = reader.double(), reader.isAtEnd else { return }
+        scrollRows(in: scope, to: y, animated: false)
     }
 
     func renderedRows(presentation: Bool = false) -> [LoomRenderedRow] { rows(nil, presentation, []) }
     func visibleRows(within scope: String? = nil) -> [LoomRenderedRow] {
-        let r = projectedRect(fromView: visibleRect)
-        return rows(scope, true, [.double(r.minX), .double(r.minY), .double(r.width), .double(r.height), .double(scrollerInsets.top)])
+        let view = self as? LoomView
+        let r = view?.projectedRect(fromView: visibleRect) ?? visibleRect
+        return rows(scope, true, [.double(r.minX), .double(r.minY), .double(r.width), .double(r.height), .double(Double(view?.scrollerInsets.top ?? 0))])
     }
     func renderedRow(at point: CGPoint, within scope: String? = nil) -> LoomRenderedRow? {
-        let p = projectedPoint(fromView: point)
+        let p = (self as? LoomView)?.projectedPoint(fromView: point) ?? point
         return rows(scope, true, [.double(p.x), .double(p.y)]).first
     }
     private func rows(_ scope: String?, _ presentation: Bool, _ filter: [Value]) -> [LoomRenderedRow] {
-        let slide = presentation ? pageSlide : (.null, 0)
-        guard var reader = presentedPage?.observe([.string("renderedRows"), scope.map(Value.string) ?? .null, slide.0, .double(slide.1)] + filter) else { return [] }
+        let view = self as? LoomView
+        let slide = presentation ? view?.pageSlide ?? (.null, 0) : (.null, 0)
+        guard let page = view?.presentedPage ?? rowSession?.handle,
+              var reader = page.observe([.string("renderedRows"), scope.map(Value.string) ?? .null, slide.0, .double(slide.1)] + filter) else { return [] }
         var rows: [LoomRenderedRow] = []
         while !reader.isAtEnd {
             guard let node = reader.count().flatMap(Int32.init(exactly:)), let index = reader.count(), let key = reader.value(), let rect = reader.rect() else { return [] }
-            rows.append(LoomRenderedRow(node: node, index: index, key: key, rect: viewRect(fromProjection: rect)))
+            rows.append(LoomRenderedRow(node: node, index: index, key: key, rect: view?.viewRect(fromProjection: rect) ?? rect))
         }
         return rows
     }

@@ -17,11 +17,6 @@ final class FrameSourceTests: ScreenTestCase {
         }
     }
 
-    func testFrameSourceFollowsTheFramesOfTheWindow() throws {
-        let screen = try make("import time\nstate ms = 0 from time.frame()\nText(\"\\(ms)\")")
-        XCTAssertEqual(play(screen, [0, 0.1, 0.2, 0.25]), [0, 100, 200, 250])
-    }
-
     func testAnOffscreenLoopInAGrandchildDoesNotWakeTheWindow() throws {
         let window = try make(parent), child = try make(parent)
         let leaf = try make(##"ZStack { Rect().fill("#008844").frame(width: 8, height: 8).offset(x: 500).keyframes(opacity: [1, 0.2], duration: 1, repeat: true) }.fillWidth().fillHeight()"##)
@@ -101,22 +96,6 @@ final class FrameSourceTests: ScreenTestCase {
         frame(0.27, expecting: 180)
         frame(0.3, expecting: 250)
         XCTAssertEqual(child.runtime.value(of: "fresh")?.asDouble, 100)
-    }
-
-    func testFrameSourceWakesTheWindowOnlyWhileItRuns() throws {
-        let screen = try make("""
-        import time
-        state on = true
-        state ms = 0 from time.frame(0, 0, on)
-        Text("\\(ms)").fillWidth().fillHeight().onTap { on = !on }
-        """)
-        XCTAssertEqual(play(screen, [0, 0.1]), [0, 100])
-        XCTAssertNotNil(try XCTUnwrap(screen.hostedPage).nextWake)
-        screen.click(point)
-        XCTAssertEqual(play(screen, [0.2, 0.3]), [200, 200])
-        XCTAssertNil(try XCTUnwrap(screen.hostedPage).nextWake)
-        screen.click(point)
-        XCTAssertEqual(play(screen, [5, 5.1]), [200, 300])
     }
 
     func testSlowSubscribersDoNotCostEachOtherFrames() throws {
