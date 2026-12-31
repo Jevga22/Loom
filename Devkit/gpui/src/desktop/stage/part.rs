@@ -471,10 +471,6 @@ impl Stage {
         Vec::with_capacity(capacity)
     }
 
-    pub(super) fn part_count(&self) -> usize {
-        self.parts.drawn.len()
-    }
-
     pub(super) fn can_play(&self) -> bool {
         self.can_play_in(!self.keeps_groups())
     }

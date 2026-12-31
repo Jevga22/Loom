@@ -83,19 +83,20 @@ impl Sweep {
     }
 
     fn put(&self, time: f64, by: gpui::Point<gpui::Pixels>) -> bool {
-        let strips = self.strips(self.band(time), 1., [f64::from(by.x), f64::from(by.y)]);
-        stage(|s| strips.into_iter().all(|(strip, share)| {
+        self.strips(self.band(time), 1., [0.; 2]).into_iter().all(|(strip, share)| {
             let [x, y, w, h] = placement(strip);
-            let strip = host::rect(x, y, w, h);
-            self.record.items.iter().all(|item| {
-                let clip = (item.clip + by).intersect(&strip);
-                if clip.is_empty() { return true; }
+            host::loom_clip_push(x + f32::from(by.x), y + f32::from(by.y), w, h);
+            let is_shown = stage(|s| self.record.items.iter().all(|item| {
+                let bounds = host::layer::drawn(item).map(|area| area + by);
+                let Some(clip) = s.visible_clip(bounds) else { return true };
                 let Ok(mut shape) = super::exit_groups::copy_shape(&item.shape, &self.record, &mut s.frame, 0, by, s.scale) else { return false };
                 let is_faded = super::exit_groups::adjust_opacity(&mut shape, &mut s.frame.stops, share);
                 s.frame.items.push(host::Item { clip, shape, curve: item.curve });
                 is_faded
-            })
-        }))
+            }));
+            host::loom_clip_pop();
+            is_shown
+        })
     }
 }
 
@@ -3256,13 +3257,13 @@ impl Painter<'_> {
         bounds: Frame,
         operand: &MaskOperand,
     ) -> Result<(), Error> {
-        let band = self
+        let sampled = self
             .scene
             .mask_bands
             .iter()
             .find(|(group, _)| *group as usize + 1 == body.start)
-            .map(|(_, band)| *band)
-            .or_else(|| operand.at(bounds.width, 0.));
+            .map(|(_, band)| *band);
+        let band = sampled.or_else(|| operand.at(bounds.width, 0.));
         let (Some(band), true) = (band, canvas.t.straight()) else {
             return self.opened(batch, owner, body, canvas);
         };
@@ -3284,7 +3285,7 @@ impl Painter<'_> {
         let count = || stage(|s| s.frame.items.len());
         let scene = self.scene;
         let sources = &scene.exits.sources;
-        if self.played_sweep(batch, owner, body.clone(), canvas, &sweep)? { return Ok(()); }
+        if sampled.is_some() && self.played_sweep(batch, owner, body.clone(), canvas, &sweep)? { return Ok(()); }
         let leaves = batch.hosted_depth == 0 && sources.iter().any(|source| source.start < body.start && body.end <= source.end);
         let mut record = None;
         if leaves || sources.iter().any(|source| body.contains(&source.start)) {
@@ -3325,25 +3326,36 @@ impl Painter<'_> {
         Ok(())
     }
 
+    fn stands_still(&self, at: usize, canvas: Canvas) -> bool {
+        let command = self.scene.commands[at];
+        let is_plain = match command.step {
+            Step::Content(Op::Text { .. }) => self.layout.is_none_or(|layout| !layout.morphs_text(command.element)),
+            Step::Fill { color, .. } => color[3] * canvas.alpha == 1.,
+            _ => false,
+        };
+        is_plain && self.scene.playing_at(at).is_none() && self.scene.loop_at(at).is_none() && self.scene.scroller_at(at).is_none()
+    }
+
     fn played_sweep(&mut self, batch: &mut Batch<'_>, owner: u32, body: std::ops::Range<usize>, canvas: Canvas, sweep: &Sweep) -> Result<bool, Error> {
-        let state = |s: &mut host::Stage| (s.can_play(), s.part_count(), s.frame.cycles.len(), s.frame.arcs.len());
-        let (before, start, clip) = stage(|s| (state(s), s.frame.items.len(), s.clips.last().copied()));
+        let (can_play, start, clip) = stage(|s| (s.can_play(), s.frame.items.len(), s.clips.last().copied()));
+        #[cfg(test)]
+        let can_play = can_play && !host::cycle::REFUSES.get();
         let mut sweep = Sweep { is_wide: false, area: sweep.whole(sweep.area), ..sweep.clone() };
         let area = RoundedRect::pixels(BoxShape { frame: sweep.area, ..Default::default() }, stage(|s| f64::from(s.scale))).rect;
         let is_uncut = !batch.keeps_wholes || batch.clips[..batch.depth].iter().all(|clip| !clip.reaches(area) || clip.holds(area));
-        let is_free = before.0 && is_uncut && !canvas.mixing && batch.blend.is_none()
-            && !self.scene.exits.sources.iter().any(|source| source.start < body.end && body.start < source.end);
+        let is_free = can_play && is_uncut && !batch.has_edge && !canvas.mixing && batch.blend.is_none()
+            && !self.scene.exits.sources.iter().any(|source| source.start < body.end && body.start < source.end)
+            && !self.scene.swaps().iter().any(|swap| (swap.range.start as usize) < body.end && body.start < (swap.range.start + swap.range.count) as usize)
+            && body.clone().all(|at| self.stands_still(at, canvas));
         let mut record = None;
         if is_free {
-            let (departing, joined) = (self.departing.clone(), self.joined.clone());
             super::exit_groups::keep(batch, |batch| {
                 self.opened(batch, owner, body, canvas)?;
-                let is_plain = |item: &host::Item| matches!(item.shape, host::Shape::Text(..) | host::Shape::Quad(..) | host::Shape::Path(..) | host::Shape::Shadow(..));
-                let is_still = stage(|s| state(s) == before && s.frame.items[start..].iter().all(is_plain));
+                let is_plain = |item: &host::Item| Some(item.clip) == clip && matches!(item.shape, host::Shape::Text(..) | host::Shape::Quad(..));
+                let is_still = stage(|s| s.frame.items[start..].iter().all(is_plain));
                 record = is_still.then(|| super::swap_groups::copied(start..stage(|s| s.frame.items.len()))).flatten();
                 Ok(())
             })?;
-            (self.departing, self.joined) = (departing, joined);
         }
         let (Some(record), Some(clip)) = (record, clip) else {
             batch.is_refused.set(true);
