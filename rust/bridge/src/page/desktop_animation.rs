@@ -1514,6 +1514,11 @@ fn a_view_moves_to_its_match_beside_a_light_the_window_plays() {
         r##"Rect().gradient(type: "shimmer", colors: ["#dddddd", "#ffffff"]).frame(width: 60, height: 20)"##,
     ];
     for light in lights {
+        let mut alone = Stage::ready(&format!("ZStack(alignment: .topLeading) {{ {light} }}.fillWidth().fillHeight()"));
+        for time in [1., 1.3, 2.5] {
+            alone.draw(time, &[]);
+            assert_eq!(alone.page(|live| live.page.schedule_without(true)), (false, f64::INFINITY), "{light} alone at {time}");
+        }
         let mut stage = Stage::ready(&format!(r##"state on = false
             ZStack(alignment: .topLeading) {{
                 {light}
