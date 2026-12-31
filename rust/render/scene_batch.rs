@@ -192,6 +192,11 @@ impl ParticleStep {
                 let between = self.between && loom_render::clip::off_grid(canvas.t.bounds(shell.frame), stage(|s| f64::from(s.scale)));
                 solid(batch, canvas, shell, color, between)?;
             }
+            (Step::Shade { shell, .. }, _) => {
+                let (gradient, stops) = leaf.shade.as_ref().ok_or(Error::Geometry)?;
+                let between = self.between && loom_render::clip::off_grid(canvas.t.bounds(shell.frame), stage(|s| f64::from(s.scale)));
+                shade(batch, canvas, shell, between, *gradient, stops)?;
+            }
             (Step::Path { frame, fill, even_odd, stroke, .. }, Some(text)) => {
                 with_path(drawing::Outline::Text(&text), [0.; 2], frame, false, |place, verbs, points| {
                     let (t, scale) = (place.then(canvas.t), canvas.t.magnitude());
@@ -604,6 +609,68 @@ fn linear(batch: &mut Batch<'_>, canvas: Canvas, shape: BoxShape, angle: f64, st
         return Ok(());
     }
     list(batch, canvas, DisplayList { commands: &[Draw::Quad(0)], quads: &[quad], stops, ..Default::default() }, 1.)
+}
+
+fn shade(batch: &mut Batch<'_>, canvas: Canvas, shell: Shell, between: bool, gradient: GradientShape, source: &[(f64, Rgba)]) -> Result<(), Error> {
+    let faded = if matches!(gradient, GradientShape::Radial { .. }) {
+        1.
+    } else {
+        canvas.alpha
+    };
+    let stops: Vec<_> = source
+        .iter()
+        .map(|&(at, color)| ColorStop {
+            at: at as f32,
+            color: packed(color, faded),
+        })
+        .collect();
+    let range = TableRange {
+        start: 0,
+        count: stops.len() as u32,
+    };
+    let shape = shape(shell);
+    let Frame { width, height, .. } = shape.frame;
+    if stops.is_empty() || width <= 0. || height <= 0. {
+        return Ok(());
+    }
+    let picture = |angle: f64, center, radius| GradientPicture {
+        shape,
+        gradient: Gradient {
+            angle: angle as f32,
+            stops: range,
+        },
+        center,
+        radius,
+    };
+    let picture = match gradient {
+        GradientShape::Linear { angle } => return linear(batch, canvas, shape, angle, &stops, between),
+        GradientShape::Radial { center, radius } => {
+            if radius.iter().any(|r| *r <= 0.) {
+                return Ok(());
+            }
+            picture(
+                0.,
+                [center[0] / width, center[1] / height],
+                Some([radius[0] / width, radius[1] / height]),
+            )
+        }
+        GradientShape::Conic { center, angle } => picture(angle, center, None),
+    };
+    list(
+        batch,
+        canvas,
+        DisplayList {
+            commands: &[Draw::GradientPicture(0)],
+            gradients: &[picture],
+            stops: &stops,
+            ..Default::default()
+        },
+        if picture.radius.is_some() {
+            canvas.alpha
+        } else {
+            1.
+        },
+    )
 }
 
 fn fill(batch: &mut Batch<'_>, canvas: Canvas, shape: BoxShape, color: Rgba) -> Result<(), Error> {
@@ -1158,7 +1225,7 @@ impl Painter<'_> {
                         drawing::Playing::Particles(_) => batch.depth == 0 || !batch.keeps_wholes,
                         drawing::Playing::Shimmer(shimmer) => batch.depth == 0 || !batch.keeps_wholes || uncut(shimmer.shell().frame),
                         drawing::Playing::Leaf(leaf) => canvas.refused.is_none()
-                            && (!between && matches!(leaf.step, Step::Fill { .. }) || uncut(leaf.reach())),
+                            && (!between && matches!(leaf.step, Step::Fill { .. } | Step::Shade { .. }) || uncut(leaf.reach())),
                     } && batch.blend.is_none()
                     && self.mixed_fill.as_ref().is_none_or(|(own, _)| *own != command.element);
                 if let Some((first, clip)) = stage(|s| {
@@ -3706,65 +3773,7 @@ impl Painter<'_> {
         let scene = self.scene;
         let gradient = scene.gradients.get(gradient as usize).ok_or(Error::Index)?;
         let source = gradient.stops.slice(&scene.stops).ok_or(Error::Index)?;
-        let faded = if matches!(gradient.shape, GradientShape::Radial { .. }) {
-            1.
-        } else {
-            canvas.alpha
-        };
-        let stops: Vec<_> = source
-            .iter()
-            .map(|&(at, color)| ColorStop {
-                at: at as f32,
-                color: packed(color, faded),
-            })
-            .collect();
-        let range = TableRange {
-            start: 0,
-            count: stops.len() as u32,
-        };
-        let shape = shape(shell);
-        let Frame { width, height, .. } = shape.frame;
-        if stops.is_empty() || width <= 0. || height <= 0. {
-            return Ok(());
-        }
-        let picture = |angle: f64, center, radius| GradientPicture {
-            shape,
-            gradient: Gradient {
-                angle: angle as f32,
-                stops: range,
-            },
-            center,
-            radius,
-        };
-        let picture = match gradient.shape {
-            GradientShape::Linear { angle } => return linear(batch, canvas, shape, angle, &stops, between),
-            GradientShape::Radial { center, radius } => {
-                if radius.iter().any(|r| *r <= 0.) {
-                    return Ok(());
-                }
-                picture(
-                    0.,
-                    [center[0] / width, center[1] / height],
-                    Some([radius[0] / width, radius[1] / height]),
-                )
-            }
-            GradientShape::Conic { center, angle } => picture(angle, center, None),
-        };
-        list(
-            batch,
-            canvas,
-            DisplayList {
-                commands: &[Draw::GradientPicture(0)],
-                gradients: &[picture],
-                stops: &stops,
-                ..Default::default()
-            },
-            if picture.radius.is_some() {
-                canvas.alpha
-            } else {
-                1.
-            },
-        )
+        shade(batch, canvas, shell, between, gradient.shape, source)
     }
 
     fn edge(

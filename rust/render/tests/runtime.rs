@@ -4028,7 +4028,11 @@ fn a_mark_that_plays_on_its_own_shows_what_a_page_drawn_at_that_moment_shows() {
     let level = r##"Rect().fill("#ff0000").cornerRadius(1).frame(width: 2, height: 4).margin(leading: 5, top: 8)ANCHOR
         .keyframes(height: [6, 2, 10, 2, 6], duration: 3.2, repeat: true, curve: "easeOut")"##;
     let light = r##"Rect().fill("#ff0000").frame(width: 20, height: 20).keyframes(opacity: [1, 0.2], duration: 0.8, repeat: true, autoreverse: true)"##;
-    let marks = [arc, bar, jump, &level.replace("ANCHOR", ".anchor(.center)"), &level.replace("ANCHOR", ""), light];
+    let sweep = r##"Rect().frame(width: 40, height: 20).gradient(colors: ["#ffffff00", "#ffffff4d", "#ffffff00"], angle: 0)
+        .keyframes(x: [-40, 60, 60], times: [0, 0.8, 1], duration: 2, repeat: true, curves: ["easeOut", "linear"])"##;
+    let glow = r##"Circle().frame(width: 20, height: 20).gradient(type: "radial", colors: ["#ffffff", "#ff0000"]).keyframes(opacity: [1, 0.4], duration: 0.8, repeat: true, autoreverse: true)"##;
+    let dot = r##"Spacer().frame(width: 8, height: 8).background("#ff0000").cornerRadius(4).keyframes(opacity: [1, 0.3, 1], duration: 1.5, repeat: true)"##;
+    let marks = [arc, bar, jump, &level.replace("ANCHOR", ".anchor(.center)"), &level.replace("ANCHOR", ""), light, sweep, glow, dot];
     for (mark, is_mirrored) in marks.into_iter().flat_map(|mark| [(mark, false), (mark, true)]) {
         let source = format!("ZStack(alignment: .topLeading) {{ {mark} }}.fillWidth().fillHeight()");
         let bytes = compiled(&source);
@@ -4051,7 +4055,8 @@ fn a_mark_that_plays_on_its_own_shows_what_a_page_drawn_at_that_moment_shows() {
             let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
             assert!(near(shown.offset, expected.offset) && (shown.opacity - expected.opacity).abs() < 1e-9, "{source} at {now}: {shown:?} {expected:?}");
             assert_eq!((&shown.step, &shown.path), (&expected.step, &expected.path), "{source} at {now}");
-            let (Step::Fill { shell: loom_runtime::display::Shell { frame, .. }, .. } | Step::Path { frame, .. }) = shown.step else { panic!() };
+            let (Step::Fill { shell: loom_runtime::display::Shell { frame, .. }, .. } | Step::Shade { shell: loom_runtime::display::Shell { frame, .. }, .. }
+                | Step::Path { frame, .. }) = shown.step else { panic!() };
             if shown.path.is_none() {
                 let [x, y] = [frame.x + shown.offset[0], frame.y + shown.offset[1]];
                 assert!(x >= reach.x - 1e-9 && y >= reach.y - 1e-9 && x + frame.width <= reach.x + reach.width + 1e-9
@@ -4061,6 +4066,24 @@ fn a_mark_that_plays_on_its_own_shows_what_a_page_drawn_at_that_moment_shows() {
         }
         looks.dedup();
         assert!(looks.len() > 100, "{source}: {}", looks.len());
+    }
+}
+
+#[test]
+fn a_gradient_that_changes_its_size_or_its_colours_stays_with_the_page() {
+    use loom_runtime::page::Page;
+
+    let wide = r##"Rect().frame(width: 40, height: 20).gradient(colors: ["#ffffff", "#ff0000"], angle: 0)
+        .keyframes(width: [40, 60, 40], duration: 2, repeat: true)"##;
+    let tinted = r##"Rect().frame(width: 40, height: 20).gradient(colors: ["#ffffff", "#ff0000"], angle: 0)
+        .keyframes(gradientColors: [["#ffffff", "#ff0000"], ["#00ff00", "#0000ff"]], opacity: [1, 0.4], duration: 2, repeat: true)"##;
+    for mark in [wide, tinted] {
+        let bytes = compiled(&format!("ZStack(alignment: .topLeading) {{ {mark} }}.fillWidth().fillHeight()"));
+        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], beat(1.), &mut Room).unwrap();
+        let shot = page.step(&[], &[], beat(1.2), &mut Room).unwrap();
+        let scene = shot.display.drawing().unwrap();
+        assert!(scene.wake.is_some(), "{mark}");
+        assert!((0..scene.commands.len()).all(|at| scene.playing_at(at).is_none()), "{mark}");
     }
 }
 

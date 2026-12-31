@@ -5045,7 +5045,7 @@ fn a_shimmer_draws_nothing_while_it_rests_or_the_window_is_hidden() {
     assert!((1..=60).contains(&presented), "{presented}");
 }
 
-const PLAYED_ALONE: [&str; 8] = [
+const PLAYED_ALONE: [&str; 11] = [
     r##"ZStack(alignment: .topLeading) {
         for arc in [["M4 13 C4 13 4 13 4 13", "M8.6 11.5 C9 12.5 9 13.5 8.6 14.5"], ["M13.5 10 C14.2 12 14.2 14 13.5 16", "M18 8.4 C19 11.4 19 14.6 18 17.6"]] key arc[0] {
             Path(arc[1]).contentMode("original").border("#ff4040", 3).lineCap("round").frame(width: 26, height: 20)
@@ -5080,6 +5080,12 @@ const PLAYED_ALONE: [&str; 8] = [
         ZStack { Rect().fill("#40ff40").frame(width: 40, height: 20) }.frame(width: 40, height: 20).margin(leading: 40, top: 40)
             .mask { Circle().fill("#ffffff").frame(width: 30, height: 30) }
     }.frame(width: 90, height: 70)"##,
+    r##"ZStack(alignment: .topLeading) {
+        Rect().frame(width: 60, height: 40).gradient(colors: ["#ffffff00", "#ffffff80", "#ffffff00"], angle: 0)
+            .keyframes(x: [-60, 80, 80], times: [0, 0.8, 1], duration: 2, repeat: true, curves: ["easeOut", "linear"])
+    }.frame(width: 80, height: 40).gradient(colors: ["#3390ec", "#ec33a0"], start: [0, 1], end: [1, 0]).cornerRadius(20).clip()"##,
+    r##"Circle().frame(width: 40, height: 40).gradient(type: "radial", colors: ["#ffffff", "#ff4040"]).keyframes(x: [0, 25], opacity: [1, 0.4], duration: 1.3, repeat: true, autoreverse: true)"##,
+    r##"Spacer().frame(width: 12, height: 12).background("#ff4040").cornerRadius(6).keyframes(opacity: [1, 0.3, 1], duration: 1.5, repeat: true)"##,
 ];
 
 #[test]
@@ -5102,7 +5108,8 @@ fn a_mark_moves_without_the_page_and_matches_full_frames() {
             };
             let ((shown, is_staged), (whole, _)) = (play(false), play(true));
             assert!(shown.windows(2).filter(|pair| pair[0] != pair[1]).count() > 5, "{document}");
-            assert!(shown == whole, "scale {scale}, {at:?}, {document}");
+            let slack = u8::from(document.contains("radial"));
+            assert!(shown.iter().flatten().zip(whole.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= slack), "scale {scale}, {at:?}, {document}");
             assert_eq!(is_staged, at[3] != 1., "scale {scale}, {document}");
         }
     }

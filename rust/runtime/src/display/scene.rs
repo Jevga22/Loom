@@ -3410,7 +3410,7 @@ impl Traversal<'_> {
             }
             return;
         }
-        if leaf && matches!(kind, Kind::Image | Kind::Rect | Kind::Circle) && has_effects && !is_alone && !self.native_loops && !self.paints[e as usize].insets
+        if leaf && matches!(kind, Kind::Image | Kind::Rect | Kind::Circle | Kind::Spacer) && has_effects && !is_alone && !self.native_loops && !self.paints[e as usize].insets
             && self.effects.get(&e).and_then(|fx| fx.motions.as_ref()).is_some_and(|motion| {
                 motion.scrub.is_none() && motion.keyframes.as_ref().is_some_and(|keys| keys.plays_in_window(kind) || keys.plays_apart(kind))
             })
@@ -3438,7 +3438,7 @@ impl Traversal<'_> {
                         return;
                     }
                 }
-                if let Some(leaf) = shown.and_then(|shown| self.leaf_loop(e, shown, scope, into.commands.last()?.step))
+                if let Some(leaf) = shown.and_then(|shown| self.leaf_loop(e, shown, scope, into))
                     && leaf.shows(&into.commands[start..], &into.paths)
                 {
                     into.playing.push((start, into.commands.len(), Playing::Leaf(Arc::new(leaf))));
@@ -3609,12 +3609,21 @@ impl Traversal<'_> {
     }
 
     #[inline(never)]
-    fn leaf_loop(&self, e: u32, shown: Shown, scope: &Scope<'_>, step: Step) -> Option<super::LeafLoop> {
+    fn leaf_loop(&self, e: u32, shown: Shown, scope: &Scope<'_>, into: &Scene) -> Option<super::LeafLoop> {
         let node = self.layout.tree.n(e);
+        let step = into.commands.last()?.step;
         let now = scope.stage().filter(|_| self.movers.lag == 0. && self.movers.tail == 0.)?.time;
         let motion = self.movers.motions.get(&e).filter(|m| !m.has_running_tracks() && !self.movers.clocks.above(&self.layout.tree, e))?;
         let track = motion.playing().filter(|t| !t.is_paused() && t.source.plays_apart(node.kind))?;
         let anchor = self.effects.get(&e).and_then(|effects| effects.anchor);
+        let shade = match step {
+            Step::Shade { gradient, .. } => {
+                if !track.source.keeps_size() { return None; }
+                let SceneGradient { shape, stops } = into.gradients.get(gradient as usize)?;
+                Some((*shape, stops.slice(&into.stops)?.into()))
+            }
+            _ => None,
+        };
         Some(super::LeafLoop {
             track: track.clone(),
             kind: node.kind,
@@ -3626,6 +3635,7 @@ impl Traversal<'_> {
             shown,
             now,
             step,
+            shade,
         })
     }
 

@@ -2,7 +2,8 @@ use super::affine::Affine;
 use super::keyframes::{Channel, Playing as Track};
 use super::motion::{FRAME, Radii, Shown, held};
 use super::outline::PathSource;
-use super::scene::{Command, Effect, Shell, Step, UNSEEN};
+use super::Rgba;
+use super::scene::{Command, Effect, GradientShape, Shell, Step, UNSEEN};
 use crate::layout::tree::Kind;
 use crate::model::Frame;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ pub struct LeafLoop {
     pub(super) shown: Shown,
     pub(super) now: f64,
     pub step: Step,
+    pub shade: Option<(GradientShape, Box<[(f64, Rgba)]>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +78,7 @@ impl LeafLoop {
             && (pose.tx - leaf.offset[0]).abs() < UNSEEN && (pose.ty - leaf.offset[1]).abs() < UNSEEN;
         is_placed && opacity == leaf.opacity && *step == leaf.step && match (step, leaf.path) {
             (Step::Fill { .. }, None) => true,
+            (Step::Shade { .. }, None) => self.shade.is_some(),
             (Step::Path { path, fits: false, stroke, .. }, Some(shown)) => {
                 paths.get(*path as usize).and_then(PathSource::text) == Some(&shown)
                     && stroke.is_none_or(|line| line.dash.count == 0 && line.trim.is_none())
@@ -93,7 +96,7 @@ impl LeafLoop {
         let [[left, right], [top, bottom]] = [(Channel::X, 0), (Channel::Y, 1)].map(|(channel, axis)| ends(channel, self.shown.turn.offset[axis]));
         let [[_, width], [_, height]] = [ends(Channel::Width, self.rest.width), ends(Channel::Height, self.rest.height)];
         let Frame { x, y, width, height } = match self.step(Some(width), Some(height)) {
-            Step::Fill { shell, .. } => shell.frame,
+            Step::Fill { shell, .. } | Step::Shade { shell, .. } => shell.frame,
             Step::Path { frame, stroke, .. } => {
                 let line = stroke.map_or(0., |line| line.width * 5.);
                 let points = self.track.source.path.iter().flat_map(|path| &path.frames).flat_map(|path| &path.points);
