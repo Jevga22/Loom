@@ -3419,6 +3419,30 @@ fn two_badges_that_start_and_stop_together_keep_the_host_asleep() {
 }
 
 #[test]
+fn a_loading_ring_over_a_photo_turns_without_building_the_page() {
+    play_hosted(r##"ScrollView { VStack(spacing: 0, alignment: .leading) {
+        ZStack {
+            Rect().fill("#3390ec").frame(width: 120, height: 60)
+            RadialProgress("fetching", progress: 0.3).background("#00000099").color("#ffffff").frame(width: 40, height: 40)
+        }
+        Rect().fill("#20c040").frame(width: 60, height: 400)
+    } }.fillWidth().fillHeight()"##, |stand| {
+        for tick in 1..=6 { play_tick(stand, 10. + f64::from(tick) / 45.); }
+        let start = stand.painted();
+        let mut last = stand.pixels();
+        for tick in 7..=51 {
+            play_tick(stand, 10. + f64::from(tick) / 45.);
+            let pixels = stand.pixels();
+            assert!(pixels != last, "tick {tick}");
+            last = pixels;
+        }
+        assert_eq!(stand.painted(), (start.0, start.1 + 45));
+        stand.repaint();
+        assert!(stand.pixels() == last);
+    });
+}
+
+#[test]
 fn two_copies_of_one_emoji_share_the_picture_clock() {
     play_hosted(r##"ScrollView { VStack(spacing: 0, alignment: .leading) {
         Media("frames:k:loop").frame(width: 16, height: 16)
