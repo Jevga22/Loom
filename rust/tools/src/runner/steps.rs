@@ -344,7 +344,7 @@ pub fn no_reveal(id: &str) -> String {
     format!("cannot swipe #{id}: neither it nor a view around it has .reveal(…) {{ … }}")
 }
 
-pub fn swipe(id: &str, option: &str, options: Vec<&str>, disabled: bool) -> Result<(), String> {
+fn swipe(id: &str, option: &str, options: Vec<&str>, disabled: bool) -> Result<(), String> {
     if !options.iter().any(|id| loom_strings::equal(id, option)) {
         return Err(format!(
             "#{id} has no swipe action \"{option}\"; its actions: {}",
@@ -385,8 +385,40 @@ use loom_compiler::PropKey;
 use loom_runtime::{
     controls::reorder,
     layout::{page::PageLayout, tree::NIL},
+    model::Value as Runtime,
     session::{EvaluatedProperty, Session},
 };
+
+pub fn reveal(runtime: &Session<'_>, at: usize, id: &str, option: &str) -> Result<usize, String> {
+    let instances = runtime.instances();
+    let row = std::iter::successors(Some(at), |&i| instances[i].parent.map(|parent| parent as usize))
+        .find(|&i| property(runtime, i, PropKey::OnReveal).is_some_and(|p| p.action.is_some()))
+        .ok_or_else(|| no_reveal(id))?;
+    let values = runtime.values();
+    let field = |value, name: &str| {
+        let Runtime::Record(id) = value else { return None };
+        let (keys, items) = values.record(id).ok()?;
+        let at = keys.iter().position(|&key| values.string(key) == Ok(name))?;
+        items.get(at).copied()
+    };
+    let reveal = property(runtime, row, PropKey::Reveal).map_or(Runtime::Null, |p| p.value);
+    let options = ["leading", "trailing"]
+        .iter()
+        .filter_map(|side| match field(reveal, side)? {
+            Runtime::List(range) => values.list(range).ok(),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|&item| match field(item, "id")? {
+            Runtime::String(id) => values.string(id).ok(),
+            _ => None,
+        })
+        .collect();
+    let disabled = property(runtime, row, PropKey::Disabled)
+        .is_some_and(|p| runtime.values().truth(p.value).unwrap_or(false));
+    swipe(id, option, options, disabled)?;
+    Ok(row)
+}
 
 pub struct Rows<'a, 'doc> {
     pub runtime: &'a Session<'doc>,

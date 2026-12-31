@@ -138,7 +138,7 @@ fn links(string: &str, runs: &[Run]) -> Vec<Link> {
         let end = links
             .last()
             .map_or(-1, |last| (last.0[0] + last.0[1]) as isize);
-        let action = loom_span_region(run.range[0] as isize, run.range[1] as isize, end, limit);
+        let action = loom_runtime::span_storage::SpanPart { start: run.range[0] as isize, length: run.range[1] as isize }.action(end, limit);
         match links.last_mut() {
             _ if action == 0 => {}
             Some(last) if action == 2 && last.1 == *target => last.0[1] += run.range[1],
@@ -260,15 +260,15 @@ fn unterminated_link_runs_remain_literal() {
 fn plain_rich_markdown_preserves_utf16_ranges_and_text() {
     assert_eq!(rich(""), (String::new(), Vec::new()));
     assert_eq!(plain(""), (String::new(), Vec::new(), Vec::new()));
-    assert!(!loom_markdown_needs("".as_ptr(), 0, true));
+    assert!(!loom_text_tools::needs_parsing("", true));
     for (text, count) in [
         ("Plain label", 11),
         ("Cafe\u{301} 👩🏽‍💻", 13),
         ("line one\n行二", 11),
         ("left\u{0}right", 10),
     ] {
-        assert!(!text.bytes().any(|byte| loom_markdown_marker(byte)));
-        assert!(!loom_markdown_needs(text.as_ptr(), text.len(), true));
+        assert!(!text.bytes().any(loom_runtime::span_storage::marker));
+        assert!(!loom_text_tools::needs_parsing(text, true));
         let (string, runs) = rich(text);
         assert_eq!(string.as_bytes(), text.as_bytes());
         let whole = Run {
@@ -366,7 +366,7 @@ fn bold_markers_keep_unpaired_text_and_skip_empty_runs() {
     assert_eq!(string, "one two and three");
     assert_eq!(bold, [[4, 3]]);
     assert_eq!(plain("******").0, "");
-    assert!(!loom_markdown_needs("**x**".as_ptr(), 5, false));
+    assert!(!loom_text_tools::needs_parsing("**x**", false));
     assert_eq!(
         plain_marked("**x**", false),
         ("**x**".to_string(), Vec::new(), Vec::new())

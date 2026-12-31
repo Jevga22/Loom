@@ -6,7 +6,7 @@ import LoomGeometry
 extension LoomTextEditor {
     func finishTextDrag(movedAway: Bool) {
         defer { draggedRange = nil }
-        guard let range = draggedRange, loom_drop_removed(range.location, range.length, movedAway, length) else { return }
+        guard let range = draggedRange, movedAway, range.location >= 0, range.length >= 0, range.length <= length, range.location <= length - range.length else { return }
         _ = edit(.other, replacing: range, with: NSAttributedString(string: ""), checks: true)
     }
 
@@ -24,14 +24,13 @@ extension LoomTextEditor {
 
     func dropAction(at point: CGPoint, offer: LoomDropOffer? = nil, fromSelf: Bool, modifiers: LoomModifierFlags = []) -> LoomTextDropAction {
         let target = index(at: point)
-        let hover = loom_drop_hover(target, draggedRange?.location ?? -1, draggedRange?.length ?? 0, fromSelf,
-                                    offer ?? .init(), offer == nil, UInt32(truncatingIfNeeded: modifiers.rawValue))
-        guard hover.caret else { endDrag(); return .none }
+        if fromSelf, draggedRange.map({ let end = $0.location.addingReportingOverflow($0.length); return $0.location < 0 || $0.length < 0 || end.overflow || (target > $0.location && target < end.partialValue) }) ?? true { endDrag(); return .none }
         if dropCaretIndex != target {
             dropCaretIndex = target
             refreshSelection()
         }
-        return LoomTextDropAction(rawValue: hover.action) ?? .none
+        let offer = offer ?? LoomDropOffer(copy: true, move: modifiers.isDisjoint(with: [.option, .command]), generic: false)
+        return fromSelf && offer.move ? .move : offer.copy ? .copy : offer.generic ? .generic : .none
     }
 
     func drop(_ action: LoomTextDropAction, at point: CGPoint, fromSelf: Bool, text: () -> NSAttributedString? = { nil }) -> Bool {
@@ -39,20 +38,21 @@ extension LoomTextEditor {
         guard action != .none else { return false }
         unmark()
         let index = self.index(at: point), source = fromSelf ? draggedRange : nil
-        var step = loom_drop_begin(index, source?.location ?? -1, source?.length ?? 0, fromSelf, action == .move, length)
-        guard !step.finished, let inserted = source.map({ lines.text.attributedSubstring(from: $0) }) ?? text() else { return false }
+        if fromSelf { guard let source, source.location >= 0, source.length >= 0, source.length <= length, source.location <= length - source.length else { return false } }
+        guard let inserted = source.map({ lines.text.attributedSubstring(from: $0) }) ?? text() else { return false }
         if fromSelf { draggedRange = nil }
-        func apply() -> Bool {
-            while !step.finished {
-                let range = NSRange(location: step.start, length: step.length)
-                let value = step.erase ? NSAttributedString(string: "") : inserted
-                step = loom_drop_reply(step, edit(.other, replacing: range, with: value, checks: !step.restore))
+        let moving = action == .move ? source : nil, destination = moving.map { index >= NSMaxRange($0) ? index - $0.length : index } ?? index
+        let accepted = moving.map { source in
+            editAsOneStep {
+                guard edit(.other, replacing: source, with: NSAttributedString(string: ""), checks: true) else { return false }
+                if edit(.other, replacing: NSRange(location: destination, length: 0), with: inserted, checks: true) { return true }
+                _ = edit(.other, replacing: NSRange(location: source.location, length: 0), with: inserted, checks: false)
+                setSelection(source, user: false)
+                return false
             }
-            if step.restore, let source { setSelection(source, user: false) }
-            return step.accepted
-        }
-        guard step.grouped ? editAsOneStep(apply) : apply() else { return false }
-        setSelection(NSRange(location: step.destination, length: inserted.length), user: true)
+        } ?? edit(.other, replacing: NSRange(location: index, length: 0), with: inserted, checks: true)
+        guard accepted else { return false }
+        setSelection(NSRange(location: destination, length: inserted.length), user: true)
         takeFocus()
         return true
     }

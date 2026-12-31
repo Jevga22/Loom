@@ -32,11 +32,10 @@ public enum LoomVariableBlurMask {
     }
 
     public static func layout(size: CGSize, height: CGFloat, edgeSize: CGFloat, fade: Fade) -> Layout {
-        let n = loom_blur_frames(Double(size.width), Double(size.height), Double(height), Double(edgeSize), fade == .top)
-        func rect(_ r: LoomBlurRect) -> CGRect { CGRect(x: r.x, y: r.y, width: r.width, height: r.height) }
-        let gradientFrame = rect(n.gradient)
-        let inverted = fade == .top
-        return Layout(gradientFrame: gradientFrame, solidFrame: rect(n.solid),
+        let h = min(size.height, max(0, edgeSize * (size.height / max(1, height)))), inverted = fade == .top
+        let gradientFrame = CGRect(x: 0, y: inverted ? 0 : size.height - h, width: size.width, height: h)
+        let solidFrame = CGRect(x: 0, y: inverted ? h : 0, width: size.width, height: size.height - h)
+        return Layout(gradientFrame: gradientFrame, solidFrame: solidFrame,
                       gradientStart: CGPoint(x: 0, y: inverted ? gradientFrame.maxY : gradientFrame.minY),
                       gradientEnd: CGPoint(x: 0, y: inverted ? gradientFrame.minY : gradientFrame.maxY))
     }

@@ -894,7 +894,11 @@ impl PageLayout {
                 (None, Some(seen)) if self.margins.settled && !now.is_empty() => {
                     wanted_step(tree, rows, seen, &now, ahead)
                 }
-                _ => wanted(tree, rows, seen.as_ref(), before == 0, margin, ahead),
+                _ => {
+                    let waits = || now.clone().any(|row| built_row(tree, rows, row).is_some_and(|row| tree.waits_for_rows(row)));
+                    let unknown = before == 0 || tree.rows(rows).estimate == 0.0 && waits();
+                    wanted(tree, rows, seen.as_ref(), unknown, margin, ahead)
+                }
             };
             if let Some(seen) = &seen && !seen.across {
                 let travel = self.scroll_travel(seen.scroll);

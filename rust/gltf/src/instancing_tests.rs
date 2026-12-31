@@ -199,8 +199,23 @@ fn a_strip_morphs_before_the_scale_of_its_instance_and_all_triangles_count() {
     let model = decode(&bytes, Limits::UNTRUSTED).unwrap();
     let first: Vec<_> = positions(&model).iter().map(|p| p[0]).collect();
     assert_eq!(first, [1., -1.5]);
+    let corners = |(mesh, places): (_, Vec<f32>)| {
+        let places = places.as_chunks::<3>().0;
+        let same = |i: &u32| {
+            places
+                .iter()
+                .position(|p| *p == places[*i as usize])
+                .unwrap()
+        };
+        indices(mesh).iter().map(same).collect::<Vec<_>>()
+    };
     assert_eq!(
-        model.meshes().iter().map(indices).collect::<Vec<_>>(),
+        model
+            .meshes()
+            .iter()
+            .zip(positions(&model))
+            .map(corners)
+            .collect::<Vec<_>>(),
         [[0, 1, 2, 2, 1, 0], [0, 2, 1, 2, 0, 1]]
     );
     options.limits.triangles = 3;

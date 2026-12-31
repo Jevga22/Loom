@@ -226,8 +226,9 @@ fn mac_page_selection_uses_compiled_features_including_inactive_branches() {
     assert_eq!(exception("KeyEntry(text: \"1\")"), None);
     assert_eq!(exception("VStack { KeyEntry(text: \"1\")\n CodeField(count: 4) }"), Some(PrivateInput));
     assert_eq!(exception("VStack { KeyEntry(text: \"1\")\n TextField(\"\").secure() }"), Some(PrivateInput));
-    assert_eq!(exception("meta nativesFollowPaintOrder = true\nText(\"tabs\")"), Some(NativePaintOrder));
-    assert_eq!(exception("meta nativesFollowPaintOrder = false\nText(\"tabs\")"), None);
+    assert_eq!(exception("meta nativesFollowPaintOrder = true\nText(\"tabs\")"), None);
+    assert_eq!(exception("state landings = 0\nRect().flightTarget(\"send\").onFlight { landings += 1 }"), None);
+    assert_eq!(exception("Media(\"avatar\").snapshotSource(\"photo\")"), None);
     assert_eq!(exception("Button(\"Close\") {}.glass(radius: 18, interactive: true)"), None);
     assert_eq!(exception(r#"HStack { Text("Rank") }.glass(radius: 10, look: "baked")"#), None);
     assert_eq!(exception("meta host = \"Test.Host\"\nmeta containerBackground = \"card\"\nText(\"title\")"), None);

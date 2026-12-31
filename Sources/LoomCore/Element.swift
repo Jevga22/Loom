@@ -1,4 +1,3 @@
-import CLoomBridge
 import LoomGeometry
 import Foundation
 
@@ -299,12 +298,10 @@ public final class Element {
 
     func orderRealizedRows() {
         guard childStorage.count > 1 else { return }
-        let indices = childStorage.map { Int64($0.locals.last?.asInt ?? 0) }
-        var order = [Int](repeating: 0, count: indices.count)
-        if loom_style_order_rows(indices, indices.count, &order) {
-            children = order.map { childStorage[$0] }
-            forgetLayoutChildren()
-        }
+        let keys = childStorage.map { $0.locals.last?.asInt ?? 0 }
+        guard zip(keys, keys.dropFirst()).contains(where: >) else { return }
+        children = keys.indices.sorted { (keys[$0], $0) < (keys[$1], $1) }.map { childStorage[$0] }
+        forgetLayoutChildren()
     }
 
     private var storedParent: UnownedElement?

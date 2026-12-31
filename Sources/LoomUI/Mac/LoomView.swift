@@ -200,7 +200,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     var windowInputMonitor: Any?
     public weak var documentLiveScroll: Element?
     public var documentLiveScrollOffset: CGFloat = 0
-    public internal(set) var windowOverlays: [LoomWindowOverlay] = []
+    public var windowOverlays: [LoomWindowOverlay] = []
     var keyframeMirrors: [LoomKeyframeMirror] = []
     var pendingChildViews = LoomPendingChildren<LoomChildDocumentControl>()
     var frameClock: LoomFrameClock?
@@ -501,7 +501,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     let followedOpacity = LoomFollowedOpacity(), followedTargets = LoomFollowTargets()
     var followSuppressed: [ObjectIdentifier: CFTimeInterval] = [:], cubeFollowers: [ObjectIdentifier: LoomNativeControl] = [:], cubeProgress: [UInt64: CGFloat] = [:]
     private(set) var nativeStamps: [ObjectIdentifier: LoomHostedStamp] = [:]
-    var nativeSnapshots: [ObjectIdentifier: LoomNativeSnapshotState] = [:], overlayState: LoomOverlayEffects?
+    var overlayState: LoomOverlayEffects?
     public var overlayEffects: LoomOverlayEffectFactory?
     private var mediaRects: [ObjectIdentifier: CGRect] = [:]
     private(set) var followFast: [ObjectIdentifier: ObjectIdentifier] = [:]
@@ -1465,7 +1465,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 if let placed { mediaRects[id] = placed }
                 control.update(e, theme: appliedTheme, animated: !created && !holdsStill)
             }
-            if control is LoomNativeSnapshotControl { syncNativeSnapshot(control, e, id: id) }
             if let animated = control as? LoomNativeAnimatedControl { syncControlTimeline(animated, e, id: id) }
             let level = placed != nil && runtime.hasOpacity && control.followsAncestorOpacity ? rustPage?.inputLayer(e)?.mediaLevel : nil
             if !followsSlot, level != nil || created && !(control is LoomHostFramedControl) {
@@ -1564,7 +1563,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 dropFollowMirrors(n.view, live: liveNative)
                 if retained { n.view.isHidden = true } else { n.view.removeFromSuperview() }
             }
-            dropNativeSnapshot(id)
         }
         lastLiveNatives = liveNative
         nativeAppearSuppressed = false
@@ -3174,7 +3172,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         for move in moves { if let row = move.outgoing { byRow[ObjectIdentifier(row)] = move } }
         for (id, stamp) in nativeStamps {
             guard let rowID = stamp.listRow, let move = byRow[rowID], let native = natives.removeValue(forKey: id) else { continue }
-            dropNativeSnapshot(id); nativeExits.removeValue(forKey: id); forgetNativePlace(id)
+            nativeExits.removeValue(forKey: id); forgetNativePlace(id)
             if let target = move.snapshotTarget(isAttached: { (layer: CALayer) in layer.superlayer != nil }),
                let layer = native.view.layer, let host = layer.superlayer,
                let pixels = LoomCardFlip.snapshot(layer) {

@@ -3,6 +3,7 @@
 use loom_runtime::controls::{text_checking::{NOT_FOUND, Span}, text_drop};
 use loom_text_tools::LinkKinds;
 
+#[cfg(test)]
 pub fn dragged(start: isize, count: usize) -> Option<std::ops::Range<usize>> {
     let start = usize::try_from(start).ok()?;
     Some(start..start.checked_add(count)?)

@@ -26,7 +26,6 @@ class StubTestScreen: LoomTestScreen {
     func focus(on element: Element) {}
     func press(_ key: String) -> Bool { false }
     func select(_ index: Int, in element: Element) -> Bool { false }
-    func move(_ element: Element, to index: Int) -> String? { nil }
 
     func scroll(_ element: Element, by distance: Double) { session.scroll(element, by: distance) }
 }

@@ -2286,7 +2286,6 @@ final class ImageLayer: LoomLayer, LoomPostponableImage {
         }
         contents = image
         if LoomShaders.live > 0 { LoomShaders.contentsChanged() }
-        LoomNativeSnapshotState.contentsChanged()
     }
 
     static func image(for e: Element, size frame: CGSize, theme: LoomTheme, scale: CGFloat) -> CGImage? {

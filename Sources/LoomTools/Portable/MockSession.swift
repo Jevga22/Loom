@@ -74,7 +74,7 @@ public final class LoomMockSession {
                         guard let self else { return }
                         self.record(name, kind, arguments)
                         call.onCancel { [weak self] in self?.record("await.cancel", kind, [.string(name)] + arguments) }
-                        let milliseconds = loom_mock_sleep(arguments.first?.asDouble ?? 0)
+                        let raw = arguments.first?.asDouble ?? 0, milliseconds = raw.isFinite && raw > 0 ? min(raw, 3_600_000) : 0
                         guard milliseconds > 0 else { return call.reply(.bool(true)) }
                         self.schedule(milliseconds) { call.reply(.bool(true)) }
                     }

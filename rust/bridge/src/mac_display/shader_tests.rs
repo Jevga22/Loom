@@ -454,3 +454,86 @@ fn direct_mac_host_presents_shaders_without_requesting_frames_and_keeps_untruste
     assert_eq!(motion_tests::schedule(untrusted_page), (false, f64::INFINITY));
     assert!(crate::free(untrusted_display) && crate::free(untrusted_page));
 }
+
+#[test]
+fn a_landing_target_is_drawn_in_its_route_until_the_flight_ends() {
+    use loom_runtime::session::Input;
+    let document = motion_tests::test_document(r##"
+        state rows = [1]
+        state landed = 0
+        on add() { rows = [1, 2] }
+        VStack(alignment: .leading, spacing: 8) {
+            for k in rows key k {
+                Rect().fill("#336699").frame(width: 100, height: 24)
+                    .flightTarget("send", hold: 0.25)
+                    .onFlight { landed = k }
+                    .id("row\(k)")
+            }
+        }.frame(width: 200, height: 120)
+    "##);
+    let page = crate::page::host::tests::hosted_document(&document, 2);
+    let display = open_with_controls(true).id;
+    motion_tests::render(page, 200, 120);
+    assert_eq!(crate::border::loom_ca_present(display, page, 2., 0, Some(slide_tests::accept), 0.), 1);
+    let known = crate::page::query(page, &[Input::Text("flightKnown"), Input::Text("send")]).unwrap();
+    assert_eq!(known.len(), 8);
+    let row1 = u64::from_le_bytes(known[..8].try_into().unwrap());
+    let enc_list = |items: &[Vec<u8>]| {
+        let mut out = vec![6];
+        out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+        for item in items { out.extend_from_slice(item); }
+        out
+    };
+    let enc_int = |n: i64| { let mut out = vec![3]; out.extend_from_slice(&n.to_le_bytes()); out };
+    let enc_num = |n: f64| { let mut out = vec![4]; out.extend_from_slice(&n.to_le_bytes()); out };
+    let enc_str = |s: &str| { let mut out = vec![5]; out.extend_from_slice(&(s.len() as u32).to_le_bytes()); out.extend_from_slice(s.as_bytes()); out };
+    let accept_pkt = |items: &[Vec<u8>]| {
+        let mut out = b"LPS1LPI1".to_vec();
+        out.extend_from_slice(&enc_list(items));
+        let reply = step(page, Some(&out), Output::Advance);
+        assert_eq!(reply.state, crate::DONE);
+        let bytes = if reply.id != 0 {
+            let b = find::<Vec<u8>>(reply.id).unwrap().to_vec();
+            assert!(crate::free(reply.id));
+            b
+        } else {
+            Vec::new()
+        };
+        bytes
+    };
+    accept_pkt(&[enc_str("send"), enc_num(1.), enc_list(&[enc_int(1), enc_str("add"), enc_list(&[])])]);
+    motion_tests::render(page, 200, 120);
+    let rect = |r: [i64; 4]| enc_list(&r.map(enc_int));
+    let delivery = accept_pkt(&[
+        enc_str("flight"), enc_str("send"), enc_num(1.),
+        rect([10, 90, 80, 20]), rect([10, 90, 80, 20]), enc_num(8.), enc_str("loom.flight:1"),
+        enc_list(&[]), rect([0, 0, 200, 120]), enc_list(&[enc_int(row1 as i64)]), enc_num(2.),
+    ]);
+    assert!(delivery.len() >= 21);
+    let tail = &delivery[delivery.len() - 21..];
+    assert_eq!(tail[0], 3);
+    assert_eq!(u32::from_le_bytes(tail[1..5].try_into().unwrap()), 1);
+    let landed_id = u64::from_le_bytes(tail[5..13].try_into().unwrap());
+    assert_ne!(landed_id, row1);
+    motion_tests::render(page, 200, 120);
+    let route_bytes = crate::page::query(page, &[Input::Text("flightRoute"), Input::Int(landed_id as i64)]).unwrap();
+    let node = u32::from_le_bytes(route_bytes[..4].try_into().unwrap());
+    let ordinal = u32::from_le_bytes(route_bytes[4..8].try_into().unwrap());
+    assert_eq!(super::route(display, page, 0, Some((node, ordinal))), Some(()));
+    assert_eq!(crate::border::loom_ca_present(display, page, 2., 0, Some(slide_tests::accept), 0.), 1);
+    {
+        let state = find::<Mutex<Presenter>>(display).unwrap();
+        let state = state.lock().unwrap();
+        let route_root = state.previous.nodes.iter().find(|(id, _)| *id == UPPER_ROOT - 1).unwrap();
+        assert!(!route_root.1.children.is_empty());
+    }
+    assert_eq!(super::route(display, page, 0, None), Some(()));
+    assert_eq!(crate::border::loom_ca_present(display, page, 2., 0, Some(slide_tests::accept), 0.), 1);
+    {
+        let state = find::<Mutex<Presenter>>(display).unwrap();
+        let state = state.lock().unwrap();
+        assert!(state.previous.nodes.iter().all(|(id, _)| *id != UPPER_ROOT - 1));
+    }
+    assert_eq!(motion_tests::schedule(page), (false, f64::INFINITY));
+    assert!(crate::free(display) && crate::free(page));
+}

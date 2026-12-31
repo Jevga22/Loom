@@ -33,7 +33,6 @@ typedef struct { size_t count; double seconds, band; bool unfolds, morphs; } Loo
 LoomMenuGrown loom_menu_reveal(LoomMenuGrowth growth, const uint8_t *_Nonnull reveal, size_t size, LoomMenuFrame *_Nonnull frames, size_t room);
 intptr_t loom_menu_match(const uint8_t *_Nonnull rows, size_t count, uint8_t kind, intptr_t selected, bool repeated, bool plain);
 LoomBubbleFrame loom_menu_pose(double opened, double closed, double time, bool still, double radius, double width, double height);
-uint8_t loom_menu_command(uint32_t first, size_t length, uint16_t key, bool command);
 bool loom_menu_purify(const uint8_t *_Nonnull rows, size_t count, uint8_t *_Nonnull kept);
 typedef struct { size_t start, end; } LoomMenuSpan;
 LoomMenuSpan loom_menu_typed(const uint8_t *_Nonnull text, size_t count);

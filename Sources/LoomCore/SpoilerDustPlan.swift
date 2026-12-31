@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 public enum SpoilerDustPlan {
@@ -18,13 +17,14 @@ public enum SpoilerDustPlan {
     }
 
     public static func wordUpdate(for rect: CGRect) -> (wordRect: CGRect, birthRate: Float) {
-        let e = loom_dust_emitter(rect.width, rect.height)
-        return (CGRect(x: e.rect.x, y: e.rect.y, width: e.rect.width, height: e.rect.height), e.rate)
+        let w = rect.width - 4, h = rect.height - 4
+        if w < 0 || h < 0 { return (.zero, 0) }
+        return (CGRect(x: 2, y: 2, width: w, height: h), Float(Double.minimum(100_000, w * h * wordDensity)))
     }
 
     public static func attractor(for size: CGSize) -> (radius: CGFloat, falloff: CGFloat) {
-        let e = loom_dust_emitter(size.width, size.height)
-        return (CGFloat(e.radius), CGFloat(e.falloff))
+        let radius = CGFloat.maximum(size.width, size.height)
+        return (radius, radius * -0.5)
     }
 
     public static func freezeStep(

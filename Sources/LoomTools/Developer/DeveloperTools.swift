@@ -38,6 +38,4 @@ extension LoomDeveloperSession {
     func press(_ key: String) -> Bool { view.automationKey(key) }
 
     func select(_ index: Int, in element: Element) -> Bool { view.automationSelect(element, index: index) }
-
-    func move(_ element: Element, to index: Int) -> String? { view.automationMove(element, to: index) }
 }

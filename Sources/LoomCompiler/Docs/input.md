@@ -6,11 +6,11 @@ Pointer actions, feedback, key routing, focus, text input, list selection and dr
 
 ## Rules
 
-1. Action modifiers run a block: `.onTap { … }`, `.onDoubleTap`, `.onLongPress`, `.onHover`, `.onDrag`, `.onMagnify`, `.onRotate`, `.onPress`, `.onScroll`, `.onSwipe`, `.onMenu`, `.onLink`, `.onChange`, `.onDrop`. Blocks read the table values as plain names.
+1. Action modifiers run a block, as in `.onTap { … }`. Inside the block, read the values in the table below by name.
 2. The deepest view with a handler under the pointer gets the event; `.disabled(true)` turns a view's handlers off (see `disabled`).
 3. Keys go to the focused control first (Space and Return activate it, arrows move a slider), then to a focused text field, then to the document's `on key(name, modifiers)`.
 4. `on key` receives keys only when no text field has focus. Use `on fieldKey` for keys typed into fields in the app's screens and add-ons.
-5. Tab and Shift-Tab traverse buttons, tappable views, toggles, sliders and text fields in document order. Escape clears focus. Each enclosing scroll view reveals a focused button.
+5. Tab follows the [focus order](#focus). Shift-Tab goes back. Escape clears focus. Each enclosing scroll view reveals a focused button.
 6. A text field writes its binding on every edit and runs `.onChange`; Return runs its `.onTap`.
 7. Drag updates render without animation to follow the pointer. The release update animates with the view's curve.
 8. Tests drive taps, menus, keys, focus, typing, scrolling and swipes. They cannot drag, hover or drop. Put that work in a `func` or `on` handler and test it with `handle`.
@@ -360,7 +360,11 @@ Only the chosen `ViewThatFits` alternative and `Pager` page have stops; switchin
 ### dropKinds
 
 `dropKinds("files,image,text")` sets accepted kinds for a view with `onDropHover` or `onDrop` (default all three).
-`dropKinds("app")` takes the app's own drag, only when named and only in a page with `app` trust; `text` is the app's token. Only the app can start one: on macOS the drag's source is a `LoomAppDragSource` and its pasteboard carries `loomAppDrag` (the type alone does nothing, another program can write it); on Linux and Windows the app calls `LoomView.dragApp`. The app checks the token and the target again when it drops. The pointer shows a copy only over a view with `onDrop` that isn't disabled; `onDropHover` alone follows the drag. Lists under it scroll near their edges while the pointer rests.
+
+Pages with `app` trust can opt into the app's own drags with `dropKinds("app")`. The app passes its token in `text` and rechecks the token and target on drop.
+macOS requires both a `LoomAppDragSource` and `loomAppDrag` on the pasteboard. Any program can write the type alone. On Linux and Windows the app calls `LoomView.dragApp`.
+
+Only an enabled `onDrop` target shows the copy cursor. `onDropHover` alone tracks the drag. Lists scroll while the pointer rests near an edge.
 
 ### onDropHover
 

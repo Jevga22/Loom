@@ -69,8 +69,9 @@ public enum LoomMenuNavigation {
     }
 
     package static func shortcut(_ characters: String, code: UInt16, command: Bool) -> String? {
-        let n = loom_menu_command(characters.unicodeScalars.first?.value ?? 0, characters.utf8.count, code, command)
-        return [nil, "⌘S", "⌘C", "⌘E", "⌘R", nil][Int(n)]
+        guard command else { return nil }
+        if let first = characters.unicodeScalars.first?.value, (33...126).contains(first) { return characters.utf8.count == 1 ? ["s": "⌘S", "c": "⌘C", "e": "⌘E", "r": "⌘R"][characters.lowercased()] : nil }
+        return [1: "⌘S", 8: "⌘C", 14: "⌘E", 15: "⌘R"][code]
     }
     package static func typed(_ characters: String) -> String {
         let bytes = Array(characters.utf8), span = loom_menu_typed(bytes, bytes.count)

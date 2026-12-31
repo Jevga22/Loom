@@ -1,5 +1,3 @@
-import CLoomBridge
-import LoomBridge
 import Foundation
 #if os(Windows)
 import WinSDK
@@ -37,18 +35,14 @@ public enum LoomTrust: UInt8, CaseIterable, Comparable {
 }
 
 public enum LoomSensitivity: UInt8, CaseIterable {
-    case signIn
-    case security
-    case sessions
-    case account
-    case secrets
-    case money
-    case developer
-    case connection
+    case signIn, security, sessions, account, secrets, money, developer, connection
 
-    private static let reasons = allCases.map { sensitivity in
-        String(decoding: (try? loom_host_reason(sensitivity.rawValue).bytes()) ?? [], as: UTF8.self)
-    }
+    private static let reasons = [
+        "signs in or out", "changes the passcode, two-step verification or other sign-in protection",
+        "ends sessions or signs other devices out", "deletes or resets the account",
+        "reveals secret keys or sign-in data", "moves money (payments, Stars, TON or gifts)",
+        "changes developer settings, opens developer tools, crashes the app or resets its data", "changes how the app connects (proxy servers)",
+    ]
 
     private static let refusals = reasons.map { " \($0), so a screen change can't use it" }
     public func refusal(_ name: String) -> String { name + Self.refusals[Int(rawValue)] }
@@ -61,10 +55,7 @@ public enum LoomSensitivity: UInt8, CaseIterable {
 
 public final class LoomFunction: Equatable {
     public enum Kind: UInt8, Hashable, CaseIterable {
-        case pure
-        case action
-        case source
-        case async
+        case pure, action, source, async
 
         public var name: String { "\(self)" }
 
@@ -86,11 +77,6 @@ public final class LoomFunction: Equatable {
     public let sensitive: LoomSensitivity?
     public let summary: String
 
-    private let grants: UInt64
-    fileprivate func binding(_ trust: LoomTrust, _ refuse: Bool) -> UInt8 {
-        UInt8(truncatingIfNeeded: grants >> (trust.rawValue &* 8 &+ (refuse ? 32 : 0)))
-    }
-
     public init(_ name: String, _ parameters: [String] = [], parameterTypes: [String] = [], optional: Int = 0, kind: Kind = .pure, access: LoomAccess = .public, returnType: String? = nil, permission: String? = nil, example: String? = nil, sensitive: LoomSensitivity? = nil, summary: String) {
         self.name = name
         self.parameters = parameters
@@ -102,7 +88,6 @@ public final class LoomFunction: Equatable {
         self.permission = permission
         self.example = example
         self.sensitive = sensitive
-        self.grants = loom_host_grants(kind.rawValue, access.rawValue, sensitive != nil)
         self.summary = summary
     }
 
@@ -615,7 +600,7 @@ public final class LoomLibraries {
     }
 
     public func refusal(_ name: String, _ function: LoomFunction) -> String? {
-        function.binding(.app, refusesSensitive) == LOOM_HOST_SENSITIVE ? function.sensitive?.refusal(name) : nil
+        refusesSensitive ? function.sensitive?.refusal(name) : nil
     }
 
     public var sensitiveFunctions: [LoomFunction] {
@@ -649,11 +634,8 @@ public final class LoomLibraries {
 
     private func violation(_ name: String, _ f: LoomFunction?, _ trust: LoomTrust, _ refuse: Bool) -> String? {
         guard let f else { return "unknown function \(name)" }
-        switch f.binding(trust, refuse) {
-        case LOOM_HOST_SENSITIVE: return f.sensitive?.refusal(name)
-        case LOOM_HOST_DENIED: return name + Self.denials[Int(trust.rawValue)][Int(f.access.rawValue)]
-        default: return nil
-        }
+        if !trust.allows(f.access) { return name + Self.denials[Int(trust.rawValue)][Int(f.access.rawValue)] }
+        return refuse ? f.sensitive?.refusal(name) : nil
     }
 
     public func violation(functionNames: [String], trust: LoomTrust) -> String? {
@@ -687,7 +669,7 @@ public final class LoomLibraries {
         var result: Bindings = (Array(repeating: nil, count: count), Array(repeating: nil, count: count),
                                 Array(repeating: nil, count: hasAsync ? count : 0), Array(repeating: false, count: hasAsync ? count : 0),
                                 Array(repeating: nil, count: count))
-        let binding = { [refusesSensitive] (f: LoomFunction) in LoomFunction.Kind(rawValue: f.binding(trust, refusesSensitive)) }
+        let binding = { [refusesSensitive] (f: LoomFunction) in trust.allows(f.access) && (!refusesSensitive || f.sensitive == nil) ? f.kind : nil }
         for (i, name) in document.functions.enumerated() {
             switch functions[name].flatMap(binding) {
             case .pure: result.pure[i] = pure[name]

@@ -161,11 +161,6 @@ A host can hand media bytes to a document at run time instead of naming a bundle
 - **Handing a live view to another document.** `releaseNativeControl(id:)` takes a hosted control out of one `LoomView` (as `releaseNative(id:)`, which returns only its view) and `adoptNative(_ control:, forElementId:)` places it at the `Media` of that id in another, in the same call: the view moves to its new superview and frame without being re-created, without the factory,
   without an appear animation, and then follows that document's scrolling, clipping and motion like its own.
   Adopted before the element exists, it is used when the element appears. `LoomWindowOverlay.handOff(elementId:to:elementId:)` does both for a flight that ends in the presenter (a diamond that flew in an overlay and keeps spinning in its row). The control keeps the change callback of its first document.
-- **Element snapshots for a hosted renderer.** `Media(m).snapshotSource(["amount", "currency"], padding: 2)` hands a host control that conforms to `LoomNativeSnapshotControl` a bitmap of those elements of the same document.
-  `snapshotChanged(_ snapshot: LoomElementSnapshot?)` gets one premultiplied sRGB `CGImage` at the backing `scale` with every listed element drawn at its place, and its `rect` (the union of their frames grown by `padding`) in points from the `Media`'s top-left corner.
-  Use it where a native renderer refracts, blurs or reflects text the document lays out. The listed stacks are kept as layers.
-  The capture runs after an update that changed a listed element (text, colour, frame, a loaded image), and only then; while one of them animates it runs on the frame clock, at most 60 times a second, and stops when they settle.
-  An element that is hidden, under `preventsCapture` or contains the `Media` is left out; with nothing left the control gets `nil`. Native views above the document and Metal drawables are not in the bitmap. Controls that don't conform pay nothing.
 
 ### Particles engine
 

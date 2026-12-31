@@ -54,13 +54,6 @@ pub(crate) struct Area {
 }
 
 #[repr(C)]
-#[derive(Default)]
-pub(crate) struct Placement {
-    pub frame: Rect,
-    pub nearest: bool,
-}
-
-#[repr(C)]
 pub(crate) struct Paint {
     transform: Transform,
     clip: Corners,

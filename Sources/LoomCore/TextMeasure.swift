@@ -55,7 +55,7 @@ public enum LoomTextMeasure {
         CGPoint(x: floorToScreenPixels(scale, rect.midX - ink.midX), y: floorToScreenPixels(scale, rect.midY - ink.midY))
     }
 
-    public static let glyphCountLimit = loom_text_limits()
+    public static let glyphCountLimit = 4096
 
     public struct Cluster: Equatable {
         public let text: String
@@ -126,7 +126,7 @@ public enum LoomTextMeasure {
     static let environmentQueryNames = ["text.drawingSize", "text.measure", "text.frames", "text.containerSize", "text.size", "text.clusters"]
     static let standardQueryNames = environmentQueryNames + ["text.lines", "text.font", "text.ink"]
 
-    private static func room(_ width: Value?, _ limit: Value?) -> LoomTextRoom { loom_text_room(width?.asDouble ?? 0, Int64(limit?.asInt ?? 0)) }
+    private static func room(_ width: Value?, _ limit: Value?) -> (width: CGFloat, lines: Int?) { (width?.asDouble.flatMap { $0.isFinite && $0 > 0 ? CGFloat($0) : nil } ?? .greatestFiniteMagnitude, limit?.asInt.flatMap { $0 > 0 ? $0 : nil }) }
 
     static let measuredFontFields: [(String, PropKey)] = [("style", .font), ("size", .fontSize), ("weight", .fontWeight), ("design", .fontDesign), ("features", .fontFeatures), ("kern", .kerning), ("truncation", .truncation), ("markdown", .markdown)]
 
@@ -168,9 +168,9 @@ public enum LoomTextMeasure {
         if empty { return sizeValue(0, 0, lines: plan.drawing ? nil : 0) }
         if case let .string(text) = spans { spans = .spans(LoomParsedSpans(plain: text)) }
         let room = room(args.count > 2 ? args[2] : nil, args.count > 3 ? args[3] : nil)
-        guard let result = layout.loomSpanTextSize(spans, style: style, maxWidth: room.width, lineLimit: room.lines == 0 ? nil : Int(room.lines)) else { return nil }
-        let width = loom_text_answer_width(plan, result.size.width, result.size.height, Int64(result.lines))
-        guard width >= 0 else { return nil }
+        guard let result = layout.loomSpanTextSize(spans, style: style, maxWidth: room.width, lineLimit: room.lines),
+              result.size.width.isFinite, result.size.height.isFinite, result.size.width >= 0, result.size.height >= 0, result.lines >= 0 else { return nil }
+        let width = plan.rounded ? result.size.width.rounded(.up) : result.size.width
         if plan.drawing { return sizeValue(layout.loomDrawnWidth(spans, style: style) ?? width, result.size.height) }
         return sizeValue(width, result.size.height, lines: result.lines)
     }
@@ -180,8 +180,8 @@ public enum LoomTextMeasure {
     }
 
     public static func outlineRect(_ bounds: LoomRect, scale: CGFloat) -> LoomRect {
-        let ink = loom_text_outline(bounds.minX, bounds.minY, bounds.width, bounds.height, scale)
-        return LoomRect(x: ink.x, y: ink.y, width: ink.width, height: ink.height)
+        let m = 2 / scale
+        return LoomRect(x: ((bounds.minX - m) * scale).rounded(.down) / scale, y: ((bounds.minY - m) * scale).rounded(.down) / scale, width: ((bounds.width + m * 2) * scale + 1).rounded(.up) / scale, height: ((bounds.height + m * 2) * scale + 1).rounded(.up) / scale)
     }
 
     struct FontKey: Hashable {
@@ -480,7 +480,7 @@ public enum LoomTextMeasure {
     static func rendererMeasure(_ source: Value, font: Value, maxWidth: Value?, lineLimit: Value?, layout: LoomSpanTextLayout?) -> [Double]? {
         let room = room(maxWidth, lineLimit)
         guard let layout, case let .record(record) = font, record["rendered"]?.isTruthy == true, case .list = source, !LoomSpans.plainText(source).isEmpty, let style = rendererStyle(font),
-              let shaped = layout.loomSpanTextSize(source, style: style, maxWidth: room.width, lineLimit: room.lines == 0 ? nil : Int(room.lines)) else { return nil }
+              let shaped = layout.loomSpanTextSize(source, style: style, maxWidth: room.width, lineLimit: room.lines) else { return nil }
         return [Double(shaped.size.width), Double(shaped.size.height), Double(shaped.lines)]
     }
 

@@ -12,11 +12,6 @@ typedef struct {
 typedef struct { size_t colors, pictures; bool is_shape, is_gradient, is_contents, mixes_color; } LoomLayerSurface;
 LoomBridgeAnswer loom_layer_tracks(const uint8_t *_Nonnull record, size_t count, LoomLayerSurface surface, uint8_t *_Nonnull out, size_t capacity);
 LoomBridgeAnswer loom_host_keyframes(const uint8_t *_Nonnull input, size_t count, uint8_t *_Nonnull out, size_t capacity);
-typedef struct { double omega, damping, fall, turn, lean; } LoomHostSpring;
-double loom_timing_value(double a, double b, double c, double d, double progress);
-LoomHostSpring loom_host_spring(double omega, double damping);
-LoomHostSpring loom_host_settling_spring(double mass, double stiffness, double damping, double duration);
-double loom_host_spring_remaining(LoomHostSpring spring, double time);
 LoomParsedCurve loom_curve_name(const char *_Nonnull name, size_t length, bool timing);
 LoomParsedCurve loom_curve_value(const uint8_t *_Nonnull data, size_t length);
 LoomParsedCurve loom_curve_continue(LoomParsedCurve curve, double distance, double remaining, double next);

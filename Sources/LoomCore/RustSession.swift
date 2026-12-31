@@ -1165,7 +1165,7 @@ public final class LoomRustSession {
     private struct Host { weak var session: LoomRustSession? }
     private static var hosts: [UInt64: Host] = [:], next: UInt64 = 0
     private static let lock = NSRecursiveLock()
-    package static var owners: [LoomRustSessionHost] { lock.withLock { hosts.values.compactMap { $0.session?.owner } } }
+    package static var owners: [AnyObject] { lock.withLock { hosts.values.compactMap { $0.session.flatMap { $0.owner as AnyObject? ?? $0.delegate as AnyObject? } } } }
     private let id: UInt64
     private var runtime: LoomRustSession? { opening == .borrowed ? nil : self }
     private(set) var directInput = false

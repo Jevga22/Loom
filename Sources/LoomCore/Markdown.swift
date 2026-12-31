@@ -9,13 +9,12 @@ extension LoomRichMarkdown {
     }()
 
     static func mayHoldMarkers(_ text: String, rich: Bool, bold: Bool = true) -> Bool {
-        loom_markdown_may_hold(text, text.utf8.count, rich, bold)
+        rich ? hasMarker(text) || text.utf8.contains(0xE1) && text.unicodeScalars.contains("\u{1FEF}") : text.utf8.contains(91) || bold && text.utf8.contains(42)
     }
 
     @inline(__always) package static func appendLink(_ target: String, range: NSRange, to links: inout [(range: NSRange, target: String)], limit: Int = .max) {
-        let action = loom_span_region(range.location, range.length, links.last?.range.upperBound ?? -1, limit)
-        guard action != 0 else { return }
-        if action == 2, let last = links.last, LoomText.identical(last.target, target) {
+        guard limit < 0 || (range.location >= 0 && range.length > 0 && range.length <= limit - range.location) else { return }
+        if let last = links.last, last.range.upperBound == range.location, LoomText.identical(last.target, target) {
             links[links.count - 1].range.length += range.length
         } else {
             links.append((range, target))

@@ -13,14 +13,13 @@ public struct DecodeError: Error, CustomStringConvertible {
 }
 
 public struct DecodeLimits {
-    static let defaults = loom_binary_limits()
-    public var maxBytes = Int(DecodeLimits.defaults.bytes)
-    public var maxNodes = Int(DecodeLimits.defaults.nodes)
-    public var maxExprs = Int(DecodeLimits.defaults.expressions)
-    public var maxStrings = Int(DecodeLimits.defaults.strings)
-    public var maxCollection = Int(DecodeLimits.defaults.collection)
-    public var maxDepth = Int(DecodeLimits.defaults.depth)
-    public var maxShapes = Int(DecodeLimits.defaults.shapes)
+    public var maxBytes = 16 << 20
+    public var maxNodes = 200_000
+    public var maxExprs = 200_000
+    public var maxStrings = 200_000
+    public var maxCollection = 100_000
+    public var maxDepth = 64
+    public var maxShapes = 16_384
     public var vectors = VectorLimits.app
     fileprivate var retainsBinary = false
     public init() {}
@@ -28,7 +27,7 @@ public struct DecodeLimits {
     public static let bundled: DecodeLimits = {
         var limits = DecodeLimits()
         limits.retainsBinary = true
-        limits.maxDepth = Int(defaults.bundled)
+        limits.maxDepth = 128
         return limits
     }()
 }

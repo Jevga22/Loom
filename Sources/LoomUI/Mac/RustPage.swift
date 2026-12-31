@@ -347,7 +347,7 @@ extension LoomPageLayers {
     }
 }
 
-final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
+final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage, LoomFlightPage {
     static var isOn = true
     private final class OpeningText {
         let key: TextKey, theme: Int
@@ -395,7 +395,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         let request: [UInt8], size: CGSize, theme: Int, scale: CGFloat, elements: [Element], layer: CALayer
     }
     private unowned let view: LoomView
-    private let root = CALayer(), display: LoomMacDisplay, finishShaders: () -> Void
+    let display: LoomMacDisplay
+    private let root = CALayer(), finishShaders: () -> Void
     private var page: LoomRustHandle?, opening: Opening?, surface: Surface?, resources = 1
     var reason: String?
     private var cleanup: Timer? { didSet { oldValue?.invalidate() } }
@@ -528,8 +529,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         view.followedTargets.apply(animation, key: LoomNativeFollow.keyPrefix + "opacity.\(levels.still)", to: target)
     }
 
-    private typealias MediaTracks = (control: LoomNativeControl, place: FieldLayer?, pose: LoomTransform3D?, tracks: [LoomSlotTrack], anchor: CGPoint)
-    private var mediaTracks: [ObjectIdentifier: MediaTracks] = [:], rowTracks: [ObjectIdentifier: MediaTracks] = [:]
+    private var mediaTracks: [ObjectIdentifier: LoomSlotPlay] = [:], rowTracks: [ObjectIdentifier: LoomSlotPlay] = [:]
     private(set) var movingMedia = LoomPageSlots()
     private var stepped = 0.0
 
@@ -542,7 +542,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     private func playRowTracks() {
         guard view.hostsPageMedia, view.runtime.document.uses(.keyframes), let page else { return forgetRowTracks() }
         guard movingMedia.update(page, [.int(Int(NodeKind.media.rawValue))], view.runtime.document, [:], moving: true, follows: { _ in false }, remove: { _ in }) != nil else { return }
-        var playing: [ObjectIdentifier: MediaTracks] = [:]
+        var playing: [ObjectIdentifier: LoomSlotPlay] = [:]
         for (id, slot) in movingMedia.mounts where slot.flags & 1 == 0 {
             guard let place = drawn[id << 8 | UInt64(LoomMacResource.media.rawValue)]?.layer as? FieldLayer, let control = place.owner.flatMap(view.nativeControl) else { continue }
             let moves = control.followsAncestorMotion || control.followsAncestorTransforms
@@ -554,28 +554,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         playTracks(playing, in: &rowTracks)
     }
 
-    private func playTracks(_ next: [ObjectIdentifier: MediaTracks], in mediaTracks: inout [ObjectIdentifier: MediaTracks]) {
-        for (key, old) in mediaTracks {
-            if old.pose != nil && next[key]?.pose == nil { view.applyNativePose(.identity, to: old.control) }
-            if let new = next[key], new.tracks == old.tracks, abs(new.anchor.x - old.anchor.x) < 0.5, abs(new.anchor.y - old.anchor.y) < 0.5 { continue }
-            let layer = old.control.view.layer, mask = (view.scenePlane(of: old.control) ?? layer)?.mask
-            for name in LoomSlotTrack.trackKeys { layer?.removeAnimation(forKey: name); mask?.removeAnimation(forKey: name) }
-            mask?.masksToBounds = false
-        }
-        for item in next.values { play(item) }
-        mediaTracks = next
-    }
-
-    private func play(_ item: MediaTracks) {
-        if let pose = item.pose { view.applyNativePose(pose, to: item.control, anchor: item.anchor) }
-        guard !item.tracks.isEmpty else { return }
-        guard let layer = item.control.view.layer else { return }
-        let mask = (view.scenePlane(of: item.control) ?? layer).mask
-        let flips = item.control.view.isFlipped != view.isFlipped, height = item.control.view.bounds.height
-        for track in item.tracks {
-            track.play(on: layer, mask: mask, anchor: item.anchor, isFlipped: view.isFlipped, flips: flips, height: height,
-                       place: item.place, frameTime: frameTime, stepped: stepped)
-        }
+    private func playTracks(_ next: [ObjectIdentifier: LoomSlotPlay], in tracks: inout [ObjectIdentifier: LoomSlotPlay]) {
+        view.playTracks(next, in: &tracks, frameTime: frameTime, stepped: stepped, plane: view.scenePlane)
     }
 
     private func retireSlot(_ element: Element) {
@@ -642,7 +622,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     }
 
     private func playSlotTracks() {
-        var playing: [ObjectIdentifier: MediaTracks] = [:]
+        var playing: [ObjectIdentifier: LoomSlotPlay] = [:]
         for (id, slot) in media.mounts where slot.cube == nil {
             guard let control = view.nativeControl(for: slot.element) else { continue }
             if control.view.layer == nil { control.view.wantsLayer = true }
@@ -1376,7 +1356,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
                 inputsChanged = true
             }
         }
-        guard inputsChanged || !view.editedKeyFields.isEmpty || !view.nativeSnapshots.isEmpty else { return }
+        guard inputsChanged || !view.editedKeyFields.isEmpty else { return }
         inputsChanged = false
         if hasUpperPlane { raisePlane() }
         view.syncFields(resizeOnly: true)
@@ -1440,51 +1420,17 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         return (source, view.viewRect(fromProjection: frame), layers.first, image)
     }
 
-    private func lift(_ targets: [(LoomFlightLanding, UInt32, UInt32)], on page: UInt64) {
-        guard !targets.isEmpty else { return }
-        for (_, node, ordinal) in targets {
-            LoomRowMotion.cancelEntrance(in: view, shownBy: display.layers(page: page, node: node, ordinal: ordinal))
-        }
-        for group in Dictionary(grouping: targets, by: { $0.0.record.serial }).values {
-            guard let landing = group.first?.0, let image = landing.record.launch.snapshot,
-                  var reply = observe([.string("flightCovers"), .list(group.map { .int(Int(truncatingIfNeeded: $0.0.identity)) })]) else { continue }
-            while let id = reply.integer(8), let name = reply.text(), let node = reply.count(), let ordinal = reply.count(), let crop = reply.rect() {
-                guard view.images?.handles(name) == true, let target = group.first(where: { $0.0.identity == id }),
-                      let layer = display.layers(page: page, node: UInt32(node), ordinal: UInt32(ordinal)).first else { continue }
-                LoomFlightStandIns.show(image, crop: crop, on: layer, until: target.0.standInEnd)
-            }
-        }
-    }
+    var flightView: LoomPlatformView { view }
+    var flightSession: LoomRustSession? { view.runtime.pageSession }
+    var flightImages: LoomImageSource? { view.images }
+    func pagePoint(_ point: CGPoint) -> CGPoint { view.projectedPoint(fromView: point) }
+    func pageRect(_ rect: CGRect) -> CGRect { view.projectedRect(fromView: rect) }
+    func shownRect(_ rect: CGRect) -> CGRect { view.viewRect(fromProjection: rect) }
 
-    func rememberTargets(_ record: LoomFlightRecord, in window: LoomHostWindow) {
-        if isLive, view.window === window, view.runtime.document.hasFlightTargets, let page = view.runtime.pageSession { record.rememberTargets(in: page) }
-    }
-
-    private func catchFlights() -> Bool {
-        guard let window = view.window, view.runtime.document.hasFlightTargets, let session = view.runtime.pageSession else { return false }
-        var caught = false
-        for record in LoomFlights.pending where record.window === window {
-            let result = record.deliver(to: session, since: LoomTraceClock.uptime(), visible: view.projectedRect(fromView: view.visibleRect),
-                                         rect: { view.projectedRect(fromView: view.convert($0, from: nil)) }, point: { view.projectedPoint(fromView: view.convert($0, from: nil)) })
-            guard let result else { continue }
-            if case .pending = result { continue }
-            guard case let .landed(targets) = result, let overlay = LoomFlights.overlay(in: window) else {
-                LoomFlights.drop(record, animated: result.isExpired)
-                continue
-            }
-            LoomFlights.take(record)?.removeFromSuperlayer()
-            for (id, hold) in targets { LoomFlightLanding(record, in: view, overlay: overlay, identity: id, hold: hold) }
-            caught = true
-            LoomFlights.notifyChanged()
-        }
-        return caught
-    }
-
-    private func sendRoutes(_ page: UInt64, curve: LoomCurve?) -> [(LoomFlightLanding, UInt32, UInt32)] {
+    private func sendRoutes(_ page: UInt64, curve: LoomCurve?) -> [LoomFlightRoute] {
         routesChanged = false
         let routes = view.presentationRoutes
         guard !routes.isEmpty || !hosted.isEmpty || !LoomFlights.landings.isEmpty else { return [] }
-        var lifted: [(LoomFlightLanding, UInt32, UInt32)] = []
         var found: [Hosted] = []
         forEachName(where: { routes[ObjectIdentifier($0)]?.element === $0 }) { element, name in
             guard let host = routes[ObjectIdentifier(element)]?.host else { return }
@@ -1497,18 +1443,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
             }
             found.append(Hosted(host: host, origin: live?.origin ?? element.layoutFrameInRoot.origin))
         }
-        for landing in LoomFlights.landings where landing.view === view {
-            let id = landing.identity
-            guard let overlay = landing.host.superview, view.window === landing.record.window,
-                  var reply = observe([.string("flightRoute"), .int(Int(truncatingIfNeeded: id))]),
-                  let node = reply.count(), let ordinal = reply.count(), let frame = reply.rect() else { LoomFlights.land(landing); continue }
-            let target = overlay.convert(view.convert(view.viewRect(fromProjection: frame), to: nil), from: nil)
-            if landing.host.frame.isEmpty { lifted.append((landing, UInt32(node), UInt32(ordinal))) }
-            if landing.host.frame != target { landing.host.frame = target }
-            display.route(page: page, index: UInt(found.count), node: UInt32(node), ordinal: UInt32(ordinal))
-            found.append(Hosted(host: landing.host, origin: frame.origin))
-        }
-        display.route(page: page, index: UInt(found.count), node: .max, ordinal: 0)
+        let (landings, lifted) = routeLandings(on: page, after: found.count)
+        found += landings.map { Hosted(host: $0.0, origin: $0.1) }
         for index in found.count ..< max(found.count, hosted.count) { detachRoute(index) }
         hosted = found
         return lifted
@@ -1531,7 +1467,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     private func layers(_ target: Value) -> [CALayer] {
         guard let page, var reply = observe([.string("namedLayer"), target]), let key = reply.integer(8),
               let node = reply.integer(4), let name = reply.integer(4) else { return [] }
-        if LoomFlights.landings.contains(where: { $0.view === view && $0.identity == key }) { return [] }
+        if LoomFlights.landings.contains(where: { $0.page === self && $0.identity == key }) { return [] }
         if let layer = view.rowPins?.layers[key] { return [layer] }
         return display.layers(page: page.id, node: UInt32(node), ordinal: UInt32(name))
     }
@@ -1746,7 +1682,6 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         return places.first { $0.instance == hit }?.element
     }
     var hasScrolls: Bool { !places.isEmpty }
-    var liveScrolls: [Element] { places.compactMap(\.element) }
     func displayFrame(_ e: Element) -> CGRect? {
         if e === openingAnchor || e.renderObject is LoomRowReference { return e.frame }
         guard isLive, !isWorking, view.rustDeferredLayout else { return nil }
@@ -1770,13 +1705,13 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     func scrollElement(_ instance: Int) -> Element? { places.first { $0.instance == instance }?.element }
     func instance(of e: Element) -> Int? { places.first { $0.element === e }?.instance }
     func jumpLayer(_ e: Element) -> CALayer? { jumps[ObjectIdentifier(e)]?.layers.first }
-    func jump(_ e: Element, stop: Bool = false) -> LoomLiveFlight? {
+    func jump(_ e: Element, stop: Bool = false) -> (value: Double, remaining: Double)? {
         let id = ObjectIdentifier(e)
         guard let (a, layers) = jumps[id] else { return nil }
         let residual = layers.first.flatMap { l in l.presentation().map { $0.position.y - l.position.y } } ?? (a.fromValue as? NSValue)?.pointValue.y ?? 0
-        let p = loom_scroll_displayed(view.restingScrollOffset(of: e), residual, a.beginTime, a.duration, CACurrentMediaTime())
-        if stop || !p.active { clearJump(id) }
-        return p.active ? p : nil
+        let remaining = a.beginTime + a.duration - CACurrentMediaTime(), active = remaining > 0 && residual.isFinite
+        if stop || !active { clearJump(id) }
+        return active ? (Double(view.restingScrollOffset(of: e) - residual), remaining) : nil
     }
     private func clearJump(_ id: ObjectIdentifier) { jumps.removeValue(forKey: id)?.layers.forEach { $0.removeAnimation(forKey: "loom.scroll.jump") } }
     func installJump(_ e: Element, _ displacement: CGFloat, _ duration: Double, _ timing: LoomTiming?) {
@@ -2776,7 +2711,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
             guard step([], theme: (LoomRustSession.colors(theme), wallpaper)) else { return fail("wallpaper", reason) }
         }
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
-        if !LoomFlights.pending.isEmpty, catchFlights() {
+        if catchFlights() {
             guard step([]), distances(&elements, adoptOffset: true) != nil else { return fail("flight", reason) }
         }
         attach()
@@ -2789,7 +2724,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
         default: break
         }
         moveRows()
-        lift(lifted, on: page.id)
+        for route in lifted { LoomRowMotion.cancelEntrance(in: view, shownBy: display.layers(page: page.id, node: route.node, ordinal: route.ordinal)) }
+        coverLandings(lifted, on: page.id)
         flashArrival(); showBounce(); showRoutes(); view.rowPins?.show(on: display); placeFields(inRust: true); placeHostedLayers()
         paintSwift(opacity: 0); paintBackground(shown: true)
         if !isLive { LoomRustFallbacks.noteLive(runtime.document.rustSignature) }

@@ -7,10 +7,6 @@
 #define LOOM_MARKDOWN_UNICODE_17 2u
 #define LOOM_MARKDOWN_UNICODE_15 4u
 
-uint8_t loom_span_region(intptr_t start, intptr_t length, intptr_t end, intptr_t limit);
-bool loom_markdown_marker(uint8_t byte);
-bool loom_markdown_needs(const char *_Nonnull text, size_t length, bool bold);
-bool loom_markdown_may_hold(const char *_Nonnull text, size_t length, bool rich, bool bold);
 uint32_t loom_markdown_parse(uint64_t options, const char *_Nonnull text, size_t length, uint8_t *_Nonnull output, size_t capacity);
 uint32_t loom_markdown_runs(uint64_t keep_brackets, const char *_Nonnull text, size_t length, uint8_t *_Nonnull output, size_t capacity);
 LoomBridgeAnswer loom_markdown_rich(uint64_t options, const char *_Nonnull text, size_t length);

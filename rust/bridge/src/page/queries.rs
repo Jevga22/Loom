@@ -313,7 +313,7 @@ fn hosted_editor(kind: u8) -> bool {
 }
 
 #[cfg(test)]
-pub(super) fn query(id: u64, request: &[Input<'_>]) -> Option<Vec<u8>> {
+pub(crate) fn query(id: u64, request: &[Input<'_>]) -> Option<Vec<u8>> {
     let handle = find::<PageHandle>(id)?;
     let mut guard = handle.try_lock().ok()?;
     answer(id, guard.as_mut()?, request, &mut Reason::Invalid)

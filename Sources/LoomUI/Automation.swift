@@ -43,23 +43,6 @@ extension LoomView {
         return true
     }
 
-    @_spi(LoomTools) public func automationMove(_ element: Element, to index: Int) -> String? {
-        let row = element.reorderableRow
-        let from = row.flatMap { $0.loop.reorderIndex(of: $0.row) }
-        let range: ClosedRange<Int>? = if let row, let from { row.loop.movableRange(around: from) } else { nil }
-        switch AutomationActionPolicy.moveDecision(reordering: isReordering, busy: isBusy(element), hasRow: row != nil, from: from, range: range, index: index) {
-        case let .failure(message): return message
-        case .noChange: return nil
-        case .proceed: break
-        }
-        guard let row, let from else { return nil }
-        let forEach = row.loop
-        guard runtime.moveRow(forEach, from: from, to: index) else { return "the loop refused the move" }
-        updateForReorder(animation: 0, curve: nil)
-        runtime.performMove(forEach, from: from, to: index)
-        return nil
-    }
-
     @_spi(LoomTools) public func automationPinShift(_ element: Element) -> CGFloat {
         var shifts: [CGFloat] = []
         var child = element

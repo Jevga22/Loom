@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimation
@@ -14,19 +13,14 @@ enum LoomFrameCommit {
     private static var retired = LoomRetirement<AnyObject>()
     static var shaderContentsChanged: (() -> Void)?
 
-    private static var plan: LoomCommit {
-        loom_clock_commit(defers, depth != 0, !frameWork.isEmpty, !hostWork.isEmpty, !deliveries.isEmpty, drainScheduled, stepped)
-    }
-
     static var defers: Bool { batches > 0 }
-    static var hasPending: Bool { plan.pending }
-    static var queuesHostWork: Bool { Thread.isMainThread && plan.queueHost }
+    static var hasPending: Bool { !frameWork.isEmpty || !hostWork.isEmpty || !deliveries.isEmpty }
+    static var queuesHostWork: Bool { Thread.isMainThread && (!hostWork.isEmpty || (defers && depth == 0)) }
 
     static func waitsForFrame() -> Bool { defers || (depth == 0 && Thread.isMainThread && LoomFrameClock.requestFrame()) }
 
     static func drainInFrame() {
-        let decision = plan
-        if decision.pending || !timed.isEmpty { frame(bracket: true, decision: decision) {} }
+        if hasPending || !timed.isEmpty { frame(bracket: true) {} }
     }
 
     static func beginFrames() { batches += 1 }
@@ -34,26 +28,26 @@ enum LoomFrameCommit {
     static func endFrames() {
         batches -= 1
         guard !defers else { return }
-        let decision = plan
-        if decision.scheduleDrain { drainScheduled = true }
-        let pending = timed, first = nextDue
+        let pending = hasPending, scheduleDrain = pending && !drainScheduled
+        if scheduleDrain { drainScheduled = true }
+        let due = timed, first = nextDue
         timed = []
         nextDue = .infinity
         LoomRetiredContents.releaseLater()
         let held = retired.takeAll()
         if !held.isEmpty { DispatchQueue.main.async { withExtendedLifetime(held) {} } }
-        if decision.pending || first <= LoomHostClock.now, LoomFrameClock.requestFrame() {
-            if !pending.isEmpty {
-                timed.insert(contentsOf: pending, at: 0)
+        if pending || first <= LoomHostClock.now, LoomFrameClock.requestFrame() {
+            if !due.isEmpty {
+                timed.insert(contentsOf: due, at: 0)
                 nextDue = min(first, nextDue)
             }
         } else {
-            for item in pending { after(max(0, item.due - LoomHostClock.now), if: item.needed, item.work) }
+            for item in due { after(max(0, item.due - LoomHostClock.now), if: item.needed, item.work) }
         }
-        guard decision.scheduleDrain else { return }
+        guard scheduleDrain else { return }
         DispatchQueue.main.async {
             drainScheduled = false
-            guard plan.drainNow else { return }
+            guard !defers && hasPending else { return }
             LoomLayerTransaction.begin()
             drain()
             LoomLayerTransaction.commit()
@@ -61,7 +55,7 @@ enum LoomFrameCommit {
     }
 
     static func deliver(refreshingShaders: Bool = false, _ action: @escaping () -> Void) {
-        if plan.queueDelivery || (waitsForFrame() && plan.queueDelivery) {
+        if defers || !deliveries.isEmpty || (waitsForFrame() && (defers || !deliveries.isEmpty)) {
             if refreshingShaders { refreshesShaders = true }
             deliveries.append(action)
             return
@@ -153,15 +147,16 @@ enum LoomFrameCommit {
         for item in due where item.needed() { item.work() }
     }
 
-    static func frame(bracket: Bool = false, decision: LoomCommit = plan, _ step: () -> Void) {
+    static func frame(bracket: Bool = false, _ step: () -> Void) {
+        let topLevel = depth == 0, pending = hasPending
         depth += 1
         defer { depth -= 1 }
-        guard decision.topLevel else { return step() }
+        guard topLevel else { return step() }
         stepped = true
         LoomRetiredContents.release()
         LoomLayerTransaction.joinRunLoopCommit()
         releaseRetired()
-        guard bracket || decision.bracketFrame else { return step() }
+        guard bracket || pending else { return step() }
         LoomLayerTransaction.begin()
         drain()
         step()
@@ -170,8 +165,7 @@ enum LoomFrameCommit {
 
     static func tick(active: Bool, _ step: () -> Void) {
         defer { stepped = false }
-        let decision = plan
-        if active || decision.bracketTick { frame(bracket: true, decision: decision, step) } else { step() }
+        if active || (!stepped && hasPending) { frame(bracket: true, step) } else { step() }
     }
 
     private static func drain() {

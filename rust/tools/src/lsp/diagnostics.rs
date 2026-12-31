@@ -8,7 +8,7 @@ use crate::{
     check::{Environment, editor_issues, exemptions},
     files, fixture, profile,
 };
-use loom_compiler::{CompileError, Options};
+use loom_compiler::{CompileError, Options, Prelude};
 use loom_wire_bytes::xxhash64;
 use std::{
     cell::RefCell,
@@ -114,7 +114,7 @@ pub(super) fn resolve(
     match env.resolve(root, name, from) {
         Ok(mut module) => {
             if let Some((_, open)) = docs.find(Path::new(&module.id)) {
-                module.text = open.text.as_str().into();
+                module.text = open.text.source().into();
             }
             Ok(module)
         }
@@ -124,10 +124,63 @@ pub(super) fn resolve(
                 .ok_or(error)?;
             Ok(loom_compiler::ModuleSource {
                 id: path.to_string_lossy().into_owned(),
-                text: open.text.as_str().into(),
+                text: open.text.source().into(),
             })
         }
     }
+}
+
+pub(super) struct Nearby {
+    pub uri: String,
+    pub open: Rc<Open>,
+    pub parsed: Result<Prelude, CompileError>,
+}
+
+pub(super) type Preludes = RefCell<HashMap<PathBuf, Rc<Nearby>>>;
+
+pub(super) fn nearby(
+    preludes: &Preludes,
+    page: Option<&Path>,
+    docs: &ByPath<'_>,
+    env: &Environment,
+    host: &Host,
+) -> Option<Rc<Nearby>> {
+    if host.prelude_path.is_some() || host.prelude.is_some() {
+        return None;
+    }
+    let page = page?;
+    let path = crate::runner::nearby_prelude(page, env)?;
+    let path = path.canonicalize().unwrap_or(path);
+    if path == page {
+        return None;
+    }
+    let open = docs.find(&path);
+    if let Some(known) = preludes.borrow().get(&path)
+        && open.is_none_or(|(uri, doc)| {
+            *uri == known.uri && doc.text.as_str() == known.open.text.as_str()
+        })
+    {
+        return Some(known.clone());
+    }
+    let (uri, open, read) = match open {
+        Some((uri, doc)) => (uri.clone(), doc.clone(), Ok(())),
+        None => {
+            let (text, read) = match profile::read_text(&path) {
+                Ok(text) => (text, Ok(())),
+                Err(e) => (String::new(), Err(CompileError::new(e.to_string(), 1, 1))),
+            };
+            (navigation::uri(&path), Rc::new(Open::saved(text)), read)
+        }
+    };
+    let parsed = read
+        .and_then(|()| Prelude::parse(open.text.source()))
+        .map_err(|mut error| {
+            error.file = Some(path.to_string_lossy().into_owned());
+            error
+        });
+    let found = Rc::new(Nearby { uri, open, parsed });
+    preludes.borrow_mut().insert(path, found.clone());
+    Some(found)
 }
 
 pub(super) fn has_modules(file: Option<&Path>, source: &str, env: &Environment) -> bool {
@@ -146,6 +199,7 @@ pub(super) fn check(
     env: &Environment,
     host: &Host,
     prelude_error: Option<&CompileError>,
+    preludes: &Preludes,
 ) -> (Found, bool) {
     let file = navigation::file(uri);
     let docs = &ByPath::new(docs);
@@ -154,7 +208,7 @@ pub(super) fn check(
         .and_then(Path::file_name)
         .and_then(|n| n.to_str())
         .unwrap_or("");
-    let source = doc.text.as_str();
+    let source = doc.text.source();
     let mut errors = Vec::new();
     let mut stops = false;
     let (local, manifest_error) = match file.as_deref().map(|f| local(f, env)) {
@@ -194,13 +248,20 @@ pub(super) fn check(
             let module = resolve(file.as_deref(), docs, env, host, name, from)?;
             let exemptions = exemptions::scan(&module.text);
             if !exemptions.is_empty() {
-                imported.borrow_mut().insert(module.id.clone().into(), exemptions);
+                imported
+                    .borrow_mut()
+                    .insert(module.id.clone().into(), exemptions);
             }
             Ok(module)
         };
+        let nearby = nearby(preludes, file.as_deref(), docs, env, host);
+        let nearby = nearby.as_deref().map(|found| found.parsed.as_ref());
         let options = Options {
             trust: env.trust,
-            prelude: env.prelude.as_ref(),
+            prelude: match nearby {
+                Some(nearby) => nearby.ok(),
+                None => env.prelude.as_ref(),
+            },
             libraries: local.as_ref().map_or(&env.libraries, |l| &l.libraries),
             source_id: file.as_deref().and_then(Path::to_str),
             resolver: if has_modules(file.as_deref(), source, env) {
@@ -211,7 +272,8 @@ pub(super) fn check(
             lints: true,
             pixels: false,
         };
-        let compiled = match prelude_error {
+        let broken = prelude_error.or(nearby.and_then(Result::err));
+        let compiled = match broken {
             Some(error) => Err(error.clone()),
             None => files::check(source, &options, host.theme.as_ref(), &mut || {
                 crate::check::localization::unknown(source, &host.strings, |text, line| {
@@ -238,6 +300,12 @@ pub(super) fn check(
                 source,
                 &imported.borrow(),
             )),
+        }
+        if nearby.is_some_and(|nearby| nearby.is_err())
+            && let Err(error) = loom_compiler::parse(source)
+        {
+            stops = true;
+            errors.push((true, error))
         }
     }
     doc.local.get_or_init(|| local.map(Rc::new));

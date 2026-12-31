@@ -326,246 +326,6 @@ mod tests {
     }
 }
 
-use loom_runtime::controls::scroll::{PageDirection, ScrollPosition};
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Viewport {
-    value: f64,
-    content: f64,
-    length: f64,
-    leading: f64,
-    trailing: f64,
-    horizontal: bool,
-}
-
-#[test]
-fn the_position_is_a_whole_percent_of_the_way_to_the_end() {
-    for (value, percent) in [(333., 33.), (1000., 100.), (-40., 0.), (5000., 100.)] {
-        let list = Viewport {
-            value,
-            content: 1200.,
-            length: 200.,
-            leading: 0.,
-            trailing: 0.,
-            horizontal: false,
-        };
-        let area = list.area(true, false);
-        assert!(area.accessible);
-        assert_eq!(
-            (area.limit, area.fraction, list.position().scrolled_percent()),
-            (1000., value / 1000., percent)
-        );
-        assert!(!list.area(true, true).accessible);
-        assert!(!list.area(false, false).accessible);
-    }
-}
-
-#[test]
-fn a_page_is_the_visible_part_less_a_sliver_as_a_percent_of_the_way() {
-    let list = Viewport {
-        value: 0.,
-        content: 1200.,
-        length: 200.,
-        leading: 10.,
-        trailing: 0.,
-        horizontal: false,
-    };
-    let strip = Viewport {
-        content: 1300.,
-        length: 300.,
-        leading: 0.,
-        horizontal: true,
-        ..list
-    };
-    let near = Viewport {
-        content: 240.,
-        length: 220.,
-        leading: 0.,
-        ..list
-    };
-    assert!((list.position().page_percent() - 16.6).abs() <= 0.0001);
-    assert!((strip.position().page_percent() - 27.6).abs() <= 0.0001);
-    assert_eq!(near.position().page_percent(), 100.);
-    let empty = Viewport {
-        content: 50.,
-        ..list
-    };
-    let (area, position) = (empty.area(true, false), empty.position());
-    assert!(!area.accessible);
-    assert_eq!(
-        (area.limit, area.fraction, position.scrolled_percent(), position.page_percent()),
-        (0., 0., 0., 100.)
-    );
-}
-
-#[test]
-fn page_lengths_and_percentage_destinations_use_the_viewport() {
-    let list = Viewport {
-        value: 0.,
-        content: 1200.,
-        length: 200.,
-        leading: 10.,
-        trailing: 0.,
-        horizontal: false,
-    };
-    let strip = Viewport {
-        content: 1300.,
-        length: 300.,
-        leading: 0.,
-        horizontal: true,
-        ..list
-    };
-    assert_eq!(list.position().page_length, 166.);
-    assert_eq!(strip.position().page_length, 276.);
-    let current = Viewport { value: 100., leading: 0., ..list }.position();
-    for (percent, offset) in [(0., 0.), (25., 250.), (100., 1000.), (400., 1000.), (-4., 0.), (f64::NAN, 100.)] {
-        assert_eq!(current.at_percent(percent), offset);
-    }
-}
-
-#[repr(C)]
-pub struct ScrollPlacement {
-    pub offset: f64,
-    pub bottom: i8,
-}
-
-impl ScrollPlacement {
-    pub const UNCHANGED: Self = Self {
-        offset: f64::NAN,
-        bottom: -1,
-    };
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct ScrollArea {
-    pub limit: f64,
-    pub fraction: f64,
-    pub accessible: bool,
-}
-
-impl Viewport {
-    pub fn area(self, scroll: bool, pager: bool) -> ScrollArea {
-        let p = self.position();
-        ScrollArea {
-            limit: p.furthest,
-            fraction: if p.furthest > 0. {
-                p.value / p.furthest
-            } else {
-                0.
-            },
-            accessible: scroll && !pager && p.furthest > 0.,
-        }
-    }
-
-    pub fn position(self) -> ScrollPosition {
-        ScrollPosition {
-            value: self.value,
-            furthest: (self.content - self.length).max(0.),
-            viewport: self.length,
-            page_length: ScrollPosition::page_step(
-                self.length,
-                if self.horizontal {
-                    [0., 0.]
-                } else {
-                    [self.leading, self.trailing]
-                },
-            ),
-            horizontal: self.horizontal,
-            sticks_to_bottom: false,
-        }
-    }
-
-    pub fn turn(self, direction: u8) -> f64 {
-        let page = match direction {
-            0 => PageDirection::Left,
-            1 => PageDirection::Right,
-            2 => PageDirection::Up,
-            _ => PageDirection::Down,
-        };
-        self.position().turning(page, None).unwrap_or(f64::NAN)
-    }
-
-    pub fn motion(self, delta: f64) -> ScrollPlacement {
-        let mut position = self.position();
-        if !position.move_by(delta) {
-            return ScrollPlacement::UNCHANGED;
-        }
-        ScrollPlacement {
-            offset: position.value,
-            bottom: if position.horizontal {
-                -1
-            } else {
-                i8::from(position.sticks_to_bottom)
-            },
-        }
-    }
-}
-
-#[test]
-fn a_scroll_moves_inside_its_content_and_may_rest_beyond_it() {
-    let view = |value, content, horizontal| Viewport {
-        value,
-        content,
-        length: 100.,
-        leading: 0.,
-        trailing: 0.,
-        horizontal,
-    };
-    let down = [
-        (50., true, 50., false),
-        (-80., true, 0., false),
-        (-1., false, 0., false),
-        (199.4, true, 199.4, false),
-        (0.1, true, 199.5, true),
-        (90., true, 200., true),
-        (3., false, 200., true),
-        (-0.6, true, 199.4, false),
-    ];
-    let mut shown = (0., false);
-    for (step, moves, offset, bottom) in down {
-        let moved = view(shown.0, 300., false).motion(step);
-        assert_eq!(
-            (!moved.offset.is_nan(), moved.bottom >= 0),
-            (moves, moves),
-            "{step}"
-        );
-        if moves {
-            shown = (moved.offset, moved.bottom != 0);
-        }
-        assert!((shown.0 - offset).abs() < 1e-9, "{step} {shown:?}");
-        assert_eq!(shown.1, bottom, "{step}");
-    }
-    assert_eq!(view(5., 80., false).motion(5.).offset, 0.);
-    let mut strip = 0.;
-    for (step, moves, offset) in [
-        (50., true, 50.),
-        (-80., true, 0.),
-        (-1., false, 0.),
-        (500., true, 200.),
-        (1., false, 200.),
-    ] {
-        let moved = view(strip, 300., true).motion(step);
-        assert_eq!(
-            (!moved.offset.is_nan(), moved.bottom),
-            (moves, -1),
-            "{step}"
-        );
-        strip = if moves { moved.offset } else { strip };
-        assert_eq!(strip, offset, "{step}");
-    }
-    assert_eq!(view(5., 60., true).motion(10.).offset, 0.);
-    let mut position = view(50., 300., false).position();
-    for (offset, bottom) in [(-30., false), (120., false), (199.5, true), (260., true)] {
-        position.settle(offset);
-        assert_eq!(
-            (position.value, position.sticks_to_bottom),
-            (offset, bottom)
-        );
-    }
-}
-
 use loom_runtime::controls::wheel::{Phase as RoutePhase, ScrollOutcome, ScrollRoute};
 
 #[repr(C)]
@@ -911,6 +671,7 @@ mod slide_tests {
     }
 }
 
+#[cfg(test)]
 #[repr(C)]
 #[derive(Default)]
 pub struct LiveFlight {
@@ -918,6 +679,7 @@ pub struct LiveFlight {
     pub(crate) remaining: f64,
     active: bool,
 }
+#[cfg(test)]
 pub fn displayed(old: f64, residual: f64, start: f64, duration: f64, now: f64) -> LiveFlight {
     let remaining = NavigationPlan::remaining(Some(start + duration), now, 0.);
     let active = remaining > 0. && residual.is_finite();
@@ -1297,19 +1059,11 @@ impl PagingFrame {
     }
 }
 
+#[cfg(test)]
 #[repr(C)]
 pub struct PagingTravel {
     offset: f64,
     neighbor: i64,
-}
-
-impl PagingTravel {
-    pub fn rest(offset: f64) -> Self {
-        Self {
-            offset,
-            neighbor: -1,
-        }
-    }
 }
 
 #[repr(C)]
@@ -1372,6 +1126,7 @@ pub fn paging_handle(
     .unwrap_or_default()
 }
 
+#[cfg(test)]
 pub fn paging_offset(
     current: f64,
     delta: f64,

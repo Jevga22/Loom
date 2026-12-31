@@ -334,7 +334,6 @@ extension LoomDocumentModalView {
 }
 
 extension NSWindow {
-    static var closeNotification: Notification.Name { NSWindow.willCloseNotification }
     func rect(fromScreen rect: CGRect) -> CGRect { convertFromScreen(rect) }
     func rect(toScreen rect: CGRect) -> CGRect { convertToScreen(rect) }
 }

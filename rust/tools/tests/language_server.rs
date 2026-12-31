@@ -154,6 +154,42 @@ fn hover_signature(reply: &Value) -> &str {
 }
 
 #[test]
+fn a_leading_bom_is_not_code_but_counts_in_editor_positions() {
+    let mut c = Client::new();
+    let u = "untitled:bom";
+    c.open(u, "\u{feff}state title = \"🙂\"\r\nText(title)");
+    assert!(c.issues()[u].is_empty());
+    let hover = c.ask("textDocument/hover", &at(u, 1, 6));
+    assert_eq!(hover_signature(&hover), "state title");
+    assert_eq!(span(hover.field("result").field("range")), [1, 5, 1, 10]);
+    assert_eq!(
+        local_references(&mut c, u, 0, 7, true),
+        [[0, 7, 0, 12], [1, 5, 1, 10]]
+    );
+
+    c.change(u, r#"{"text":"\ufeffText(\"🙂\"); Txt(\"a\")"}"#);
+    assert_eq!(span(c.issues()[u][0].field("range")), [0, 13, 0, 16]);
+    c.change(
+        u,
+        r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"text":""}"#,
+    );
+    assert_eq!(span(c.issues()[u][0].field("range")), [0, 12, 0, 15]);
+}
+
+#[test]
+fn formatting_leaves_the_editors_bom_in_place() {
+    let mut c = Client::new();
+    c.open("untitled:bom", "\u{feff}VStack {\nText(\"🙂\")\n}");
+    let reply = c.ask(
+        "textDocument/formatting",
+        r#"{"textDocument":{"uri":"untitled:bom"},"options":{"tabSize":2,"insertSpaces":true}}"#,
+    );
+    let edit = &reply.field("result").as_list().unwrap()[0];
+    assert_eq!(span(edit.field("range")), [0, 1, 2, 1]);
+    assert_eq!(edit.string("newText"), Some("VStack {\n  Text(\"🙂\")\n}"));
+}
+
+#[test]
 fn hover_matches_equivalent_document_names_at_the_original_range() {
     for (name, usage, end) in [
         ("café", "cafe\u{301}", 19),
@@ -370,6 +406,13 @@ fn diagnostics_use_the_same_text_as_the_imported_module() {
             Some("unknown name missing")
         );
         assert_eq!(span(issues[&parts][0].field("range")), [0, 24, 0, 31]);
+        c.open(&parts, &source);
+        let issues = c.issues();
+        let start = if prefix.is_empty() { 24 } else { 25 };
+        assert_eq!(
+            span(issues[&parts][0].field("range")),
+            [0, start, 0, start + 7]
+        );
         c.open(&parts, "component Tile() {\n    Text(unsaved)\n}");
         assert_eq!(span(c.issues()[&parts][0].field("range")), [1, 9, 1, 16]);
     }

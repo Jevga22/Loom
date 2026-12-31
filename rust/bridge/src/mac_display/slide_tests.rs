@@ -521,3 +521,70 @@ fn a_slide_says_when_the_page_has_work_due() {
     assert_eq!(asked(moving, 0.), due);
     assert!(crate::free(timed) && crate::free(moving));
 }
+
+#[test]
+fn hosted_views_keep_the_order_of_the_document_between_the_planes() {
+    use loom_runtime::session::Input;
+    let document = motion_tests::test_document(r##"
+        meta nativesFollowPaintOrder = true
+        ZStack(alignment: .topLeading) {
+            Rect().fill("#102030").frame(width: 200, height: 180).belowNatives()
+            Media("later").frame(width: 40, height: 20).zIndex(1)
+            Media("first").frame(width: 40, height: 20)
+            Media("raised").frame(width: 40, height: 20).aboveNatives()
+            Media("layer:drawn").frame(width: 24, height: 24)
+            Rect().fill("#ff0000").frame(width: 30, height: 30).margin(leading: 10, top: 10).aboveNatives()
+            ScrollView {
+                ZStack(alignment: .topLeading) {
+                    Media("scrolled").frame(width: 140, height: 80).margin(leading: 20, top: 40)
+                    Rect().fill("#00ff00").frame(width: 40, height: 20).margin(leading: 60, top: 70).aboveNatives()
+                }.frame(width: 180, height: 260)
+            }.frame(width: 180, height: 100).margin(leading: 10, top: 60)
+        }.frame(width: 200, height: 180)
+    "##);
+    let page = crate::page::host::tests::hosted_document(&document, 2);
+    let display = super::open_with_controls(true).id;
+    motion_tests::render(page, 200, 180);
+    let names: Vec<_> = crate::with_page_snapshot(page, |s| {
+        let mut names = Vec::new();
+        s.layout.visit_paint_order(|kind, at| {
+            if kind == Kind::Media { names.push(s.session.instances()[at as usize].identity.0) }
+        });
+        names
+    }).unwrap();
+    assert_eq!(names.len(), 5);
+    let slots = crate::page::query(page, &[Input::Text("mediaSlots"), Input::List(&[Input::Int(Kind::Media as i64)]), Input::Int(0), Input::Bool(false), Input::List(&[]), Input::Bool(false), Input::List(&[])]).unwrap();
+    assert_eq!(u32::from_le_bytes(slots[8..12].try_into().unwrap()), 4, "drawn media is no hosted view");
+    let mut at = 16;
+    let mut ranked = Vec::new();
+    while at < slots.len() {
+        let length = u32::from_le_bytes(slots[at..at + 4].try_into().unwrap()) as usize;
+        let record = &slots[at + 4..at + 4 + length];
+        ranked.push((u32::from_le_bytes(record[..4].try_into().unwrap()), u64::from_le_bytes(record[5..13].try_into().unwrap())));
+        at += 4 + length;
+    }
+    ranked.sort_unstable();
+    let order: Vec<_> = ranked.iter().map(|slot| slot.1).collect();
+    assert!(order.iter().all(|id| names.contains(id)));
+    assert_eq!(order, names.iter().copied().filter(|id| order.contains(id)).collect::<Vec<_>>());
+    let raised = |display| {
+        let state = crate::find::<Mutex<Presenter>>(display).unwrap();
+        let state = state.lock().unwrap();
+        let below = |root| {
+            let (mut open, mut drawn) = (vec![root], 0);
+            while let Some(id) = open.pop() {
+                let Some((_, node)) = state.previous.nodes.iter().find(|(known, _)| *known == id) else { continue };
+                drawn += usize::from(id != root && node.children.is_empty());
+                open.extend(&node.children);
+            }
+            drawn
+        };
+        (below(super::LOWER_ROOT), below(super::UPPER_ROOT))
+    };
+    assert_eq!(present(display, page, 2., 0, accept), Some(1));
+    assert_eq!(raised(display), (1, 2));
+    assert_eq!(super::raise_in_scrolls(display, true), Some(()));
+    assert_eq!(present(display, page, 2., 0, accept), Some(1));
+    assert_eq!(raised(display), (1, 3));
+    assert!(crate::free(display) && crate::free(page));
+}

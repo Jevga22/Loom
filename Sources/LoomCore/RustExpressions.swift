@@ -6,7 +6,7 @@ extension VM {
     static let hostKey = "LoomCore.VM.environment"
 
     static func eval(_ bytes: [UInt8], index: Int, slots: [Value], locals: [Value], functions: [Value] = [], env: LoomEnvironment?, work: inout Int) -> Value {
-        guard !bytes.isEmpty, let expression = UInt32(exactly: index), locals.count <= 255, slots.count <= Int(DecodeLimits.defaults.states) else { return .null }
+        guard !bytes.isEmpty, let expression = UInt32(exactly: index), locals.count <= 255, slots.count <= 4096 else { return .null }
         let payload = LoomRustPacket(.list([.list(slots), .list(locals)] + functions)).bytes
         let thread = Thread.current.threadDictionary, previous = thread[hostKey]
         thread[hostKey] = env

@@ -46,20 +46,6 @@ fn encode(out: &mut impl Write, color: &Color<'_>) -> io::Result<()> {
     }
 }
 
-#[derive(Default)]
-#[repr(C)]
-pub(crate) struct Hex {
-    digits: [u8; 9],
-}
-
-pub(crate) fn hex(value: u32) -> Hex {
-    Hex { digits: Color::hex(value) }
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct Components(pub [f64; 4]);
-
 pub(crate) fn parse(mode: u64, input: &[u8], mut output: &mut [u8]) -> bool {
     let Ok(text) = str::from_utf8(input) else {
         return false;

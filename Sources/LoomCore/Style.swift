@@ -138,8 +138,8 @@ public enum ColorRef: Hashable {
     public var string: String {
         if case let .token(token) = self { return token }
         if case let .rgba(value) = self {
-            let d = loom_color_hex(value).digits
-            return String(decoding: [d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, d.8], as: UTF8.self)
+            let hex = String(value, radix: 16)
+            return "#" + String(repeating: "0", count: 8 - hex.count) + hex
         }
         return String(decoding: Self.answer([packet]) ?? [], as: UTF8.self)
     }
@@ -166,7 +166,8 @@ public enum ColorRef: Hashable {
     }
 
     @inlinable public static func packed(_ c: SIMD4<Double>) -> UInt32 {
-        loom_color_pack(.init(r: c.x, g: c.y, b: c.z, a: c.w))
+        let b = (pointwiseMax(.zero, pointwiseMin(.one, c)) * 255.0).rounded(.toNearestOrAwayFromZero)
+        return UInt32(b.x) << 24 | UInt32(b.y) << 16 | UInt32(b.z) << 8 | UInt32(b.w)
     }
 }
 
@@ -424,7 +425,6 @@ struct RareFx: StylePart {
     var game: Value = .null
     var sound: Value = .null
     var audio: Value = .null
-    var snapshotSource: Value = .null
     static let defaults = RareFx()
 }
 
@@ -1087,7 +1087,7 @@ struct RareLayout: StylePart {
         case .game: self.game = v
         case .sound: self.sound = v
         case .audio: self.audio = v
-        case .snapshotSource: self.snapshotSource = v
+        case .snapshotSource: break
         case .reveal: self.reveal = v
         case .firstLineIndent: self.firstLineIndent = Style.scalar(key, v)
         case .kerning: self.kerning = Style.scalar(key, v)

@@ -143,24 +143,6 @@ fn screens(root: &str) -> String {
     text
 }
 
-pub(crate) fn plan_move(id: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
-    crate::bytes(|| {
-        let (to, name) = str::from_utf8(input).ok()?.split_once('\n')?;
-        let to = to.parse::<i64>().ok()?;
-        crate::with_page_snapshot(id, |snapshot| {
-            let rows = steps::Rows { runtime: snapshot.session, page: snapshot.layout };
-            let [Some(at), None] = snapshot.layout.unique_instance(snapshot.session, name, None).ok()? else {
-                return None;
-            };
-            Some(match rows.plan(at as usize, to) {
-                Ok(Some((owner, from))) => format!("[6,{owner},{from},{to}]").into_bytes(),
-                Ok(None) => b"[]".to_vec(),
-                Err(reason) => reason.into_bytes(),
-            })
-        })?
-    })
-}
-
 pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
     use loom_compiler::language::Fields;
     use std::sync::Mutex;
@@ -189,6 +171,8 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
         }
         let result = if kind == 3 {
             fixtures::plan(input)?
+        } else if kind == 7 {
+            fixtures::on_page(input)?
         } else if kind == 1 {
             use loom_compiler::language::Fields;
             let request = loom_compiler::json::read(input, 2_000_032, 12, true)?;

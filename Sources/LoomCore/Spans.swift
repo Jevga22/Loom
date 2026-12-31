@@ -419,7 +419,7 @@ public struct LoomRichText: Hashable {
         for r in runs {
             guard let q = r.quote else { continue }
             if out.isEmpty { out.reserveCapacity(min(32, runs.count)) }
-            if let last = out.last, loom_span_region(r.location, r.length, last.range.upperBound, -1) == 2, last.quote == q { out[out.count - 1].range.length += r.length } else { out.append((r.range, q)) }
+            if let last = out.last, last.range.upperBound == r.location, last.quote == q { out[out.count - 1].range.length += r.length } else { out.append((r.range, q)) }
         }
         return out
     }
@@ -428,7 +428,7 @@ public struct LoomRichText: Hashable {
         var out: [NSRange] = []
         for r in runs where r.spoiler {
             if out.isEmpty { out.reserveCapacity(min(32, runs.count)) }
-            if let last = out.last, loom_span_region(r.location, r.length, last.upperBound, -1) == 2 { out[out.count - 1].length += r.length } else { out.append(r.range) }
+            if let last = out.last, last.upperBound == r.location { out[out.count - 1].length += r.length } else { out.append(r.range) }
         }
         return out
     }
@@ -647,9 +647,9 @@ public enum LoomRichMarkdown {
         return LoomRichText(string: text, runs: runs)
     }
 
-    private static let markers = (UInt8.min...UInt8.max).map { loom_markdown_marker($0) }
+    private static let markers = (UInt8.min...UInt8.max).map { $0 == 42 || $0 == 126 || $0 == 91 || $0 == 96 || $0 == 92 || $0 == 124 }
 
-    private static func hasMarker(_ text: String) -> Bool {
+    static func hasMarker(_ text: String) -> Bool {
         let table = markers
         if #available(macOS 26, *) {
             let bytes = text.utf8.span

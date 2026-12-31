@@ -27,11 +27,13 @@ pub struct Node {
 pub struct Skin {
     pub joints: Vec<usize>,
     pub inverse_bind: Vec<Matrix>,
+    pub is_mirrored: bool,
 }
 pub struct Scene {
     pub nodes: Vec<Node>,
     pub children: Vec<usize>,
     pub order: Vec<usize>,
+    pub ranks: Vec<usize>,
     pub skins: Vec<Skin>,
 }
 pub(super) fn sanitize(raw: Option<&str>, fallback: &str, max: usize) -> String {
@@ -79,6 +81,17 @@ fn field<const N: usize>(
     } else {
         Ok(default)
     }
+}
+fn shared_root(joints: &[usize], nodes: &[Node], ranks: &[usize]) -> Option<usize> {
+    let path = |joint: &usize| {
+        let mut path: Vec<_> = std::iter::successors(Some(*joint), |&i| nodes[i].parent).collect();
+        path.reverse();
+        path
+    };
+    let first = path(joints.iter().min_by_key(|&&i| ranks[i])?);
+    let last = path(joints.iter().max_by_key(|&&i| ranks[i])?);
+    let shared = first.into_iter().zip(last).take_while(|(a, b)| a == b);
+    shared.last().map(|(i, _)| i)
 }
 fn instances(o: &Object<'_>, i: usize, store: &Store<'_>) -> Result<Option<Instances>> {
     let Some(raw) = o
@@ -293,6 +306,10 @@ impl Scene {
         root.list("materials", options.limits.materials)?;
         root.list("textures", options.images)?;
         root.list("images", options.images)?;
+        let mut ranks = vec![0; count];
+        for (rank, &i) in order.iter().enumerate() {
+            ranks[i] = rank
+        }
         let entries = root.list("skins", 1024)?;
         let mut skins = Vec::with_capacity(entries.len());
         for (i, o) in entries.iter().enumerate() {
@@ -329,15 +346,20 @@ impl Scene {
             } else {
                 vec![IDENTITY; joints.len()]
             };
+            let root = o.index("skeleton").filter(|&j| j < count);
+            let root = root.or_else(|| shared_root(&joints, &nodes, &ranks));
+            let is_mirrored = root.is_some_and(|j| is_mirrored(&nodes[j].global));
             skins.push(Skin {
                 joints,
                 inverse_bind,
+                is_mirrored,
             });
         }
         Ok(Self {
             nodes,
             children,
             order,
+            ranks,
             skins,
         })
     }

@@ -760,7 +760,7 @@ package enum LoomSwiftTrial {
 
 public struct Document: Hashable {
     public static let magic: [UInt8] = Array("LOOM".utf8)
-    public static let formatVersion = DecodeLimits.defaults.version
+    public static let formatVersion: UInt16 = 10
 
     public var title: String { didSet { facts = LoomDocumentFactsBox() } }
     public var state: [StateSlot] { didSet { slotIndex = LoomSlotIndex(state); decoded = LoomNodeFactsBox(); facts = LoomDocumentFactsBox() } }

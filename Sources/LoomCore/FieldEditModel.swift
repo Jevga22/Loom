@@ -19,7 +19,6 @@ public struct LoomFieldEditResult: Equatable, Hashable, Sendable {
         self.rejected = rejected
     }
 
-    public var anyChange: Bool { textChanged || selectionChanged || markedChanged || committed }
 }
 
 public struct LoomFieldEditor: Equatable, Sendable {

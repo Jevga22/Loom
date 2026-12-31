@@ -53,6 +53,8 @@ mod media_slots;
 pub(crate) use media_slots::lifted;
 mod projection;
 mod queries;
+#[cfg(test)]
+pub(crate) use queries::query;
 mod raised;
 mod find;
 mod pins;
@@ -3867,6 +3869,21 @@ pub(crate) mod motion_tests {
         let event = Input::Hover { point: Point { x, y }, leave_local: None, content_changed: false };
         let input = TimedInput { time: live.surface.now, event };
         live.page.step_inputs(&[], &[input], live.surface, &mut live.metrics, |_, _, _| Tap::default()).unwrap();
+    }
+
+    pub(crate) fn render(page: u64, width: i64, height: i64) {
+        let mut w = b"LPS1LPI1".to_vec();
+        w.extend([6, 3, 0, 0, 0, 5, 6, 0, 0, 0]);
+        w.extend_from_slice(b"render");
+        w.extend([6, 8, 0, 0, 0]);
+        for n in [width, height, 0, 1, 2, 16 | 16777216 | (1 << 25), 0, 1] {
+            w.push(3);
+            w.extend_from_slice(&n.to_le_bytes());
+        }
+        w.extend([6, 0, 0, 0, 0]);
+        let reply = step(page, Some(&w), Output::Advance);
+        assert_eq!(reply.state, crate::DONE);
+        if reply.id != 0 { assert!(crate::free(reply.id)); }
     }
 
     pub(crate) fn schedule(id: u64) -> (bool, f64) {

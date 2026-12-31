@@ -10,7 +10,7 @@ public struct LoomMarkdown {
     public static let linksOnly = LoomRichMarkdown.linksOnly
 
     public static func needsParsing(_ text: String, bold: Bool = true) -> Bool {
-        loom_markdown_needs(text, text.utf8.count, bold)
+        text.utf8.contains(UInt8(ascii: "[")) || bold && text.contains("**")
     }
 
     public static func parse(_ text: String, bold detectBold: Bool = true) -> LoomMarkdown {

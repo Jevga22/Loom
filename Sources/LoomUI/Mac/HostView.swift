@@ -28,6 +28,10 @@ private func sanitizeViewFrame(_ frame: NSRect) -> NSRect {
     return NSMakeRect(x, y, w, h)
 }
 
+public protocol LoomBackgroundColorView: AnyObject {
+    var backgroundColor: CGColor { get set }
+}
+
 open class LoomHostView: NSView, LoomAppearanceView, LoomBackgroundColorView, LoomEventTransparentView {
     open override var wantsUpdateLayer: Bool { true }
     open var userInteractionEnabled = true

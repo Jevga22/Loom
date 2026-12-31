@@ -15,8 +15,10 @@ private final class CountedView: NSTextView {
 private final class NamedControl: LoomNativeControl {
     let name: String
     let view: NSView
-    init(_ name: String) {
+    let followsAncestorMotion: Bool, followsAncestorOpacity: Bool
+    init(_ name: String, follows: Bool = false) {
         self.name = name
+        (followsAncestorMotion, followsAncestorOpacity) = (follows, follows)
         view = CountedView(frame: .zero)
     }
     func update(_ element: Element, theme: LoomTheme, animated: Bool) {}
@@ -89,25 +91,33 @@ final class PresentedNativeOrderTests: XCTestCase {
                 ZStack { Media("protected").frame(width: 20, height: 20) }.preventsCapture()
             }.opacity(0.5).fillWidth().fillHeight()
             """)
-        var context = LoomUIContext(theme: .light, localize: { $0 })
-        context.platform.directPage = "slots"
-        var mounted: [String] = []
-        let app = LoomApplicationPage(id: "slots", document: doc, context: context, initialState: [:],
-                                      frame: CGRect(x: 0, y: 0, width: 300, height: 200), media: { element, _ in
-            mounted.append(element.style.image)
-            return NamedControl(element.style.image)
-        }, trust: .app)
-        let host = try XCTUnwrap(app.platformView as? LoomMacPageView)
-        app.startSources()
-        app.set(["on": .bool(true)])
-        host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(mounted, ["probe"])
-        let layer = try XCTUnwrap(host.subviews.first?.layer)
-        let paths = layer.animationKeys()?.compactMap { (layer.animation(forKey: $0) as? CAKeyframeAnimation)?.keyPath } ?? []
-        XCTAssertTrue(paths.contains("transform"))
-        XCTAssertTrue(paths.contains("opacity"))
-        app.page?.close()
-        XCTAssertTrue(host.subviews.isEmpty)
+        for (choice, follows) in [("off", true), ("off", false), ("slots", true), ("slots", false)] {
+            var context = LoomUIContext(theme: .light, localize: { $0 })
+            context.platform.directPage = choice
+            var mounted: [String: NamedControl] = [:]
+            let app = LoomApplicationPage(id: "slots", document: doc, context: context, initialState: [:],
+                                          frame: CGRect(x: 0, y: 0, width: 300, height: 200), media: { element, _ in
+                let control = NamedControl(element.style.image, follows: follows)
+                mounted[element.style.image] = control
+                return control
+            }, trust: .app)
+            let host = try XCTUnwrap(app.platformView)
+            XCTAssertEqual(host is LoomMacPageView, choice == "slots")
+            let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            app.startSources()
+            app.set(["on": .bool(true)])
+            host.updateNow()
+            if choice == "slots" { XCTAssertEqual(Array(mounted.keys), ["probe"]) }
+            let layer = try XCTUnwrap(mounted["probe"]?.view.layer)
+            let paths = layer.animationKeys()?.compactMap { (layer.animation(forKey: $0) as? CAKeyframeAnimation)?.keyPath } ?? []
+            XCTAssertEqual(paths.contains("transform"), follows, choice)
+            XCTAssertEqual(paths.contains("opacity"), follows, choice)
+            app.page?.close()
+            if choice == "slots" { XCTAssertTrue(host.subviews.isEmpty) }
+        }
     }
 
     @available(macOS 14.0, *)

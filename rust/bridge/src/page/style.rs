@@ -1,7 +1,7 @@
 use super::{LoomBridgeAnswer, bytes};
 use loom_compiler::{NodeKind, PropKey};
 use loom_runtime::{
-    controls::{drops::DropKinds, named_anchor, page::elastic_edges},
+    controls::{drops::DropKinds, page::elastic_edges},
     environment::Color,
     layout::{
         page::affects_layout,
@@ -245,11 +245,6 @@ fn alignment(text: &str) -> u8 {
     AlignCode::new(Input::Text(text)).bits()
 }
 
-pub(crate) fn anchor(text: &str, rtl: bool) -> u8 {
-    let p = named_anchor(text, rtl);
-    (p.x * 2.) as u8 | ((p.y * 2.) as u8) << 2
-}
-
 #[derive(Default)]
 struct FeatureSets {
     names: Vec<Arc<str>>,
@@ -412,26 +407,6 @@ fn pager_clamps_the_selected_index_before_reading_the_child() {
         assert_eq!(Tree::page_index(value, 4), index);
         assert_eq!(Tree::page_index(value, 0), 0);
     }
-}
-
-pub(crate) fn order_rows(indices: &[i64], order: &mut [usize]) -> bool {
-    if indices.len() != order.len() || indices.is_sorted() {
-        return false;
-    }
-    for (i, slot) in order.iter_mut().enumerate() {
-        *slot = i;
-    }
-    order.sort_unstable_by_key(|&i| (indices[i], i));
-    true
-}
-
-#[test]
-fn realized_rows_keep_equal_indices_and_skip_an_ordered_projection() {
-    let mut order = [0; 5];
-    assert!(order_rows(&[3, 1, 1, 4, -1], &mut order));
-    assert_eq!(order, [4, 1, 2, 0, 3]);
-    assert!(!order_rows(&[-1, 1, 1, 3, 4], &mut order));
-    assert_eq!(order, [4, 1, 2, 0, 3]);
 }
 
 fn inspected_value(values: Values<'_>, value: Value) -> Option<Value> {

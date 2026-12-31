@@ -8,17 +8,10 @@ LoomBridgeAnswer loom_page_model_pixels(uint64_t page, float w, float h, size_t 
 LoomBridgeAnswer loom_page_fill(uint64_t arguments, const uint8_t *_Nonnull strings, size_t length);
 LoomBridgeAnswer loom_page_compile_plan(uint64_t name_length, const uint8_t *_Nonnull plan, size_t length);
 typedef void (*LoomPageAsk)(uint64_t host, uint32_t kind, uint64_t request, size_t length);
-typedef struct { uint8_t digits[9]; } LoomColorHex;
-LoomColorHex loom_color_hex(uint32_t value);
 uint32_t loom_color_parse(uint64_t mode, const char *_Nonnull text, size_t length, uint8_t *_Nonnull output, size_t capacity);
 LoomBridgeAnswer loom_color_transform(uint64_t reserved, const uint8_t *_Nonnull input, size_t length);
 typedef struct { size_t offset; bool failed; LoomBridgeAnswer output; } LoomBinaryRead;
 typedef struct { size_t bytes; int64_t nodes, expressions, strings, collection, shapes; size_t depth; } LoomReadLimits;
-typedef struct {
-    uint32_t bytes, nodes, expressions, strings, collection, shapes, states, functions, depth, bundled;
-    uint16_t version;
-} LoomBinaryLimits;
-LoomBinaryLimits loom_binary_limits(void);
 LoomBinaryRead loom_binary_prefix(const uint8_t *_Nonnull bytes, size_t length, LoomReadLimits limits);
 LoomBinaryRead loom_document_validate(const uint8_t *_Nonnull bytes, size_t length, LoomReadLimits limits, LoomVectorLimits vectors, bool names);
 /* One word for each node, after the tables of `loom_document_validate`; then one word for each state slot, then the calls of functions:
@@ -52,28 +45,20 @@ enum {
 };
 typedef struct { uint32_t instructions, actions; uint8_t builtin, each, high; } LoomBinaryUses;
 uint16_t loom_binary_version(uint16_t requested, LoomBinaryUses uses, bool asynchronous, bool shapes, bool vectors);
-#define LOOM_HOST_DENIED ((uint8_t)255)
-#define LOOM_HOST_SENSITIVE ((uint8_t)254)
-LoomBridgeAnswer loom_host_reason(uint8_t code);
-uint64_t loom_host_grants(uint8_t kind, uint8_t access, bool sensitive);
 size_t loom_list_merge(intptr_t *_Nonnull matched, size_t count, intptr_t *_Nonnull removed, size_t old_count, intptr_t *_Nonnull places, size_t length);
 uint16_t loom_style_features(const uint8_t *_Nonnull input, size_t length);
 LoomBridgeAnswer loom_style_feature_names(uint16_t id);
-typedef struct { double r, g, b, a; } LoomColorComponents;
-uint32_t loom_color_pack(LoomColorComponents color);
 typedef struct { double top, leading, bottom, trailing; } LoomStyleEdges;
 LoomStyleEdges loom_style_edges(uint16_t id, double value, LoomStyleEdges current);
 double loom_style_scalar(uint16_t id, double value);
 uint8_t loom_style_choice(uint16_t id, const char *_Nonnull text, size_t length);
 typedef struct { double length, percent; } LoomStyleExtent;
-bool loom_style_order_rows(const int64_t *_Nonnull indices, size_t count, size_t *_Nonnull order);
 LoomStyleExtent loom_style_extent(const char *_Nonnull text, size_t length);
 uint8_t loom_style_drop_kinds(const uint8_t *_Nonnull input, size_t length);
 uint8_t loom_style_node(const char *_Nonnull name, size_t length);
 uint16_t loom_style_property(const char *_Nonnull name, size_t length);
 uint16_t loom_style_kind_flags(uint8_t id);
 uint8_t loom_style_property_flags(uint16_t id);
-uint8_t loom_style_anchor(const char *_Nonnull name, size_t length, bool rtl);
 LoomBridgeAnswer loom_expression_evaluate(const uint8_t *_Nonnull program, size_t program_length, uint32_t expression, bool app, const uint8_t *_Nonnull input, size_t length, LoomPageAsk _Nonnull ask);
 enum {
     LOOM_FACT_WATCHES_CHANGES = 1u << 0,

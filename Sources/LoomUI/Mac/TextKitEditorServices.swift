@@ -1,5 +1,4 @@
 import AppKit
-import CLoomBridge
 import LoomCore
 
 extension LoomTextKitEditor {

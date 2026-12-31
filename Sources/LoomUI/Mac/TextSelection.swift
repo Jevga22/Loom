@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 import LoomBridge
 import LoomCore
@@ -202,16 +201,16 @@ extension LoomView {
         renderer.updateHostedVisibility()
         guard renderer.hasPlayableMedia else { return }
         guard let window, !isHiddenOrHasHiddenAncestor, let layer else { return stopInlinePlayback() }
-        let playback = loom_text_playback(showsHostedLayers, window.isForeground, LoomDocumentModal.covers(self), renderer.playsInBackgroundWindow, renderer.viewportPlaybackHosts.count)
-        guard playback.live else { return stopInlinePlayback() }
-        renderer.backgroundPlayback = playback.background
+        let covered = LoomDocumentModal.covers(self), active = window.isForeground && !covered, canShow = showsHostedLayers && (active || renderer.playsInBackgroundWindow)
+        guard canShow || (!covered && renderer.viewportPlaybackHosts.count > 0) else { return stopInlinePlayback() }
+        renderer.backgroundPlayback = canShow && !active
         let visible = visibleRect, attachedViewport = visible.isEmpty ? nil : layer.convert(visible, to: content)
         let starts = hostedPace.starts(in: visible, at: renderer.hostedStartClock())
         (renderer.hostedStartDwell, renderer.hostedStartBudget) = (starts.dwell, starts.budget)
         renderer.hostedScrollVelocity = hostedPace.velocity
         renderer.heldHostedStarts = false
-        if !renderer.nativePlayback.isEmpty { updateNativePlayback(visible: playback.visible ? visible : nil) }
-        renderer.updateInlinePlayback(visible: playback.visible ? attachedViewport : nil, attachedViewport: playback.attached ? attachedViewport : nil)
+        if !renderer.nativePlayback.isEmpty { updateNativePlayback(visible: canShow ? visible : nil) }
+        renderer.updateInlinePlayback(visible: canShow ? attachedViewport : nil, attachedViewport: !covered ? attachedViewport : nil)
         if renderer.heldHostedStarts, !hostedPace.retries {
             hostedPace.retries = true
             DispatchQueue.main.asyncAfter(deadline: .now() + LoomHostedPace.dwell + 0.02) { [weak self] in
@@ -244,10 +243,13 @@ extension LoomView {
                     if playable, dwell > 0, !slot.playing { leaves = renderer.leavesBeforeFirstFrame(rect, visible: visible) }
                 }
             }
-            let next = loom_text_start(slot.playing, playable, leaves, slot.visibleSince, now, dwell, budget)
-            (slot.visibleSince, budget) = (next.since, next.budget)
-            if next.held { renderer.heldHostedStarts = true }
-            guard next.changed else { continue }
+            slot.visibleSince = playable ? slot.visibleSince : 0
+            guard slot.playing != playable else { continue }
+            if playable, budget < .max {
+                if slot.visibleSince == 0 { slot.visibleSince = now }
+                if leaves || now - slot.visibleSince < dwell || budget <= 0 { renderer.heldHostedStarts = true; continue }
+                budget -= 1
+            }
             slot.playing = playable
             control.setPlayable(playable)
         }

@@ -16,20 +16,10 @@ size_t loom_text_link_batch(const uint8_t *_Nullable text, size_t length, uint32
 
 typedef struct { bool copy, move, generic; } LoomDropOffer;
 typedef struct {
-    size_t destination, source, start, length;
-    bool grouped, erase, restore, finished, accepted;
-} LoomDropTransfer;
-typedef struct { bool caret; uint8_t action; } LoomDropHover;
-LoomDropHover loom_drop_hover(size_t index, intptr_t start, size_t count, bool same, LoomDropOffer offer, bool local, uint32_t flags);
-bool loom_drop_removed(intptr_t start, size_t count, bool moved, size_t length);
-typedef struct {
     intptr_t anchor, head, caret, press;
     LoomCheckingRange marked, saved, dragged, pending, replacement;
 } LoomEditorPositions;
 LoomEditorPositions loom_editor_follow(LoomEditorPositions positions, intptr_t delta, intptr_t length, intptr_t original, bool external);
-LoomDropTransfer loom_drop_begin(size_t index, intptr_t start, size_t count, bool same, bool moving, size_t length);
-LoomDropTransfer loom_drop_reply(LoomDropTransfer step, bool accepted);
-bool loom_text_service(bool sends, bool send_ok, bool returns, bool return_ok, bool selected, bool editable);
 
 typedef struct { uint32_t value; bool opens, closes; } LoomBreakScalar;
 typedef struct { double lower, upper; } LoomClusterWidths;
@@ -50,14 +40,8 @@ LoomLabelText loom_label_open(uint64_t earlier, intptr_t offset, size_t same, si
                               const LoomLabelLetter *_Nullable letters, size_t count, const LoomLabelSpan *_Nullable spans, size_t spanCount,
                               const LoomLabelLook *_Nullable looks, size_t lookCount, const intptr_t *_Nullable breaks, size_t total,
                               const LoomBreakScalar *_Nullable fallback, size_t scalars, const LoomBidiPart *_Nullable parts, size_t readings);
-typedef struct { double width; int64_t lines; } LoomTextRoom;
-typedef struct { double x, y, width, height; } LoomTextInkBounds;
 typedef struct { bool drawing, rounded; } LoomTextMeasurement;
-size_t loom_text_limits(void);
-LoomTextRoom loom_text_room(double width, int64_t lines);
-LoomTextInkBounds loom_text_outline(double x, double y, double width, double height, double scale);
 LoomTextMeasurement loom_text_measurement(const char *_Nonnull key, size_t length);
-double loom_text_answer_width(LoomTextMeasurement plan, double width, double height, int64_t lines);
 LoomBridgeAnswer loom_text_question(uint64_t options, const uint8_t *_Nonnull data, size_t count);
 
 typedef struct {
@@ -189,11 +173,6 @@ typedef struct { double x, y, width, height; } LoomPaintBounds;
 LoomPaintBounds loom_inline_band(double left, double right, double ascent, double descent, double x, double y, bool emoji, double height, bool fixed, double font_height);
 LoomPaintBounds loom_text_image_place(LoomPaintBounds frame, size_t width, size_t height, double image_scale, double scale, bool shown, bool only, bool spoiler);
 
-typedef struct { bool live, visible, background, attached; } LoomTextPlayback;
-LoomTextPlayback loom_text_playback(bool visible, bool foreground, bool covered, bool background, size_t hosts);
-typedef struct { double since; intptr_t budget; bool held, changed; } LoomTextStart;
-LoomTextStart loom_text_start(bool playing, bool playable, bool leaves, double since, double now, double dwell, intptr_t budget);
-
 typedef struct { int64_t index; double x, advance; } LoomPieceGlyph;
 typedef struct { size_t start, end; double left, right; } LoomPieceSpan;
 size_t loom_text_piece_spans(const LoomPieceGlyph *_Nonnull glyphs, size_t count, int64_t start, int64_t end, bool slabs, bool token, double edge, LoomPieceSpan *_Nonnull spans);
@@ -272,7 +251,6 @@ typedef enum {
 } LoomEditorChecking;
 typedef struct { LoomEditorPermission permission; LoomEditorChecking checking; } LoomEditorDecision;
 LoomEditorDecision loom_editor_decide(const char *_Nonnull name, size_t length, bool editable, size_t textLength, bool selected);
-bool loom_editor_valid_lookup(const uint8_t *_Nullable text, size_t length);
 size_t loom_editor_replacement_order(const size_t *_Nullable pairs, size_t count, size_t scopeStart, size_t scopeLength, uint32_t *_Nullable out);
 LoomEditorSelection loom_editor_selection(size_t initialStart, size_t initialLength, size_t scopeStart, size_t scopeLength, const size_t *_Nullable edits, size_t count);
 

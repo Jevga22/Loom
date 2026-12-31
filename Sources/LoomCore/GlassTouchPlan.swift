@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 import LoomGeometry
 
@@ -45,19 +44,20 @@ public enum LoomGlassTouchPlan {
 
     public static func stretch(size: CGSize, tracking: Bool, delta: CGPoint, lift: Double = 4) -> LoomGlassStretch {
         guard tracking else { return .identity }
-        return LoomGlassStretch(loom_glass_touch_stretch(Double(size.width), Double(size.height), Double(delta.x), Double(delta.y), lift))
+        let w = max(1, Double(size.width)), h = max(1, Double(size.height)), aspect = w / h, base = 1 + lift / max(w, h)
+        let x = Double(delta.x) / aspect, y = Double(delta.y), length = (x * x + y * y).squareRoot()
+        if length == 0 { return LoomGlassStretch(scaleX: base, scaleY: base, tx: 0, ty: 0) }
+        let nx = x / length, ny = y / length, k = -1 / ((length / h) / (5 * aspect) + 1) + 1
+        let a = 1 + ((h + 16 / aspect) / h - 1) * k * aspect * abs(abs(nx) - abs(ny))
+        let (sx, sy) = abs(nx) > abs(ny) ? (base * a, base * (1 / a)) : (base * (1 / a), base * a)
+        return LoomGlassStretch(scaleX: sx, scaleY: sy, tx: nx * 24 * k, ty: ny * 24 * k)
     }
 }
 
 public struct LoomGlassStretch: Equatable {
-    public var scaleX: Double
-    public var scaleY: Double
-    public var tx: Double
-    public var ty: Double
+    public var scaleX, scaleY, tx, ty: Double
 
     public init(scaleX: Double, scaleY: Double, tx: Double, ty: Double) { (self.scaleX, self.scaleY, self.tx, self.ty) = (scaleX, scaleY, tx, ty) }
-
-    init(_ pull: LoomGlassTouchStretch) { self.init(scaleX: pull.scaleX, scaleY: pull.scaleY, tx: pull.tx, ty: pull.ty) }
 
     public static let identity = LoomGlassStretch(scaleX: 1, scaleY: 1, tx: 0, ty: 0)
 
@@ -69,9 +69,7 @@ public struct LoomGlassStretch: Equatable {
 }
 
 public struct LoomGlassPressSpringParameters: Equatable {
-    public let mass: CGFloat
-    public let stiffness: CGFloat
-    public let damping: CGFloat
+    public let mass, stiffness, damping: CGFloat
 
     public init(mass: CGFloat, stiffness: CGFloat, damping: CGFloat) { (self.mass, self.stiffness, self.damping) = (mass, stiffness, damping) }
 

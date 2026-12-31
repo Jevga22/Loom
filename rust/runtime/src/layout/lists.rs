@@ -321,7 +321,7 @@ impl<M: Measurer> Pass<'_, M> {
                 break;
             }
             let row = self.rows(c).elements[i];
-            if row != NIL {
+            if row != NIL && !self.waits_for_rows(row) {
                 let laid = self.laid(row);
                 for k in 0..laid.len() {
                     let answer = self.size(self.id(laid, k), axis.proposal);
@@ -342,9 +342,11 @@ impl<M: Measurer> Pass<'_, M> {
                 for k in 0..laid.len() {
                     self.put(self.id(laid, k), axis, place, walk);
                 }
+            }
+            if row != NIL && !self.waits_for_rows(row) {
                 self.rows_mut(c).heights[i] = stored(walk.y - start);
             } else {
-                walk.y += known(self.rows(c).heights[i], if estimate > 0.0 { estimate } else { DEFAULT_ROW });
+                walk.y = start + known(self.rows(c).heights[i], if estimate > 0.0 { estimate } else { DEFAULT_ROW });
             }
         }
         if walk.sections {
@@ -477,6 +479,9 @@ impl<M: Measurer> Pass<'_, M> {
                     placements.push((view, i as u32, height, main));
                 }
                 height += main;
+            }
+            if self.waits_for_rows(row) {
+                continue;
             }
             let old = self.rows(c).heights[i];
             if height == known(old, estimate) {
@@ -689,6 +694,9 @@ impl<M: Measurer> Pass<'_, M> {
                 for k in 0..laid.len() {
                     let view = self.id(laid, k);
                     height += self.size(view, if header { header_proposal } else { proposal }).height;
+                }
+                if self.waits_for_rows(row) {
+                    continue;
                 }
             }
             let rows = self.rows_mut(c);

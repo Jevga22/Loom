@@ -35,7 +35,7 @@ final class FlightTests: LoomUITestCase {
 
     private func landing(_ row: Element, in view: LoomView) -> LoomFlightLanding? {
         guard let page = view.rustPage, let id = page.lentIdentity(row) else { return nil }
-        return LoomFlights.landings.first { $0.view === view && $0.identity == id && page.presents($0.host) }
+        return LoomFlights.landings.first { $0.page === page && $0.identity == id && page.presents($0.host) }
     }
 
     private let composer = """

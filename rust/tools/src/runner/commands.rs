@@ -493,14 +493,7 @@ impl Screen<'_> {
                     Some(i) => i,
                     None => self.existing(id, args.name)?,
                 };
-                let row = self.target(i, PropKey::OnReveal).ok_or_else(|| steps::no_reveal(id))?;
-                let reveal = self.property(row, PropKey::Reveal).unwrap_or_default();
-                let options = ["leading", "trailing"]
-                    .iter()
-                    .flat_map(|k| reveal.field(k).as_list().unwrap_or_default())
-                    .filter_map(|v| v.string("id"))
-                    .collect::<Vec<_>>();
-                steps::swipe(id, option, options, self.flag(row, PropKey::Disabled))?;
+                let row = steps::reveal(&self.runtime, i, id, option)?;
                 self.activate(row, PropKey::OnReveal, &[Value::string(option)])
             }
             "focus" => {

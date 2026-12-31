@@ -1,4 +1,3 @@
-import CLoomBridge
 import LoomGeometry
 
 public struct ElementStyle {
@@ -138,7 +137,6 @@ public struct ElementStyle {
     public var panel3d: Value { element.storedStyle.panel3d }
     public var sound: Value { element.storedStyle.sound }
     public var audio: Value { element.storedStyle.audio }
-    public var snapshotSource: Value { element.storedStyle.snapshotSource }
     public var particles: Value { element.storedStyle.particles }
     public var replicate: Value { element.storedStyle.replicate }
     public var transform: Value { element.storedStyle.transform }
@@ -149,8 +147,10 @@ public struct ElementStyle {
         case let .record(r):
             return CGPoint(x: r["x"]?.asCoordinate ?? 0.5, y: r["y"]?.asCoordinate ?? 0.5)
         case let .string(s):
-            let code = loom_style_anchor(s, s.utf8.count, element.rightToLeft)
-            return CGPoint(x: CGFloat(code & 3) * 0.5, y: CGFloat(code >> 2) * 0.5)
+            let start: CGFloat = element.rightToLeft ? 1 : 0
+            let x: CGFloat = switch s { case "leading", "topLeading", "bottomLeading": start; case "trailing", "topTrailing", "bottomTrailing": 1 - start; default: 0.5 }
+            let y: CGFloat = switch s { case "top", "topLeading", "topTrailing": 0; case "bottom", "bottomLeading", "bottomTrailing": 1; default: 0.5 }
+            return CGPoint(x: x, y: y)
         default:
             return CGPoint(x: 0.5, y: 0.5)
         }

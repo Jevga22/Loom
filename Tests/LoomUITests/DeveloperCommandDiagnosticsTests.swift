@@ -1,7 +1,7 @@
 import AppKit
 @testable import LoomCore
 import LoomCompiler
-@testable import LoomTools
+@_spi(LoomDesktop) @testable import LoomTools
 import LoomUI
 import XCTest
 
@@ -232,6 +232,36 @@ final class DeveloperCommandDiagnosticsTests: XCTestCase {
         XCTAssertEqual(errors["archive from a child id"], .some(nil))
         XCTAssertEqual(errors["unknown option"], "#row-1 has no swipe action \"pin\"; its actions: archive, delete")
         XCTAssertEqual(errors["no reveal"]??.hasPrefix("cannot swipe #nothing: no element has this id."), true)
+    }
+
+    func testAScenarioSwipesAndMovesARowOfALazyList() throws {
+        let folder = try workspace()
+        try write("lazy.loom", """
+        state log = "none"
+        ScrollView {
+            List {
+                for n in range(0, 200) key n {
+                    Text("Item \\(n)").padding(12).id("item-\\(n)")
+                        .reveal(trailing: [["id": "delete", "title": "Delete"]]) { log = "\\(action) \\(n)" }
+                }.onMove { log = "moved \\(from) \\(to)" }
+            }
+        }.frame(height: 200)
+        """, to: folder)
+        let tools = LoomDeveloperTools()
+        let document = try tools.compile(folder.appendingPathComponent("lazy.loom"))
+        func log(_ actions: [[String: Value]]) throws -> String? {
+            var scenario = LoomScenario()
+            scenario.actions = actions.map { .record($0) }
+            let session = try tools.makeSession(document, scenario: scenario)
+            try session.playScenario()
+            return session.view.runtime.value(of: "log")?.text
+        }
+        XCTAssertEqual(try log([["swipe": .list([.string("item-1"), .string("delete")])]]), "delete 1")
+        XCTAssertEqual(try log([["move": .list([.string("item-0"), .int(3)])]]), "moved 0 3")
+        XCTAssertEqual(try log([["scroll": .int(1500)], ["move": .list([.string("item-35"), .int(0)])]]), "moved 35 0")
+        XCTAssertThrowsError(try log([["move": .list([.string("item-0"), .int(500)])]])) {
+            XCTAssertEqual(String(describing: $0), "cannot move #item-0: index 500 is outside 0…199, where its row can move")
+        }
     }
 
     func testTapTypeAndFocusSayWhyTheyCannotAct() throws {

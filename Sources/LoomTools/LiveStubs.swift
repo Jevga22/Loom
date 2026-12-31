@@ -234,11 +234,19 @@ public final class LoomLiveStubs {
         }
     }
 
-    private static let defaults: [Value] = [.null, .string(""), .int(0), .double(0), .bool(false), .list([]), .record(LoomRecord())]
+    private static let emptyTypes: [String: Value] = [
+        "string": .string(""), "text": .string(""), "int": .int(0), "integer": .int(0),
+        "double": .double(0), "number": .double(0), "float": .double(0), "bool": .bool(false), "boolean": .bool(false),
+        "list": .list([]), "array": .list([]), "record": .record(LoomRecord()), "object": .record(LoomRecord()), "map": .record(LoomRecord()),
+    ]
 
     public static func empty(_ type: String?) -> Value {
         guard let type else { return .null }
-        return defaults[Int(loom_mock_empty(type, type.utf8.count))]
+        let u = type.unicodeScalars, keep: (Unicode.Scalar) -> Bool = { !$0.properties.isWhitespace || $0 == "\n" || $0 == "\r" }
+        let a = u.firstIndex(where: keep) ?? u.endIndex, b = u[a...].lastIndex(where: keep).map(u.index(after:)) ?? a
+        let k = String(u[a..<b])
+        return k.hasSuffix("?") ? .null : emptyTypes[String(decoding: k.utf8.map { $0 >= 65 && $0 <= 90 ? $0 + 32 : $0 }, as: UTF8.self)]
+            ?? (k.hasPrefix("[") ? .list([]) : k.hasPrefix("{") ? .record(LoomRecord()) : .null)
     }
 
     static func describe(_ value: Value) -> String {

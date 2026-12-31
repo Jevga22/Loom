@@ -643,23 +643,7 @@ mod return_key_tests {
     #[test]
     fn existing_letter_equivalents_and_search_remain_available() {
         assert_eq!(match_index(&[4, 68], 2, -1, false, true), 1);
-        assert_eq!(command(u32::from('\r'), 1, 8, true), 2);
         assert_eq!(match_index(&[4, 68], 0, -1, false, true), 1);
-    }
-
-    #[test]
-    fn letter_equivalents_follow_the_keyboard_layout() {
-        for (code, character, shortcut) in [
-            (1, "r", 4),
-            (2, "s", 1),
-            (34, "c", 2),
-            (8, "j", 0),
-            (14, ".", 0),
-            (8, "с", 2),
-        ] {
-            let first = character.chars().next().map_or(0, u32::from);
-            assert_eq!(command(first, character.len(), code, true), shortcut, "{character}");
-        }
     }
 }
 
@@ -795,40 +779,10 @@ pub fn purify(bits: &[u8], result: &mut [u8]) -> bool {
     }
     true
 }
-pub fn command(first: u32, length: usize, code: u16, command: bool) -> u8 {
-    if !command {
-        return 0;
-    }
-    if (33..=126).contains(&first) {
-        if length != 1 {
-            return 0;
-        }
-        return match (first as u8).to_ascii_lowercase() {
-            b's' => 1,
-            b'c' => 2,
-            b'e' => 3,
-            b'r' => 4,
-            _ => 0,
-        };
-    }
-    match code {
-        1 => 1,
-        8 => 2,
-        14 => 3,
-        15 => 4,
-        _ => 5,
-    }
-}
 
 #[cfg(test)]
 mod levels_tests {
     use super::*;
-    #[test]
-    fn letters_and_key_codes_name_a_command() {
-        assert_eq!(command(0, 0, 14, true), 3);
-        assert_eq!(command(88, 1, 14, true), 0);
-        assert_eq!(command(83, 1, 14, true), 1);
-    }
     #[test]
     fn separators_are_only_between_groups() {
         for (rows, expected) in [

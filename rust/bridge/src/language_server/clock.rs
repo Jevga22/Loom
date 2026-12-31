@@ -1,4 +1,3 @@
-pub(crate) use super::deliveries::sleep;
 use super::deliveries::{self, Queue};
 use std::sync::{Mutex, PoisonError};
 
@@ -108,24 +107,6 @@ pub fn reset(id: u64, scripts: bool) {
 
 pub fn report(id: u64, key: &str) -> bool {
     access(id, |clock| clock.reports.insert(key.to_owned()))
-}
-
-pub fn empty(kind: &str) -> u8 {
-    let kind = kind.trim_matches(|c: char| c.is_whitespace() && !matches!(c, '\n' | '\r'));
-    if kind.ends_with('?') {
-        return 0;
-    }
-    match kind.to_ascii_lowercase().as_str() {
-        "string" | "text" => 1,
-        "int" | "integer" => 2,
-        "double" | "number" | "float" => 3,
-        "bool" | "boolean" => 4,
-        "list" | "array" => 5,
-        "record" | "object" | "map" => 6,
-        _ if kind.starts_with('[') => 5,
-        _ if kind.starts_with('{') => 6,
-        _ => 0,
-    }
 }
 
 use loom_compiler::{Record, Value, json};
