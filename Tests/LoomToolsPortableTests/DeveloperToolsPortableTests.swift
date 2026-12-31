@@ -2,7 +2,7 @@
 import Foundation
 import LoomCompiler
 import LoomCore
-@testable import LoomTools
+@_spi(LoomDesktop) @testable import LoomTools
 import LoomUI
 import XCTest
 
@@ -143,6 +143,17 @@ final class DeveloperToolsPortableTests: XCTestCase {
         """)
         XCTAssertEqual(errors.keys.sorted(), ["focus", "key", "menu", "move", "select"])
         XCTAssertEqual(Set(errors.values), [""], "\(errors)")
+    }
+
+    func testAScenarioMovesARowOfAnOpenPage() throws {
+        let file = folder.appendingPathComponent("rows.loom")
+        try #"VStack { for r in [1, 2] key r { Text("Row").id("row") }.onMove { emit("moved", from, to) } }"#.write(to: file, atomically: true, encoding: .utf8)
+        let tools = LoomDeveloperTools()
+        var scenario = LoomScenario()
+        scenario.actions = [.record(["move": .list([.string("row"), .int(1)])])]
+        let session = try tools.makeSession(tools.compile(file), scenario: scenario)
+        try session.playScenario()
+        XCTAssertEqual(session.test.events.map { $0.arguments }, [[.int(0), .int(1)]])
     }
 
     func testThemeFoldersAreWrittenAndReadBack() throws {

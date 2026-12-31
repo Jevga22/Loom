@@ -61,7 +61,7 @@ enum Desktop {
 
     static func run(_ screen: Screen, _ options: Options) throws -> Bool {
         Desktop.screen = screen
-        steps = screen.fixtureSteps + options.steps
+        steps = options.steps
         element = options.element
         tree = options.tree
         let width = Float(screen.initialSize.width), height = Float(screen.initialSize.height)
@@ -413,11 +413,6 @@ func perform(_ step: Options.Step, at index: Int) {
     case let .key(name): if !loom_host_send_key(HostKeystroke.name(name), false, false) { Log.warn("unknown key \(name)") }
     case let .keyDown(name): if !loom_host_send_key(HostKeystroke.name(name), false, true) { Log.warn("unknown key \(name)") }
     case let .keyUp(name): if !loom_host_send_key_up(HostKeystroke.name(name)) { Log.warn("unknown key \(name)") }
-    case let .handle(name, arguments):
-        if Desktop.document?.runtime.handle(name, arguments) == false { Desktop.problem = Desktop.problem ?? Failure("unknown handler \(name)") }
-    case let .fill(id, text):
-        if Desktop.document?.fill(id, text) == false { Desktop.problem = Desktop.problem ?? Failure("cannot type into #\(id)") }
-    case let .scrollFirst(distance): Desktop.document?.scrollFirst(by: distance)
     case let .files(x, y, paths, released): loom_host_send_files(Float(x), Float(y), paths.joined(separator: "\n"), released)
     case let .wait(seconds):
         Desktop.wait(seconds, at: index)

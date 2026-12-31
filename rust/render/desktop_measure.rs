@@ -32,6 +32,7 @@ pub struct DesktopMeasurer {
 impl AccessHost for DesktopMeasurer {}
 
 thread_local! {
+    static PICTURES: RefCell<DesktopMeasurer> = RefCell::new(DesktopMeasurer::new(1.));
     static PAGES: RefCell<(u64, resources::Paragraphs, Theme)> = RefCell::new((0, Default::default(), Theme::standard(false)));
 }
 
@@ -109,6 +110,14 @@ pub(super) fn page_title(title: &str, size: f32, weight: Option<&str>, design: O
     })
 }
 
+pub(super) fn page_picture(item: ImageItem<'_>, session: &Session<'_>) -> Size {
+    PICTURES.with_borrow_mut(|measurer| measurer.page_image(item, session))
+}
+
+pub(super) fn page_icon(name: &str) -> Option<Size> {
+    PICTURES.with_borrow_mut(|measurer| measurer.icon_size(name))
+}
+
 fn measuring<T>(measure: impl FnOnce(&mut resources::Paragraphs, &mut Theme) -> Option<T>) -> Option<T> {
     let is_owner = loom_ink_begin();
     let measured = PAGES.with(|pages| {
@@ -124,6 +133,59 @@ fn measuring<T>(measure: impl FnOnce(&mut resources::Paragraphs, &mut Theme) -> 
         loom_ink_end();
     }
     measured
+}
+
+fn at_spot<T>(spot: TextSpot, session: &Session<'_>, read: impl FnOnce(&TextRequest<'_>) -> Option<T>) -> Option<T> {
+    let item = session.instances().get(spot.instance as usize)?;
+    let place = TextPlace {
+        inner: spot.inner,
+        color: spot.color,
+        suffix: None,
+        alignment: spot.align,
+        natural: spot.natural,
+        indents_from_right: spot.indents_from_right,
+        uncovered: spot.uncovered,
+        marked: None,
+        reveal: None,
+    };
+    let props = item.properties.slice(session.properties())?;
+    requested(session, spot.instance, props, spot.text, spot.spans, place, |request| read(&request)).ok()?
+}
+
+fn on_page<T>(
+    host: &loom_bridge::Hosted,
+    spot: TextSpot,
+    session: &Session<'_>,
+    read: impl FnOnce(&desktop_rows::Laid<'_>, &TextRequest<'_>) -> Result<T, super::Error>,
+) -> Option<T> {
+    let pictures = |rows: &mut loom_render::page_images::PageImages| {
+        PICTURES.with_borrow_mut(|measurer| measurer.pictures.answer_inline(rows, measurer.scale))
+    };
+    measuring(|paragraphs, theme| at_spot(spot, session, |request| {
+        let laid = desktop_rows::lay(paragraphs, Flow::Page(Some(host)), request, theme, None, pictures, |_, _| Err(super::Error::Resource)).ok()?;
+        read(&laid, request).ok()
+    }))
+}
+
+pub(super) fn page_shown(host: &loom_bridge::Hosted, spot: TextSpot, session: &Session<'_>) -> Option<ShownText> {
+    on_page(host, spot, session, |laid, request| Ok(ShownText { letters: laid.shown_letters(request)?, text: request.text.to_string() }))
+}
+
+pub(super) fn page_press(host: &loom_bridge::Hosted, spot: TextSpot, session: &Session<'_>) -> Option<TextPress> {
+    let at = [spot.point.x, spot.point.y];
+    on_page(host, spot, session, |laid, request| laid.press_at(request, at))?
+}
+
+pub(super) fn page_links(host: &loom_bridge::Hosted, spot: TextSpot, session: &Session<'_>, links: &[TextLink]) -> Option<Vec<Option<Frame>>> {
+    on_page(host, spot, session, |laid, request| laid.link_frames(request, links))
+}
+
+pub(super) fn page_field(item: TextItem<'_>, width: f64, session: &Session<'_>, props: &[EvaluatedProperty]) -> Option<TextAnswer> {
+    PICTURES.with_borrow_mut(|measurer| measurer.field_prompt(item, width, session, props))
+}
+
+pub(super) fn page_field_baseline(session: &Session<'_>, instance: u32, height: f64) -> Option<f64> {
+    PICTURES.with_borrow_mut(|measurer| measurer.field_baseline(session, instance, height))
 }
 
 fn shape(laid: &desktop_rows::Laid<'_>, text: &str) -> Shape {
@@ -266,24 +328,10 @@ impl DesktopMeasurer {
         session: &Session<'_>,
         read: impl FnOnce(&desktop_rows::Laid<'_>, &TextRequest<'_>) -> Result<T, super::Error>,
     ) -> Option<T> {
-        let item = session.instances().get(spot.instance as usize)?;
-        let place = TextPlace {
-            inner: spot.inner,
-            color: spot.color,
-            suffix: None,
-            alignment: spot.align,
-            natural: spot.natural,
-            indents_from_right: spot.indents_from_right,
-            uncovered: spot.uncovered,
-            marked: None,
-            reveal: None,
-        };
-        let props = item.properties.slice(session.properties())?;
-        requested(session, spot.instance, props, spot.text, spot.spans, place, |request| {
-            let laid = self.laid(&request, None)?;
-            read(&laid, &request).ok()
+        at_spot(spot, session, |request| {
+            let laid = self.laid(request, None)?;
+            read(&laid, request).ok()
         })
-        .ok()?
     }
 
     fn linked<T>(

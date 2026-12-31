@@ -221,7 +221,7 @@ impl Scene {
         self.scroll.as_ref().zip(other.scroll.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(&a.band, &b.band))
             && self.shares_items(other)
             && self.parts.len() == other.parts.len()
-            && self.parts.iter().zip(&other.parts).all(|(a, b)| a.items == b.items && a.shown.is_some() == b.shown.is_some())
+            && self.parts.iter().zip(other.parts.iter()).all(|(a, b)| a.items == b.items && a.shown.is_some() == b.shown.is_some())
     }
 
     pub(in crate::desktop) fn shift_by(&mut self, at: Point<Pixels>, time: f64, dy: f64) -> Option<()> {
@@ -410,7 +410,7 @@ impl Scene {
             old.thumb.clone()
         } else if let Some(i) = self.parts.iter().position(|p| p.items.start == band.items.end && p.scroll_offset().is_some()) {
             let thumb = self.parts[i].thumb(band.items.end, band.origin)?;
-            self.parts.remove(i);
+            self.parts.edit().remove(i);
             Some(Arc::new(thumb))
         } else {
             None

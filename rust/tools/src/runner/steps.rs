@@ -344,7 +344,7 @@ pub fn no_reveal(id: &str) -> String {
     format!("cannot swipe #{id}: neither it nor a view around it has .reveal(…) {{ … }}")
 }
 
-pub fn swipe(id: &str, option: &str, options: Vec<&str>, disabled: bool) -> Result<(), String> {
+fn swipe(id: &str, option: &str, options: Vec<&str>, disabled: bool) -> Result<(), String> {
     if !options.iter().any(|id| loom_strings::equal(id, option)) {
         return Err(format!(
             "#{id} has no swipe action \"{option}\"; its actions: {}",
@@ -381,12 +381,31 @@ pub fn select_index(
     Ok(())
 }
 
-use loom_compiler::PropKey;
+use loom_compiler::{PropKey, language::Fields};
 use loom_runtime::{
     controls::reorder,
     layout::{page::PageLayout, tree::NIL},
     session::{EvaluatedProperty, Session},
 };
+
+pub fn reveal(runtime: &Session<'_>, at: usize, id: &str, option: &str) -> Result<usize, String> {
+    let instances = runtime.instances();
+    let row = std::iter::successors(Some(at), |&i| instances[i].parent.map(|parent| parent as usize))
+        .find(|&i| property(runtime, i, PropKey::OnReveal).is_some_and(|p| p.action.is_some()))
+        .ok_or_else(|| no_reveal(id))?;
+    let reveal = property(runtime, row, PropKey::Reveal)
+        .and_then(|p| super::values::export(runtime.values(), p.value).ok())
+        .unwrap_or_default();
+    let options = ["leading", "trailing"]
+        .iter()
+        .flat_map(|side| reveal.field(side).as_list().unwrap_or_default())
+        .filter_map(|item| item.string("id"))
+        .collect();
+    let disabled = property(runtime, row, PropKey::Disabled)
+        .is_some_and(|p| runtime.values().truth(p.value).unwrap_or(false));
+    swipe(id, option, options, disabled)?;
+    Ok(row)
+}
 
 pub struct Rows<'a, 'doc> {
     pub runtime: &'a Session<'doc>,

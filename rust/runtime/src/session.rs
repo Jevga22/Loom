@@ -2241,6 +2241,22 @@ impl<'a> Session<'a> {
         self.document.vectors().get(picture as usize)
     }
 
+    pub fn meta(&self, name: &str) -> Value {
+        match self.document.meta {
+            Some(meta @ Value::Record(_)) => self.values().lookup(meta, name).unwrap_or(Value::Null),
+            _ => Value::Null,
+        }
+    }
+
+    pub fn declines_focus(&self) -> bool {
+        self.meta("acceptsFocus") != Value::Null && !self.values().truth(self.meta("acceptsFocus")).unwrap_or(true)
+    }
+
+    pub fn meta_text(&self, name: &str) -> Option<&str> {
+        let Value::String(text) = self.meta(name) else { return None };
+        self.values().string(text).ok()
+    }
+
     pub fn document(&self) -> &Document<'a> {
         &self.document
     }

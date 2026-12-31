@@ -6,14 +6,30 @@ use super::{
     module_overrides::Compiler,
 };
 use loom_compiler::{Document, Options, Prelude, Trust, libraries::Libraries};
-use super::checks::{LibraryCheck, ScreenContract, Sensitivity};
-use std::collections::BTreeMap;
+use super::checks::{LibraryCheck, ScreenContract, Sensitivity, sensitive_functions};
+use loom_runtime::binary::DecodeProfile;
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// `LoomCompilation.document` over `loom_compiler::compile`, with the standard libraries.
 pub struct LoomCompiler {
     pub libraries: Libraries,
     /// The functions a screen change may not call (the compiler keeps no such mark).
     pub sensitive: BTreeMap<String, Sensitivity>,
+    pub pictures: Vec<PathBuf>,
+    pub limits: Option<DecodeProfile>,
+}
+
+impl LoomCompiler {
+    pub fn refusing_sensitive(mut libraries: Libraries) -> Self {
+        let sensitive = sensitive_functions(&libraries);
+        for mut library in libraries.all().cloned().collect::<Vec<_>>() {
+            for function in &mut library.functions {
+                function.refusal = sensitive.get(&function.name).map(|kind| kind.refusal(&function.name));
+            }
+            libraries.declare(library);
+        }
+        Self { libraries, sensitive, ..Self::default() }
+    }
 }
 
 impl Default for LoomCompiler {
@@ -21,6 +37,8 @@ impl Default for LoomCompiler {
         Self {
             libraries: Libraries::standard(),
             sensitive: BTreeMap::new(),
+            pictures: Vec::new(),
+            limits: None,
         }
     }
 }
@@ -54,9 +72,14 @@ impl Compiler for LoomCompiler {
             lints: false,
             pixels: false,
         };
-        loom_compiler::compile(source, &options)
-            .map(|compiled| compiled.document)
-            .map_err(|e| fail(e.to_string()))
+        let picture = |name: &str| self.pictures.iter().find_map(|folder| crate::files::text_resource(&folder.join("components.loom"), name));
+        let compiled = loom_compiler::compile_with_resources(source, &options, &picture, None, false);
+        let document = compiled.map_err(|error| fail(error.to_string()))?.document;
+        if let Some(limits) = self.limits {
+            let bytes = document.encoded().map_err(|error| fail(error.to_string()))?;
+            loom_runtime::document::decode(&bytes, limits).map_err(|error| fail(error.message))?;
+        }
+        Ok(document)
     }
 
     fn violation(&self, doc: &Document, trust: Trust, refuses_sensitive: bool) -> Option<String> {

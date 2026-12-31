@@ -15,9 +15,18 @@ desktop-tools = ["desktop", "dep:loom-tools"]
 name = "loom-tools"
 required-features = ["desktop-tools"]
 
+[[bin]]
+name = "LoomDesktop"
+path = "src/bin/loom-desktop.rs"
+required-features = ["capture", "desktop-tools"]
+
 [[test]]
 name = "screen_check"
 required-features = ["desktop-tools"]
+
+[[test]]
+name = "desktop_program"
+required-features = ["capture", "desktop-tools"]
 
 [dependencies]
 loom-bridge = { path = "../../rust/bridge", optional = true, features = ["page-tests"] }

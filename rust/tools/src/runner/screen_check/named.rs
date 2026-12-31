@@ -86,9 +86,13 @@ fn color(name: &str) -> Option<String> {
 }
 
 fn themed(name: &str) -> Option<Icon> {
-    let mut parts = name.split(':').filter(|part| !part.is_empty());
-    let file = parts.next().filter(|kind| *kind == "theme").and_then(|_| parts.next())?;
-    let tint = parts.next().map(|tint| parts.next().map_or_else(|| tint.to_owned(), |alpha| format!("{tint}@{alpha}")));
+    let parts = name.split(':').filter(|part| !part.is_empty()).collect::<Vec<_>>();
+    let (file, tint) = match parts[..] {
+        ["symbol", symbol, _, tint, ..] => (format!("symbol.{symbol}"), Some(if tint == "gray" { "secondary" } else { tint }.to_owned())),
+        ["theme", file, tint, alpha, ..] => (file.to_owned(), Some(format!("{tint}@{alpha}"))),
+        ["theme", file, ref tint @ ..] => (file.to_owned(), tint.first().map(|tint| tint.to_string())),
+        _ => return None,
+    };
     Some(Icon { file: format!("{file}.svg"), tint: tint.as_deref().and_then(color), ..Icon::default() })
 }
 
@@ -101,7 +105,7 @@ enum Icons {
 }
 
 impl Named {
-    pub(in crate::runner) fn beside(screen: &Path, media: Option<&str>, icons: Option<&str>) -> Result<Self, String> {
+    pub(in crate::runner) fn beside(screen: &Path, media: Option<&Path>, icons: Option<&Path>) -> Result<Self, String> {
         let (media, icons) = Self::paths_beside(screen, media, icons);
         Self::load(media.as_deref(), icons.as_deref())
     }
@@ -135,9 +139,9 @@ impl Named {
         self.preview_inputs.as_ref().map_or_else(Vec::new, |paths| paths.borrow().iter().cloned().collect())
     }
 
-    fn paths_beside(screen: &Path, media: Option<&str>, icons: Option<&str>) -> (Option<PathBuf>, Option<PathBuf>) {
-        let media = media.map(PathBuf::from).or_else(|| nearby(screen, "media/media.json"));
-        let icons = icons.map(PathBuf::from).or_else(|| {
+    fn paths_beside(screen: &Path, media: Option<&Path>, icons: Option<&Path>) -> (Option<PathBuf>, Option<PathBuf>) {
+        let media = media.map(Path::to_owned).or_else(|| nearby(screen, "media/media.json"));
+        let icons = icons.map(Path::to_owned).or_else(|| {
             let folders = screen.ancestors().skip(1).take(4).flat_map(|folder| [folder.join("icons"), folder.join("assets/icons")]);
             folders.into_iter().find(|folder| folder.is_dir()).or_else(|| nearby(screen, "icons.lvt"))
         });
@@ -159,7 +163,7 @@ impl Named {
             Some(path) if path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("lvt")) => {
                 Icons::Set(profile::icon_table(path).map_err(|error| format!("{}: {error}", path.display()))?)
             }
-            Some(path) => Icons::Folder(path.canonicalize().map_err(|error| format!("{}: {error}", path.display()))?, index(path)?),
+            Some(path) => Icons::Folder(path.canonicalize().unwrap_or_else(|_| path.to_owned()), index(path)?),
         };
         Ok(named)
     }
@@ -201,7 +205,7 @@ impl Named {
         Some(NamedPicture::Vector(vector, look))
     }
 
-    fn find(&self, name: &str) -> Option<NamedPicture> {
+    pub fn find(&self, name: &str) -> Option<NamedPicture> {
         if let Some(found) = self.found.borrow().get(name) {
             return found.clone();
         }

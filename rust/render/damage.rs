@@ -283,7 +283,7 @@ mod tests {
             })),
             cursor: 0,
             time: 0.,
-            parts: Vec::new(),
+            parts: Default::default(),
             scroll: None,
             navigation: None,
             overlays: None,

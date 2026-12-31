@@ -16,16 +16,6 @@ final class DocumentTests: XCTestCase {
         try contents.write(to: folder.appendingPathComponent(file), atomically: true, encoding: .utf8)
     }
 
-    func testHeadlessCommandsBelongToTheCompiler() {
-        let file = folder.appendingPathComponent("sample.loom").path
-        for args in [["--test", file], [file, "--inspect"], [file, "--validate"], [file, "--budget"],
-                     [file, "--record"], [file, "--journal", "log.json"], [file, "--profile"], ["--contract-test", file],
-                     [file, "--drive"], [file, "--query", "kind=text"], [file, "--previews", "[]"], [file, "--data", "none"]] {
-            XCTAssertThrowsError(try Options(args), args.joined(separator: " "))
-            XCTAssertFalse(Options.usage.contains(args.first { $0.hasPrefix("--") } ?? ""))
-        }
-    }
-
     func testSizeSlotsKeepTheirValuesUntilTheSizeChanges() throws {
         try write("card.loom", """
         meta widthState = "width"

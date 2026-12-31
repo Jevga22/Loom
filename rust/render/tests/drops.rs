@@ -490,3 +490,80 @@ fn hiding_a_scroll_view_during_a_file_drag_stops_its_autoscroll() {
     assert_eq!([results[1].0, results[2].0], [0.; 2], "a hidden list must not continue autoscrolling: {results:?}");
     assert!(results.iter().all(|&(ended, after)| after > ended), "a fresh drag must still scroll: {results:?}");
 }
+
+fn app_drag() -> DropContents {
+    DropContents { kinds: DropKinds::APP, text: "token".into(), ..DropContents::new(Vec::new(), false, None, String::new()) }
+}
+
+#[test]
+fn the_apps_own_drag_reaches_only_a_view_that_names_it_in_an_app_page() {
+    assert_eq!(DropKinds::ALL.bits(), 7);
+    let mut unnamed = page(CARDS, Trust::App);
+    assert!(!over(&mut unnamed, 50., 50., &app_drag()));
+    assert!(!drop_at(&mut unnamed, 50., 50., &app_drag()));
+    assert_eq!(seen(&unnamed), "");
+
+    let named = r#"state seen = ""
+        Rect().frame(width: 400, height: 300).dropKinds("app").onDrop { seen = "got " + text }"#;
+    let mut app = page(named, Trust::App);
+    assert!(!over(&mut app, 50., 50., &files()));
+    assert!(over(&mut app, 50., 50., &app_drag()));
+    assert!(drop_at(&mut app, 50., 50., &app_drag()));
+    assert_eq!(seen(&app), "got token");
+
+    for trust in [Trust::User, Trust::Untrusted] {
+        let mut other = page(named, trust);
+        assert!(!over(&mut other, 50., 50., &app_drag()));
+        assert!(!drop_at(&mut other, 50., 50., &app_drag()));
+        assert_eq!(seen(&other), "");
+    }
+}
+
+#[test]
+fn a_list_scrolls_under_a_resting_app_drag_as_time_passes() {
+    let mut p = page(
+        r#"state seen = ""
+        ZStack(alignment: .topLeading) {
+            ScrollView {
+                VStack(spacing: 0) {
+                    for i in range(12) key i {
+                        Rect().frame(width: 100, height: 40).dropKinds("app").onDrop { seen = "drop" }
+                    }
+                }
+            }.frame(width: 100, height: 100).id("list")
+        }.frame(width: 400, height: 300)"#,
+        Trust::App,
+    );
+    let top = |p: &Page<'_>| {
+        let s = p.snapshot().unwrap();
+        let at = (0..s.session.instances().len()).find(|&i| s.layout.instance_has_id(s.session, i as u32, "list").unwrap()).unwrap();
+        s.layout.layout.tree.offset(s.layout.element(at).unwrap()).y
+    };
+    assert!(over(&mut p, 50., 95., &app_drag()));
+    assert_eq!(top(&p), 0.);
+    p.step(&[], &[], Surface { now: 0.4, ..surface() }, &mut Room).unwrap();
+    let first = top(&p);
+    p.step(&[], &[], Surface { now: 0.5, ..surface() }, &mut Room).unwrap();
+    assert!(first > 0. && top(&p) > first, "{first} {}", top(&p));
+}
+
+#[test]
+fn an_app_drag_is_followed_over_the_whole_list_but_taken_only_where_it_lands() {
+    let mut p = page(
+        r#"state seen = ""
+        ZStack(alignment: .topLeading) {
+            for i in range(2) key i {
+                ZStack {
+                    Rect().onTap { seen = "tap" }
+                    ZStack {}.fillWidth().fillHeight().dropKinds("app").onDrop { seen = seen + " drop " + text }.disabled(i == 1)
+                }.frame(width: 100, height: 100).margin(leading: i * 100)
+            }
+        }.frame(width: 400, height: 300).dropKinds("app").onDropHover { seen = seen + (hovering ? "in" : " out") }"#,
+        Trust::App,
+    );
+    assert!(over(&mut p, 50., 50., &app_drag()));
+    assert!(!over(&mut p, 150., 50., &app_drag()));
+    assert_eq!(seen(&p), "in");
+    assert!(drop_at(&mut p, 50., 50., &app_drag()));
+    assert_eq!(seen(&p), "in drop token out");
+}

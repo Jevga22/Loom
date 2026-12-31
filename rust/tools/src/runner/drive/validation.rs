@@ -1,3 +1,4 @@
+use crate::runner::elements::Elements;
 use super::{
     Fields, Row, Scenarios, Screen, Value, bounds, contains, everything,
     font::Font,
@@ -39,8 +40,8 @@ fn luminance(rgb: [u32; 3]) -> f64 {
         })
         .sum()
 }
-fn contrast(screen: &Screen, index: usize, background: [u32; 3]) -> Option<String> {
-    let page = &screen.viewport.page;
+fn contrast(screen: &impl Elements, index: usize, background: [u32; 3]) -> Option<String> {
+    let page = screen.page();
     let (_, foreground) = super::foreground(screen, index);
     let ink = channels(page.theme.color(foreground, "text"));
     let a = luminance(composite(ink, background));
@@ -57,7 +58,7 @@ fn contrast(screen: &Screen, index: usize, background: [u32; 3]) -> Option<Strin
     };
     (ratio < minimum).then(|| format!("{ratio:.2} below {minimum:.1}"))
 }
-pub(super) fn readable(screen: &Screen, index: usize) -> Option<String> {
+pub(super) fn readable(screen: &impl Elements, index: usize) -> Option<String> {
     let secret = screen.flag(index, PropKey::Secure)
         || [PropKey::SecretText, PropKey::SecretField]
             .iter()
@@ -72,18 +73,18 @@ pub(super) struct Measured {
     pub limit: usize,
     pub truncated: bool,
 }
-pub(super) fn measured(screen: &Screen, index: usize) -> Option<Measured> {
+pub(super) fn measured(screen: &impl Elements, index: usize) -> Option<Measured> {
     let limit = screen
         .property(index, PropKey::LineLimit)
         .and_then(|v| v.as_double())
         .filter(|n| *n >= 1.)
         .unwrap_or_default() as usize;
     let text = readable(screen, index)?;
-    let page = &screen.viewport.page;
+    let page = screen.page();
     let element = page.element(index)?;
     let available =
         (page.layout.tree.n(element).frame.width - page.insets(element).horizontal()).max(0.);
-    let lines = |width| screen.viewport.lines(&screen.runtime, index, &text, width);
+    let lines = |width| screen.lines(index, &text, width);
     let (full, _) = lines(1e6)?;
     let (_, lines) = lines(available.max(1.))?;
     Some(Measured {
@@ -96,7 +97,7 @@ pub(super) fn measured(screen: &Screen, index: usize) -> Option<Measured> {
 fn is_cut(limit: usize, lines: usize, full: f64, available: f64) -> bool {
     limit > 0 && (lines > limit || limit == 1 && full > available + 0.5)
 }
-fn truncation(screen: &Screen, index: usize) -> Option<String> {
+fn truncation(screen: &impl Elements, index: usize) -> Option<String> {
     let text = measured(screen, index).filter(|text| text.truncated)?;
     Some(format!("{:?} pt in {:?} pt", text.full, text.available))
 }

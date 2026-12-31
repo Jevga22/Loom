@@ -4,7 +4,6 @@
 
 typedef struct { double width, exitX, leading, trailing, depth; } LoomStageInput;
 typedef struct { double keep, inset; bool full; } LoomRouteInput;
-double loom_reveal_center(double viewport, double top, double bottom, double content, double scale, double row, double height);
 typedef struct { double from, to, duration, offset; bool accepted, run, stop; } LoomStageUpdate;
 typedef struct { double travel; uint64_t turn; bool slide, stop; } LoomHeaderDeparture;
 LoomStageUpdate loom_nav_slide(double model, double target, bool layer, bool running, double shown, double duration, bool animated);

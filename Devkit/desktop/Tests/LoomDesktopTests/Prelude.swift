@@ -1,7 +1,9 @@
+import CLoomHost
 import Foundation
 import LoomCompiler
 import LoomCore
-import LoomRenderer
+@testable import LoomDesktop
+@testable import LoomRenderer
 
 struct Prelude {
     final class Source {
@@ -190,9 +192,7 @@ struct Prelude {
 
     private static func withDialogs(_ libraries: LoomLibraries) -> LoomLibraries {
         let registry = LoomLibraries().merged(with: libraries)
-        #if LOOM_PORTABLE
         DocumentMenu.implement(in: registry)
-        #endif
         let targets: [(String, (Screen, String, Bool) -> Void)] = [
             ("ui.focus", { $0.wantFocus($1, selectAll: $2) }),
             ("ui.shake", { $0.wantShake($1, whole: false, silent: $2) }),
@@ -208,5 +208,42 @@ struct Prelude {
             registry.implementAction("ui.unfocus") { _, call in (call.renderer as? Screen)?.endEditing() }
         }
         return registry
+    }
+}
+
+extension DocumentMenu {
+    static func implement(in registry: LoomLibraries) {
+        if registry.function("ui.menu", kind: .action) != nil {
+            registry.implementAction("ui.menu") { arguments, call in
+                guard let screen = call.renderer as? Screen, arguments.count > 1, let items = arguments[1].asList else { return }
+                let options = arguments.count > 3 ? arguments[3].fields ?? [:] : [:]
+                func event(_ value: Value?) -> String? { value.flatMap { $0.asString }.flatMap { $0.isEmpty ? nil : $0 } }
+                let slide = event(options["slide"])
+                let menu = show(items, from: screen, at: Place(options), Answers(picked: { value in
+                    if let value { call.send(arguments[0].text, [value]) }
+                    if let close = event(options["close"]) { call.send(close, []) }
+                }, hovered: event(arguments.count > 2 ? arguments[2] : nil).map { name in { call.send(name, [$0]) } }, slid: { id, change, value, final in
+                    if let slide { call.send(slide, [id, .double(value), .bool(final)]) } else if let change, !change.isEmpty { call.send(change, [.double(value), .bool(final)]) }
+                }, more: event(options["more"]).map { name in { call.send(name, [$0]) } }))
+                if menu != nil, let open = event(options["open"]) { call.send(open, []) }
+            }
+        }
+        if registry.function("ui.menu", kind: .async) != nil {
+            registry.implementAsync("ui.menu") { arguments, call in
+                call.waiveTimeout()
+                guard let screen = call.renderer as? Screen, let items = arguments.first?.asList else { return call.reply(.null) }
+                let menu = show(items, from: screen, Answers(picked: { call.reply($0 ?? .null) }, slid: { _, change, value, final in
+                    if let change, !change.isEmpty { call.send(change, [.double(value), .bool(final)]) }
+                }))
+                if menu == nil { call.reply(.null) }
+            }
+        }
+        if registry.function("ui.menuUpdate", kind: .action) != nil {
+            registry.implementAction("ui.menuUpdate") { arguments, call in
+                guard let screen = call.renderer as? Screen, let items = arguments.first?.asList, let menu = Desktop.window(of: screen).menu, menu.isShown, menu.opener === screen else { return }
+                menu.update(items)
+                loom_host_redraw(36)
+            }
+        }
     }
 }

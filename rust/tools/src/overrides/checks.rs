@@ -57,6 +57,18 @@ impl Sensitivity {
     }
 }
 
+pub fn sensitive_functions(libraries: &Libraries) -> BTreeMap<String, Sensitivity> {
+    let mut sensitive = BTreeMap::new();
+    for library in libraries.all() {
+        for function in &library.functions {
+            if let Some(kind) = function.sensitive.as_deref().and_then(Sensitivity::named) {
+                sensitive.insert(function.name.clone(), kind);
+            }
+        }
+    }
+    sensitive
+}
+
 fn trust_name(trust: Trust) -> &'static str {
     match trust {
         Trust::Untrusted => "untrusted",

@@ -10,7 +10,7 @@ use crate::{
     files, find, json,
     live::paths::path_text,
     overrides::{
-        checks::{LibraryCheck, Sensitivity},
+        checks::{LibraryCheck, sensitive_functions},
         module_overrides::{ModuleResolver, file_resolver, may_import_modules},
         storage::Folder,
     },
@@ -19,7 +19,7 @@ use crate::{
     runner::{ast, budget, contracts::test as contract_test, drive, graph},
 };
 use loom_compiler::{
-    CompileError, Compiled, Document, ModuleSource, Options, Prelude, Trust, libraries::Libraries,
+    CompileError, Compiled, Document, ModuleSource, Options, Prelude, Trust,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -247,18 +247,6 @@ fn warning(w: &CompileError, file: &str) -> Value {
         issue.set("repairable", Value::Bool(true));
     }
     Value::Record(issue)
-}
-
-fn sensitive_functions(libraries: &Libraries) -> BTreeMap<String, Sensitivity> {
-    let mut sensitive = BTreeMap::new();
-    for library in libraries.all() {
-        for function in &library.functions {
-            if let Some(kind) = function.sensitive.as_deref().and_then(Sensitivity::named) {
-                sensitive.insert(function.name.clone(), kind);
-            }
-        }
-    }
-    sensitive
 }
 
 fn first_line_mentioning(problem: &str, source: &str) -> u32 {

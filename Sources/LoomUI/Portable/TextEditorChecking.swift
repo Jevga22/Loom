@@ -159,8 +159,7 @@ extension LoomTextEditor {
         guard let point, length > 0 else { return nil }
         let word = wordRange(at: hit(point).character)
         guard word.length > 0 else { return nil }
-        var text = characters.substring(with: word)
-        return text.withUTF8 { loom_editor_valid_lookup($0.baseAddress, $0.count) } ? word : nil
+        return characters.substring(with: word).unicodeScalars.contains { $0.properties.isAlphabetic || $0.properties.numericType != nil } ? word : nil
     }
 
     private func changeCase(_ change: TextEditorCaseChange) -> Bool {

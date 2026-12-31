@@ -1030,16 +1030,16 @@ mod navigation_tests {
         let mut stage = Stage::default();
         stage.add_part(super::super::part::Draw::Replacement, Bounds::default(), 0..1, 1.);
         let mut scene = Scene::default();
-        scene.parts = stage.parts.after(0).to_vec();
+        scene.parts = stage.parts.after(0).to_vec().into();
         scene.navigation = Some(Rc::new(Navigation { finger: None, plan: Arc::new(plan), layers, changed: vec![], direct: Default::default() }));
         scene.frame = Some(Rc::new(super::super::Frame { hidden: 1, ..Default::default() }));
-        scene.parts[0].due = 0.;
+        scene.parts.edit()[0].due = 0.;
         let covered = scene.navigation.clone().unwrap();
         scene.reuse_layers(0.).unwrap();
         assert!(Rc::ptr_eq(&covered, scene.navigation.as_ref().unwrap()));
         assert_eq!(scene.layer_stats().1, 0);
         scene.frame = None;
-        scene.parts[0].due = 1.;
+        scene.parts.edit()[0].due = 1.;
         let mut copies = 0;
         for tick in 1..=100 {
             let previous = scene.navigation.clone().unwrap();

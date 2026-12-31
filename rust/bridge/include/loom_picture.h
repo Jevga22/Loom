@@ -21,7 +21,6 @@ enum { LOOM_PICTURE_NEAREST = 1, LOOM_PICTURE_TINT = 2, LOOM_PICTURE_CLIP = 4 };
 typedef struct { float blue, green, red, alpha; } LoomPicturePixel;
 
 typedef struct { double width, height, scale; uint32_t gravity; bool minifyNearest, magnifyNearest; } LoomLayerImage;
-typedef struct { LoomPictureRect frame; bool nearest; } LoomLayerPlacement;
 typedef struct {
     LoomPictureRect frame, played;
     LoomLayerImage picture;
@@ -50,8 +49,6 @@ LoomPictureRect loom_picture_host_frame(LoomPictureRect frame, double ax, double
                                         double dx, double dy, LoomPictureRect played);
 LoomPictureRect loom_picture_host_view(LoomPictureRect own, LoomPictureRect frame, double ax, double ay, LoomPictureTransform transform,
                                        bool transforms, LoomPictureRect played, LoomPictureRect pressed, LoomPictureTransform slot, bool follows);
-LoomLayerPlacement loom_picture_host_fit(LoomLayerImage picture, double width, double height, double scale);
-LoomPictureRect loom_picture_host_align(LoomPictureRect frame, double scale);
 LoomPictureHostArea loom_picture_host_area(uint64_t host, LoomPictureHostRead _Nonnull read, bool snapshot, LoomPictureRect visible, double scale);
 bool loom_picture_host_draw(uint64_t host, LoomPictureHostRead _Nonnull read, LoomPictureHostDraw _Nonnull draw, uint64_t canvas, LoomPictureRect placement, double scale, float opacity, bool capture, bool snapshot);
 typedef struct { uint64_t key; LoomPictureRect device, frame; size_t width, height; uint32_t kind; } LoomPictureTile;

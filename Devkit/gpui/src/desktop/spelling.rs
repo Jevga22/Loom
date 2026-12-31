@@ -69,9 +69,8 @@ pub fn loom_host_speller() -> u64 {
     loom_bridge::open_speller(system())
 }
 
-#[ffi_export]
-pub fn loom_host_spell(text: char_p::Ref<'_>, verbose: bool) -> i32 {
-    match loom_bridge::spelling_report(text.to_str(), Surroundings::current(), system()) {
+pub fn spell(text: &str, verbose: bool) -> i32 {
+    match loom_bridge::spelling_report(text, Surroundings::current(), system()) {
         Ok(found) => {
             if verbose && !found.dictionaries.is_empty() {
                 eprintln!("LoomDesktop: dictionaries: {}", found.dictionaries.join(", "));

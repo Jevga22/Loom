@@ -14,3 +14,5 @@ pub mod resolver;
 pub mod watcher_policy;
 
 pub use loom_compiler::changes::*;
+pub use loom_compiler_host::LoomCompiler;
+pub use module_overrides::{Compiler, Origin, ScreenResolver};

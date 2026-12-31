@@ -485,14 +485,13 @@ pub(super) fn tail(doc: &Document<'_>) -> [u32; 2 + PROPERTY_WORDS] {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MacPageException {
     PrivateInput,
-    RichEditor,
     SnapshotFlight,
     NativePaintOrder,
 }
 
 pub(super) fn mac_page_exception(doc: &Document<'_>, usage: &[u32; 2 + PROPERTY_WORDS]) -> Option<MacPageException> {
     use MacPageException::*;
-    use loom_compiler::PropKey::{ContentType, OnFlight, Rich, SecretField, SecretFormat, SecretText, Secure, SnapshotSource};
+    use loom_compiler::PropKey::{ContentType, OnFlight, SecretField, SecretFormat, SecretText, Secure, SnapshotSource};
     use loom_runtime::layout::tree::Kind;
     let has = |kind: Kind| usage[kind as usize / 32] & (1 << (kind as usize % 32)) != 0;
     let uses = |key: loom_compiler::PropKey| usage[2 + key as usize / 32] & (1 << (key as usize % 32)) != 0;
@@ -513,7 +512,6 @@ pub(super) fn mac_page_exception(doc: &Document<'_>, usage: &[u32; 2 + PROPERTY_
     }) {
         return Some(PrivateInput);
     }
-    if has(Kind::TextField) && uses(Rich) { return Some(RichEditor); }
     if uses(SnapshotSource) || uses(OnFlight) { return Some(SnapshotFlight); }
     if let Some(Value::Record(id)) = doc.meta
         && let Some((keys, values)) = doc.constants.record(id)

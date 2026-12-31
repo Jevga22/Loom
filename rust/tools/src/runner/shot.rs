@@ -1,6 +1,7 @@
+use super::elements::Elements;
 use super::{
     Prepared, Screen,
-    drive::{bounds, everything, validation},
+    drive::{bounds, everything, validation, without_words},
     prepare, registry, sites,
 };
 use crate::{
@@ -515,16 +516,8 @@ fn inspect(screen: &mut Screen<'_>) -> Result<Inspection, String> {
             .any(|(row, &hidden)| hidden && row.name() == issue.element)
     });
     let tree = rows.iter().zip(&hidden).map(|(row, &hidden)| {
-        let mut row = snapshot_row(&row.fields);
-        if hidden && let Value::Record(fields) = &row {
-            row = Value::Record(Record::from_pairs(
-                fields
-                    .iter()
-                    .filter(|(name, _)| !matches!(name.as_ref(), "text" | "label" | "more"))
-                    .map(|(name, value)| (name.clone(), value.clone())),
-            ));
-        }
-        row
+        let row = snapshot_row(&row.fields);
+        if hidden { without_words(&row) } else { row }
     });
     Ok(Inspection {
         tree: printed(&Value::list(tree.collect())),

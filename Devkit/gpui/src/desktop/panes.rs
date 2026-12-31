@@ -384,6 +384,10 @@ pub fn shield(wanted: bool) -> bool {
     })
 }
 
+pub(super) fn is_shielded() -> bool {
+    OPEN.with_borrow(|open| open.iter().any(|pane| pane.id == CURRENT.get() && pane.shielded))
+}
+
 pub fn share_requests() {
     KEPT.with_borrow_mut(|kept| kept.values_mut().for_each(|kept| window::share(&mut kept.window)));
 }

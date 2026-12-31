@@ -1,15 +1,15 @@
-import CLoomBridge
 import Foundation
 import LoomCore
 
-extension LoomGlassGroupUpdate {
-    init(existing: CGFloat?, spacing: CGFloat, hasFactory: Bool, hasHost: Bool) {
-        self = loom_glass_group_update(Double(existing ?? 0), existing != nil, Double(spacing), hasFactory, hasHost)
-    }
-}
-
 enum GlassGroupLifecyclePolicy {
-    typealias Update = LoomGlassGroupUpdate
+    struct Update: Equatable {
+        let enabled: Bool, recycle: Bool
+
+        init(existing: CGFloat?, spacing: CGFloat, hasFactory: Bool, hasHost: Bool) {
+            enabled = spacing >= 0 && hasFactory && hasHost
+            recycle = existing != nil && (!enabled || existing != spacing)
+        }
+    }
 
     static func register(blends: Bool, count: inout Int) {
         if blends { count += 1 }

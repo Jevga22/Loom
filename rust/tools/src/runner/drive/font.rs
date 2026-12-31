@@ -1,6 +1,6 @@
-use super::{Screen, Value};
+use crate::runner::elements::Elements;
+use super::Value;
 use loom_compiler::PropKey;
-use loom_runtime::host::TextStyles;
 
 pub struct Font {
     pub style: Option<String>,
@@ -35,7 +35,7 @@ struct FontSpec {
 }
 
 impl FontSpec {
-    fn local(screen: &Screen<'_>, index: usize) -> Self {
+    fn local(screen: &impl Elements, index: usize) -> Self {
         let mut spec = Self::default();
         let limited = |v: &Value| {
             v.as_double()
@@ -85,7 +85,7 @@ impl FontSpec {
 }
 
 impl Font {
-    pub fn of<'a>(screen: &Screen<'a>, index: usize) -> Self {
+    pub fn of(screen: &impl Elements, index: usize) -> Self {
         let spec = screen
             .ancestors(index)
             .skip(1)
@@ -93,11 +93,6 @@ impl Font {
                 child.inherit(FontSpec::local(screen, parent))
             });
         let style = spec.style;
-        let of_theme = |styles: &'a TextStyles| {
-            let own = style.as_deref().and_then(|name| styles.get(name));
-            let font = own.or_else(|| styles.get("body"));
-            font.map_or((13., "regular"), |(size, weight)| (*size, weight))
-        };
         let standard = || match style.as_deref() {
             Some("largeTitle") => (26., "bold"),
             Some("title") => (20., "semibold"),
@@ -108,7 +103,14 @@ impl Font {
             Some("footnote") => (10., "regular"),
             _ => (13., "regular"),
         };
-        let (points, base) = screen.styles.map_or_else(standard, of_theme);
+        let (points, base) = match screen.styles() {
+            None => standard(),
+            Some(styles) => {
+                let own = style.as_deref().and_then(|name| styles.get(name));
+                let font = own.or_else(|| styles.get("body"));
+                font.map_or((13., "regular"), |(size, weight)| (*size, weight.as_str()))
+            }
+        };
         Self {
             style,
             size: spec.size.unwrap_or(points).clamp(1., 200.),

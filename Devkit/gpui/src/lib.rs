@@ -15,3 +15,6 @@ pub fn surface_lifecycle() -> bool {
 
 #[cfg(feature = "desktop")]
 pub use desktop::runtime_render;
+
+#[cfg(feature = "desktop")]
+pub use desktop::program;

@@ -1354,7 +1354,7 @@ impl Presenter {
                 leaving.open(i, false, &mut tree, &mut planes, &groups, canvas, &mut reserve, &stencil_starts)?;
             }
             let letters;
-            let mut field = None;
+            let (mut field, mut is_wordless) = (None, false);
             let (cmd, shown_letters) = if let Step::Letters { text, copy, frame, color, align } = cmd.step {
                 letters = loom_runtime::display::Command { step: Step::Content(Op::Text { frame, color, align }), ..*cmd };
                 (&letters, Some((scene.letters.get(text as usize)?, copy)))
@@ -1363,10 +1363,15 @@ impl Presenter {
             {
                 use loom_runtime::{controls::field_label::FieldLabel, display::DisplayLayer};
                 let layer = DisplayLayer { instance: cmd.instance, element: cmd.element, frame, clip: canvas, opacity: 1., ops: 0 };
-                let Some(label) = FieldLabel::read(s.layout, s.session, &layer).ok()? else { return Some(()) };
-                letters = loom_runtime::display::Command { step: Step::Content(label.text_op()), ..*cmd };
-                field = Some(label);
-                (&letters, None)
+                let label = if s.layout.hosted_fields.contains(&cmd.element) { None } else { FieldLabel::read(s.layout, s.session, &layer).ok()? };
+                if let Some(label) = label {
+                    letters = loom_runtime::display::Command { step: Step::Content(label.text_op()), ..*cmd };
+                    field = Some(label);
+                    (&letters, None)
+                } else {
+                    is_wordless = true;
+                    (cmd, None)
+                }
             } else {
                 (cmd, None)
             };
@@ -1378,7 +1383,7 @@ impl Presenter {
                 leaving.open(i, true, &mut tree, &mut planes, &groups, canvas, &mut reserve, &stencil_starts)?;
             }
             let copy = u64::from(copies.at(i)) << COPY_SHIFT;
-            if omitted || i < painted || absorbed.remove(&i) {
+            if omitted || is_wordless || i < painted || absorbed.remove(&i) {
                 return Some(());
             }
             if !masked.is_empty() {
@@ -4634,6 +4639,35 @@ fn the_direct_mac_host_centers_a_single_line_in_the_field() {
     assert_eq!(height, 16.);
     assert_eq!(y + height / 2., frame.y + frame.height / 2.);
     assert!(crate::free(page));
+}
+
+#[test]
+fn a_field_that_the_host_shows_leaves_its_text_to_the_host() {
+    use crate::page::{Output, host::tests::hosted_surface, motion_tests, step};
+
+    let doc = motion_tests::test_document(r#"
+        state name = "Anna"
+        VStack {
+            VStack { TextField("First", text: $name).frame(width: 240, height: 40) }.frame(width: 100, height: 20).cornerRadius(4).clip()
+            SearchField("Search", text: $name).frame(width: 240, height: 40)
+        }
+    "#);
+    for (flags, labels_drawn) in [(0, 2), (128, 1)] {
+        let page = motion_tests::hosted(hosted_surface(&doc, 1, flags));
+        let mut packet = motion_tests::packet(None, None);
+        packet[60] = flags as u8;
+        assert_eq!(step(page, Some(&packet), Output::Advance).state, crate::DONE);
+        let mut presenter = Presenter::default();
+        presenter.direct_controls = true;
+        let tree = crate::page::with_display(page, |s, labels| {
+            labels.direct = true;
+            presenter.collect_frame(s, 2., &mut None, Some(labels))
+        }).flatten().unwrap();
+        assert_eq!(tree.nodes.iter().filter(|(_, n)| n.style.kind == 9 && n.name == "Anna").count(), labels_drawn, "{flags}");
+        let (_, clip) = tree.nodes.iter().find(|(_, n)| n.instance == 1).unwrap();
+        assert_eq!(clip.children.len(), if flags == 0 { 2 } else { 0 }, "{flags}");
+        assert!(crate::free(page));
+    }
 }
 
 #[test]

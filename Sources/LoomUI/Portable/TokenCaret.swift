@@ -1,24 +1,23 @@
-import CLoomBridge
 import Foundation
-import LoomCore
 
 struct LoomTokenCaret: Equatable {
     private var selectsForward = false
 
     mutating func moved(from previous: NSRange?, to selection: NSRange) {
-        selectsForward = loom_token_forward(previous?.location ?? -1, selection.location)
+        selectsForward = previous?.location == selection.location
     }
 
     func character(in selection: NSRange, focused: Bool, length: Int) -> NSRange {
-        let range = loom_token_character(selectsForward, selection.location, selection.length, focused, length)
-        return NSRange(location: range.location, length: range.length)
+        let caret = focused ? (selectsForward ? selection.location + selection.length : selection.location) : 0
+        return NSRange(location: max(0, caret - 1), length: min(length, 1))
     }
 
     static func lineWidth(text: CGFloat, visible width: CGFloat, padding: CGFloat) -> CGFloat {
-        loom_token_line(text, width, padding)
+        max(width, ceil(text) + 2 * padding)
     }
 
     static func offset(showing character: CGRect, padding: CGFloat, from offset: CGFloat, visible width: CGFloat, line: CGFloat) -> CGFloat {
-        loom_token_offset(.init(character), padding, offset, width, line)
+        let left = character.minX - padding, right = left + (character.width + padding * 2)
+        return min(max(0, min(left, max(offset, right - width))), line - width)
     }
 }

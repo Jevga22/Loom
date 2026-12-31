@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 public struct LoomGradientPlan: Equatable {
@@ -19,17 +18,20 @@ public struct LoomGradientPlan: Equatable {
         } else {
             locations = nil
         }
-        func point(_ key: String) -> LoomVectorPoint {
-            let p = Self.unitPoint(record[key])
-            return LoomVectorPoint(x: Double(p?.x ?? .nan), y: Double(p?.y ?? .nan))
+        let start = Self.unitPoint(record["start"]), end = Self.unitPoint(record["end"])
+        switch record["type"]?.text {
+        case "radial":
+            (kind, startPoint, endPoint, conicAngle) = (.radial, start ?? CGPoint(x: 0.5, y: 0.5), end ?? CGPoint(x: 1, y: 1), 0)
+        case "conic":
+            let c = Self.unitPoint(record["center"]) ?? start ?? CGPoint(x: 0.5, y: 0.5), turn = record["startAngle"], raw = turn?.asDouble ?? 0
+            let a = turn == nil && end != nil ? atan2(end!.y - c.y, end!.x - c.x) : raw.isFinite && raw.truncatingRemainder(dividingBy: 2 * .pi) != 0 ? atan2(sin(raw), cos(raw)) : 0
+            let p = (turn == nil ? end : nil) ?? CGPoint(x: c.x + cos(a) / 2, y: c.y + sin(a) / 2)
+            (kind, startPoint, endPoint, conicAngle) = (.conic, c, p, a)
+        default:
+            let r = (record["angle"]?.asCoordinate ?? 90) * (.pi / 180), dx = cos(r) / 2, dy = sin(r) / 2
+            let pair = start.flatMap { s in end.map { (s, $0) } } ?? (CGPoint(x: 0.5 - dx, y: 0.5 - dy), CGPoint(x: 0.5 + dx, y: 0.5 + dy))
+            (kind, startPoint, endPoint, conicAngle) = (.axial, pair.0, pair.1, 0)
         }
-        let type = record["type"]?.text ?? "", turn = record["startAngle"]
-        let plan = loom_gradient_shape(type, type.utf8.count, point("start"), point("end"), point("center"),
-                                       record["angle"]?.asCoordinate ?? 90, turn != nil, turn?.asDouble ?? 0)
-        kind = Kind(rawValue: plan.kind) ?? .axial
-        startPoint = CGPoint(x: plan.start.x, y: plan.start.y)
-        endPoint = CGPoint(x: plan.end.x, y: plan.end.y)
-        conicAngle = plan.angle
     }
 
     public static func unitPoint(_ value: Value?) -> CGPoint? {

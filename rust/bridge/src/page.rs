@@ -2,6 +2,7 @@
 
 pub(crate) mod audio;
 mod code;
+pub mod commands;
 pub(crate) mod color;
 pub(crate) mod merge;
 pub(crate) mod document;
@@ -44,7 +45,7 @@ pub use interaction::{TypingHost, set_dictionary, set_typing_host};
 pub(crate) mod library;
 pub use library::{
     PageFonts, PageStyle, PageText, PageTexts, letters_arrived, letters_measured, page_fonts,
-    set_page_texts, set_text_queries,
+    PageSpots, set_page_spots, set_page_texts, set_text_queries,
 };
 mod list_moves;
 mod measurements;
@@ -60,6 +61,7 @@ pub(crate) mod pointer_lock;
 mod row_ways;
 pub(crate) mod navigation;
 mod offscreen;
+pub(crate) mod program;
 mod scene_keys;
 mod swipes;
 pub(crate) mod selection;
@@ -106,6 +108,7 @@ struct ScrollPlaces {
 
 struct LivePage {
     code: Option<Box<loom_code_editor::CodeEditor>>,
+    calls: Option<Vec<program::PageCall>>,
     art: queries::Art,
     presented: Option<u64>,
     shown_rects: Vec<queries::ShownRect>,
@@ -237,6 +240,7 @@ impl LivePage {
     fn boxed(page: Box<Page<'static>>, surface: Surface, metrics: Measurements, library: std::sync::Arc<library::Library>) -> Box<Self> {
         Box::new(Self {
             code: code::editor(page.session()),
+            calls: None,
             art: queries::Art::default(),
             presented: None,
             shown_rects: Vec::new(),
@@ -1085,6 +1089,9 @@ impl Hosted {
     }
 
     pub fn icon(&self, name: &str) -> Option<Size> {
+        if self.has_own_pictures() {
+            return program::icons()?(name);
+        }
         let [width, height] = if self.raw_inputs {
             self.asker.image_dimensions(name)?
         } else {
@@ -1260,6 +1267,11 @@ impl Measurements {
 }
 
 impl Measurements {
+    fn own_press(&self, spot: &TextSpot, session: &Session<'_>) -> Option<Option<TextPress>> {
+        let host = self.hosted.as_ref()?;
+        Some((host.own_spots()?.press)(host, spot.clone(), session))
+    }
+
     fn covered(&mut self, spot: &TextSpot, session: &Session<'_>) -> bool {
         if spot.uncovered > 0. || spot.spans == Value::Null && !spot.text.contains("||") {
             return false;
@@ -1323,6 +1335,9 @@ impl TextHost for Measurements {
     fn shown_text(&mut self, spot: TextSpot, session: &Session<'_>) -> Option<loom_runtime::layout::page::ShownText> {
         use loom_runtime::layout::page::{ShownLetter, ShownText};
         let host = self.hosted.as_mut()?;
+        if let Some(spots) = host.own_spots() {
+            return (spots.shown)(host, spot, session);
+        }
         let area = spot.inner;
         host.reset_scratch();
         for side in [area.x, area.y, area.width, area.height] {
@@ -1365,6 +1380,10 @@ impl TextHost for Measurements {
         if let Some(hit) = &self.pointer_hit && hit.instance == spot.instance {
             return hit.press.clone();
         }
+        if let Some(press) = self.own_press(&spot, session) {
+            self.text_link(spot, session);
+            return press;
+        }
         if self.covered(&spot, session) {
             return Some(TextPress::Hidden);
         }
@@ -1380,6 +1399,9 @@ impl TextHost for Measurements {
     }
 
     fn link_frames(&mut self, spot: TextSpot, links: &[TextLink], session: &Session<'_>) -> Vec<Option<loom_runtime::model::Frame>> {
+        if let Some(host) = &self.hosted && let Some(spots) = host.own_spots() {
+            return (spots.links)(host, spot, session, links).unwrap_or_else(|| vec![None; links.len()]);
+        }
         let asker = self.hosted.as_ref().map(|host| &host.asker);
         let mut shown = Spoken(false, asker, None, None).hosted_links(session, spot.instance, spot.inner).into_iter().peekable();
         links.iter().map(|link| {
@@ -1425,8 +1447,11 @@ impl TextHost for Measurements {
     }
 
     fn field_prompt(&mut self, item: TextItem<'_>, width: f64, session: &loom_runtime::session::Session<'_>, props: &[EvaluatedProperty]) -> Option<TextAnswer> {
-        if self.hosted.is_some() && session.instances().get(item.instance as usize)?.kind == loom_runtime::layout::tree::Kind::TextField as u8 {
-            return None;
+        use loom_runtime::layout::tree::Kind;
+        if let Some(host) = &self.hosted
+            && let Some(Kind::TextField | Kind::TokenField) = Kind::from_code(session.instances().get(item.instance as usize)?.kind)
+        {
+            return (host.own_spots()?.field)(item, width, session, props);
         }
         Some(self.styled_text(item, width, session.values(), props))
     }
@@ -1444,7 +1469,7 @@ impl TextHost for Measurements {
     }
 
     fn page_image_uses_session(&self) -> bool {
-        self.hosted.is_some()
+        self.hosted.as_ref().is_some_and(|hosted| !hosted.has_own_pictures())
     }
 
     fn wants_prepare_texts(&self) -> bool {
@@ -1494,6 +1519,9 @@ impl TextHost for Measurements {
     }
 
     fn field_baseline(&mut self, session: &Session<'_>, instance: u32, height: f64) -> Option<f64> {
+        if let Some(spots) = self.hosted.as_ref()?.own_spots() {
+            return (spots.field_baseline)(session, instance, height);
+        }
         Some(self.hosted.as_mut()?.control_metric(host::BASELINE, instance, height, session)?.height)
     }
 
@@ -1525,6 +1553,9 @@ impl TextHost for Measurements {
     }
 
     fn page_image(&mut self, item: loom_runtime::layout::page::ImageItem<'_>, session: &Session<'_>) -> Size {
+        if self.hosted.as_ref().is_some_and(Hosted::has_own_pictures) && let Some(measure) = program::pictures() {
+            return measure(item, session);
+        }
         if let Some(size) = self.hosted.as_mut().and_then(|h| h.picture(item.instance, session)) {
             return size;
         }
@@ -2664,20 +2695,20 @@ fn event<'a>(
     batches: &mut impl Iterator<Item = &'a [ListOp<'a>]>,
 ) -> Option<Event<'a>> {
     Some(match list(value)? {
-        &[Input::Int(0), id, v] => Event::Set(SlotId(integer(id)?), v),
-        &[Input::Int(1), name, args] => Event::Handler(text(name)?, list(args)?),
-        &[Input::Int(2), time] => Event::Clock(number(time)?),
+        &[Input::Int(commands::SET), id, v] => Event::Set(SlotId(integer(id)?), v),
+        &[Input::Int(commands::HANDLE), name, args] => Event::Handler(text(name)?, list(args)?),
+        &[Input::Int(commands::TICK), time] => Event::Clock(number(time)?),
         &[Input::Int(3), instance, property, args] => Event::ActivateWith {
             instance: integer(instance)?,
             property: integer(property)?,
             arguments: list(args)?,
         },
-        &[Input::Int(4), id, generation, value] => Event::Source {
+        &[Input::Int(commands::SOURCE), id, generation, value] => Event::Source {
             slot: SlotId(integer(id)?),
             generation: integer(generation)?,
             value,
         },
-        &[Input::Int(5), request, branch, Input::Bool(success), value] => Event::Reply {
+        &[Input::Int(commands::ANSWER), request, branch, Input::Bool(success), value] => Event::Reply {
             request: integer(request)?,
             branch: integer(branch)?,
             answer: if success { Ok(value) } else { Err(value) },
@@ -3364,19 +3395,29 @@ pub(crate) fn accessibility_in(id: u64, reads_sensitive: bool, area: loom_runtim
 fn read_access(id: u64, reads_sensitive: bool, area: loom_runtime::model::Frame, scoped: bool, recited: &[u32]) -> LoomBridgeAnswer {
     reply(id, |guard, _| {
         let live = guard.as_mut()?;
-        let page = &mut live.page;
-        page.ensure_display().ok()?;
-        let asker = live.metrics.hosted.as_ref().map(|host| host.asker);
-        let recited = recital(recited)?;
-        live.recited = recited.map_or_else(Vec::new, |(_, listed)| listed.to_vec());
-        let (nodes, rows) = page.told_nodes(&Spoken(reads_sensitive, asker.as_ref(), recited, None), area, &mut live.metrics, None).ok()??;
-        let snapshot = page.snapshot().ok()?;
-        let reading = (snapshot.revision, snapshot.session.revision(), reads_sensitive);
-        live.told_runs.clear();
-        let bytes = frame::told(&rows, &nodes, snapshot, scoped, &mut live.told_runs)?;
-        live.told = Some(reading);
-        Some(bytes)
+        read_nodes(live, reads_sensitive, area, recited, |rows, nodes, snapshot, runs| frame::told(rows, nodes, snapshot, scoped, runs))
     })
+}
+
+fn read_nodes<T>(
+    live: &mut LivePage,
+    reads_sensitive: bool,
+    area: loom_runtime::model::Frame,
+    recited: &[u32],
+    write: impl FnOnce(&[loom_runtime::access::Told], &[loom_runtime::access::AccessNode], loom_runtime::page::Snapshot<'_, '_>, &mut Vec<(u32, loom_text_tools::FieldTextRuns)>) -> Option<T>,
+) -> Option<T> {
+    let page = &mut live.page;
+    page.ensure_display().ok()?;
+    let asker = live.metrics.hosted.as_ref().map(|host| host.asker);
+    let recited = recital(recited)?;
+    live.recited = recited.map_or_else(Vec::new, |(_, listed)| listed.to_vec());
+    let (nodes, rows) = page.told_nodes(&Spoken(reads_sensitive, asker.as_ref(), recited, None), area, &mut live.metrics, None).ok()??;
+    let snapshot = page.snapshot().ok()?;
+    let reading = (snapshot.revision, snapshot.session.revision(), reads_sensitive);
+    live.told_runs.clear();
+    let written = write(&rows, &nodes, snapshot, &mut live.told_runs)?;
+    live.told = Some(reading);
+    Some(written)
 }
 
 #[cfg(test)]
@@ -3461,7 +3502,8 @@ pub(crate) fn advance_display(id: u64, now: f64) -> Option<()> {
     let page = find::<PageHandle>(id)?;
     let mut guard = page.try_lock().ok()?;
     let live = guard.as_mut()?;
-    if !live.display_link { return None }
+    let is_laid = live.page.snapshot().ok().is_some_and(|s| s.layout.follows(s.session));
+    if !live.display_link || !is_laid { return None }
     tick(live, now, Output::Advance)?;
     audio::follow(live);
     Some(())

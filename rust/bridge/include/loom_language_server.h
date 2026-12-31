@@ -3,7 +3,6 @@
 
 #include "loom_bridge.h"
 
-LoomBridgeAnswer loom_cli_move(uint64_t page, const uint8_t *_Nonnull input, size_t length);
 LoomBridgeAnswer loom_cli_request(uint64_t unused, const uint8_t *_Nonnull input, size_t length);
 uint32_t loom_cli_run(uint64_t unused, const uint8_t *_Nonnull launch, size_t length, uint8_t *_Nonnull code, size_t count);
 

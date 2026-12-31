@@ -247,6 +247,7 @@ pub struct SearchedText {
     pub limited: bool,
 }
 
+#[derive(Clone)]
 pub struct TextSpot {
     pub layout: [u64; 3],
     pub press_index: Option<usize>,
@@ -453,7 +454,7 @@ pub struct PageLayout {
     pub overflows_viewport: bool,
     pub(crate) button_feedback: crate::page::ButtonFeedback,
     pub fields: FieldHost,
-    pub(crate) hosted_fields: std::collections::HashSet<u32>,
+    pub hosted_fields: std::collections::HashSet<u32>,
     pub host_texts: std::collections::HashSet<String>,
     pub host_text_layouts: super::host_text::HostTextCache,
     pub needed_host_texts: Vec<(String, i64)>,

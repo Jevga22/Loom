@@ -6,7 +6,7 @@ What Loom is, the build loop, what works without a host, what a document cannot 
 
 ## Drive a screen
 
-Start with the screen driver. After building LoomDesktop, run `python3 tools/drive/drive.py my.loom --steps '[{"press":"save"}]'` from the Loom checkout. In Telegram run `tools/loom/loom drive chatlist.list --steps '[{"press":"chat-1"}]'`. Omit steps to list targets. Use ids or role and text. Never click coordinates. Keep screenshots for appearance.
+Start with the screen driver. After building loom-tools, run `python3 tools/drive/drive.py my.loom --steps '[{"press":"save"}]'` from the Loom checkout. In Telegram run `tools/loom/loom drive chatlist.list --steps '[{"press":"chat-1"}]'`. Omit steps to list targets. Use ids or role and text. Never click coordinates. Keep screenshots for appearance.
 
 ## Mental model
 

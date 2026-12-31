@@ -1,10 +1,5 @@
-import CLoomBridge
 import Foundation
 import LoomApp; import LoomCore
-
-private extension LoomControlRect {
-    var inlineFrame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
-}
 
 class LoomInlineEmoji {
     private struct Key: Equatable {
@@ -28,7 +23,7 @@ class LoomInlineEmoji {
     private(set) weak var parent: LoomPlatformLayer?
     private var slots: [Slot] = []
     var covers: [LoomDustLayer] = []
-    private var bounds = LoomControlRect(.null)
+    private var bounds = CGRect.null
 
     var isEmpty: Bool { slots.isEmpty }
     var hasMedia: Bool { slots.contains { $0.media != nil } }
@@ -36,7 +31,8 @@ class LoomInlineEmoji {
     var layers: [(layer: LoomPlatformLayer, isKnown: Bool)] { slots.map { ($0.layer, $0.isKnown) } }
 
     static func isConcealed(_ rect: CGRect, by spoilers: [CGRect]) -> Bool {
-        spoilers.contains { loom_inline_concealed(.init(rect), .init($0)) }
+        let center = CGRect(x: rect.midX, y: rect.midY, width: 1, height: 1)
+        return spoilers.contains { center.intersects($0) }
     }
 
     func update(_ items: [(rect: CGRect, id: String, spoiler: Bool)], at origin: CGPoint, in parent: LoomPlatformLayer, revealed: Bool, tint: LoomColor,
@@ -47,11 +43,10 @@ class LoomInlineEmoji {
         defer { LoomLayerTransaction.commit() }
         while slots.count > items.count { remove(slots.removeLast()) }
         var needsPlaybackCheck = false
-        bounds = .init(.null)
+        bounds = .null
         for (i, item) in items.enumerated() {
-            let placed = loom_inline_place(.init(item.rect), origin.x, origin.y, bounds, i == 0, item.spoiler, revealed)
-            let frame = placed.frame.inlineFrame, concealed = placed.concealed
-            bounds = placed.bounds
+            let frame = item.rect.offsetBy(dx: origin.x, dy: origin.y), concealed = item.spoiler && !revealed
+            bounds = i == 0 ? frame : bounds.union(frame)
             defer {
                 if slots[i].concealed != concealed {
                     slots[i].concealed = concealed
@@ -126,12 +121,13 @@ class LoomInlineEmoji {
     }
 
     func updatePlayback(visible: CGRect?, place: (CGRect) -> CGRect) {
-        let viewport = LoomControlRect(visible ?? .null)
-        let shared = visible.map { _ in loom_inline_visibility(.init(place(bounds.inlineFrame)), viewport) } ?? LoomInlineVisibility()
+        let padded = visible.map { _ in place(bounds).insetBy(dx: -0.01, dy: -0.01) } ?? .null
+        let all = visible.map { !padded.isNull && !$0.isNull && padded.minX >= $0.minX && padded.minY >= $0.minY && padded.maxX <= $0.maxX && padded.maxY <= $0.maxY } ?? false
+        let partial = !all && visible.map(padded.intersects) == true
         for i in slots.indices {
-            if !shared.partial, shared.all == slots[i].playable { continue }
+            if !partial, all == slots[i].playable { continue }
             guard let media = slots[i].media, !slots[i].concealed else { continue }
-            let playable = shared.all || (shared.partial && loom_inline_intersects(.init(place(slots[i].layer.frame)), viewport))
+            let playable = all || (partial && visible.map { place(slots[i].layer.frame).intersects($0) } == true)
             guard playable != slots[i].playable else { continue }
             slots[i].playable = playable
             media.setPlayable(playable)

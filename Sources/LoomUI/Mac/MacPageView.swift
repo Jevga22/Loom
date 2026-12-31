@@ -50,6 +50,9 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
         }
     }
     private var slots = LoomPageSlots()
+    private var makeHostField: LoomNativeControlFactory?
+    private var focusWatch: NSKeyValueObservation?
+    private var givenToFields: [ObjectIdentifier: (style: Style, theme: Int, size: CGSize)] = [:]
     private var tracking: [NSTrackingArea] = [], hovers = false
     private var reducedMotion = false
     private var composition: LoomApp.Value?
@@ -84,6 +87,7 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
         renderer.glassFactory = context.makeGlass
         renderer.glassGroupFactory = context.makeGlassGroup
         display.providesTextFields = context.makeNativeControl != nil && context.nativeControls.contains(.textField)
+        if display.providesTextFields && document.uses(.rich) { makeHostField = context.makeNativeControl }
         super.init(frame: frame)
         if document.hasRowPins { pins = LoomRowPins(view: self) }
         wantsLayer = true
@@ -359,6 +363,9 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
         renderer.space = LoomRasterSpace.of(window)
         display.frameView = window == nil || isHiddenOrHasHiddenAncestor ? nil : self
         if window != nil { needsLayout = true }
+        focusWatch = makeHostField == nil ? nil : window?.observe(\.firstResponder) { [weak self] _, _ in
+            if Thread.isMainThread { self?.publishFocusedField() } else { DispatchQueue.main.async { self?.publishFocusedField() } }
+        }
         windowAttachment &+= 1; onWindowChange?(.attachment(window))
     }
 
@@ -397,6 +404,7 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
     }
 
     package func shake(id: String, silent: Bool) {
+        if let field = hostField(id: id) { return field.input.shake(silent: silent) }
         shakeLayers(id: id)
         if silent { send([.int(16), .string(id), .int(2)]) }
         else {
@@ -415,6 +423,13 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
         while let key = inside.integer(8) {
             if let layer = (slots.mounts[key]?.element.renderObject as? LoomNativeControl)?.view.layer { LoomView.addShake(to: layer) }
         }
+    }
+    private func hostField(id: String) -> (element: Element, input: LoomNativeTextInput)? {
+        guard makeHostField != nil, !id.isEmpty else { return nil }
+        updateNow()
+        guard var reply = session.handle?.observe([.string("firstEditor"), .string(id)]), let key = reply.integer(8),
+              let element = slots.mounts[key]?.element, let input = element.renderObject as? LoomNativeTextInput else { return nil }
+        return (element, input)
     }
     private var awaited: (id: String, flash: Bool)?
     package func revealWhenReady(id: String, flash: Bool) {
@@ -496,6 +511,7 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
         if userInterfaceLayoutDirection == .rightToLeft { flags |= 2 }
         if reducedMotion { flags |= 4 }
         if liftsContentOverMedia, media != nil { flags |= 2097152 }
+        if makeHostField != nil { flags |= 128 }
         var values: [LoomApp.Value] = [.double(bounds.width), .double(bounds.height), .double(CACurrentMediaTime()), .int(1),
                                        .double(text.scale), .int(flags), .null, .int((text.theme.identity &+ shaderGeneration) & Int.max)]
         values += [scrollInsets.map { .double($0.top) } ?? .null, scrollInsets.map { .double($0.bottom) } ?? .null, .list([]),
@@ -536,12 +552,12 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
                 return
             }
         }
-        let changedSlots = session.document.has(.media) ? slots.update(handle, [.int(Int(NodeKind.media.rawValue))], session.document, [:],
+        let changedSlots = session.document.has(.media) || makeHostField != nil ? slots.update(handle, [.int(Int(NodeKind.media.rawValue))], session.document, [:],
             follows: { _ in true }, remove: Self.releaseSlot) : false
         let shown = changedSlots != nil && display.present(page: handle.id, scale: text.scale) != .fallback
         if shown, !renderer.liveGlassGroups.isEmpty { renderer.placeGlassGroups() }
         if !shown { releaseSlots(); releaseShaders() }
-        let mounted = shown && (changedSlots != true || mountSlots())
+        let mounted = shown && (changedSlots != true && !(appearance && makeHostField != nil) || mountSlots())
         if mounted { pins?.show(on: display) }
         thumbLenses.drop(all: false)
         if mounted {
@@ -653,6 +669,7 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
     private func releaseSlots() {
         for slot in slots.mounts.values { Self.releaseSlot(slot.element) }
         slots = LoomPageSlots()
+        givenToFields = [:]
     }
 
     private func mountSlots() -> Bool {
@@ -665,15 +682,30 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
                 if artwork.playsMedia { artwork.setPlayable(LoomHostedPlayback.shows(element, in: bounds) { $0.frame }) }
                 continue
             }
-            guard let media else { continue }
+            let isField = element.kind == .textField
+            guard let factory = isField ? makeHostField : media else { continue }
             let existing = element.renderObject as? LoomNativeControl
-            guard let control = existing ?? media(element, { [weak self, weak element] value in
-                guard let self, let element, element.renderObject != nil, let change = element.style.onChange else { return }
-                session.perform(action: change, on: element, arguments: [value], directInput: true)
+            guard let control = existing ?? factory(element, { [weak self, weak element] value in
+                guard let self, let element, element.renderObject != nil else { return }
+                if element.kind == .textField {
+                    LoomNativeControlChange.apply(value, to: element, in: session) { _ in [] }
+                } else if let change = element.style.onChange {
+                    session.perform(action: change, on: element, arguments: [value], directInput: true)
+                }
             }) else { continue }
             guard page?.closed == false else { return false }
+            if existing == nil, let input = control as? LoomNativeTextInput {
+                input.onSubmit = { [weak self, weak element] text in
+                    guard let self, let element, element.renderObject != nil else { return }
+                    LoomNativeControlChange.submit(text, of: element, in: session, field: nil)
+                }
+            }
             element.renderObject = control
-            control.update(element, theme: text.theme, animated: false)
+            let given = (style: element.styleCopy, theme: text.theme.identity, size: element.frame.size)
+            if !isField || existing == nil || givenToFields[ObjectIdentifier(element)].map({ $0 != given }) != false {
+                if isField { givenToFields[ObjectIdentifier(element)] = given }
+                control.update(element, theme: text.theme, animated: false)
+            }
             guard page?.closed == false, element.renderObject === control else { return false }
             let child = control.view
             if child.superview !== self { addSubview(child) }
@@ -689,6 +721,7 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
                 layer.opacity = opacity
                 layer.transform = .init((mount.pose ?? .identity).hostedViewPose(anchor: anchor, isFlipped: isFlipped))
             }
+            if isField { _ = LoomView.clipNative(control, at: child.frame, ancestors: element.parent, isFlipped: isFlipped) { $0.frame } }
             if layer.mask == nil, mount.tracks.contains(where: { $0.kind == 7 || $0.kind == 8 }) {
                 let mask = CAShapeLayer()
                 mask.frame = layer.bounds
@@ -714,6 +747,22 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
     package var tracksPointerInActiveApp = false { didSet { if tracksPointerInActiveApp != oldValue { updateTrackingAreas() } } }
     package var tracksPointerDuringDrag = false { didSet { if tracksPointerDuringDrag != oldValue { updateTrackingAreas() } } }
     package var pointerTrackingRects: [CGRect]? { didSet { if pointerTrackingRects != oldValue { updateTrackingAreas() } } }
+
+    func hostField(_ identity: UInt64) -> LoomNativeTextInput? { slots.mounts[identity]?.element.renderObject as? LoomNativeTextInput }
+    private var focusedField: Element? {
+        guard makeHostField != nil, let view = window?.firstResponder as? NSView else { return nil }
+        return slots.mounts.values.first { mount in
+            (mount.element.renderObject as? LoomNativeTextInput).map { view === $0.responder || view.isDescendant(of: $0.view) } == true
+        }?.element
+    }
+    private func publishFocusedField() {
+        guard page?.closed == false else { return }
+        let id = focusedFieldId ?? ""
+        guard session.document.slot(named: FocusPlan.focusedFieldSlot) != nil, session.value(of: FocusPlan.focusedFieldSlot) != .string(id) else { return }
+        session.set(FocusPlan.focusedFieldSlot, .string(id))
+        needsLayout = true
+    }
+
     package override func updateTrackingAreas() {
         super.updateTrackingAreas()
         tracking.forEach(removeTrackingArea)
@@ -829,7 +878,7 @@ package final class LoomMacPageView: NSView, LoomRuntimeDelegate {
     private func drop(_ info: NSDraggingInfo, _ phase: String) -> Bool {
         guard page?.closed == false else { return false }
         let p = convert(info.draggingLocation, from: nil)
-        return session.drop(LoomDropContents(info.draggingPasteboard), phase: phase, at: p)
+        return session.drop(LoomDropContents(info), phase: phase, at: p)
     }
     package override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
     package override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { drop(sender, "over") ? .copy : [] }
@@ -863,11 +912,18 @@ extension LoomMacPageView: LoomPageView, LoomHorizontalScrollConsumer, NSTextInp
     }
     package var hasTextInput: Bool { firstEditor != nil }
     package func firstTextInputResponder() -> LoomPlatformResponder? {
+        if makeHostField != nil { updateNow() }
+        if focusedField != nil { return window?.firstResponder }
         guard let id = firstEditor else { return nil }
+        if let input = hostField(id) { return input.responder }
         return isEditable || send([.int(16), .int(Int(truncatingIfNeeded: id)), .int(0)]) ? self : nil
     }
-    package var focusedFieldId: String? { window?.firstResponder === self ? typedField.flatMap { $0.id.isEmpty ? nil : $0.id } : nil }
+    package var focusedFieldId: String? {
+        if let field = focusedField { return LoomFocusTraversal.fieldId(field) }
+        return window?.firstResponder === self ? typedField.flatMap { $0.id.isEmpty ? nil : $0.id } : nil
+    }
     package var hasEnteredText: Bool {
+        if slots.mounts.values.contains(where: { $0.element.kind == .textField && !$0.element.style.text.isEmpty }) { return true }
         guard var reply = editing?.body, let text = reply.text(), reply.count() != nil, let anchor = reply.count(), let caret = reply.count() else { return false }
         return !text.isEmpty || max(anchor, caret) > 0
     }
@@ -877,12 +933,21 @@ extension LoomMacPageView: LoomPageView, LoomHorizontalScrollConsumer, NSTextInp
         return (name, secret == 1)
     }
     package func paste(_ text: String) -> Bool {
-        guard session.hasHandler("paste"), focusedFieldId != nil, let field = typedField else { return false }
-        return handleTaking("paste", [.string(field.id), .string(field.isSecret ? "" : text)])
+        guard session.hasHandler("paste"), let id = focusedFieldId else { return false }
+        return handleTaking("paste", [.string(id), .string(focusedField == nil && typedField?.isSecret == true ? "" : text)])
     }
-    package func textInputResponder(id: String) -> LoomPlatformResponder? { !id.isEmpty && send([.int(16), .string(id), .int(0)]) ? self : nil }
+    package func textInputResponder(id: String) -> LoomPlatformResponder? {
+        if let field = hostField(id: id) { return field.element.style.disabled ? nil : field.input.responder }
+        return !id.isEmpty && send([.int(16), .string(id), .int(0)]) ? self : nil
+    }
     package func focusField(id: String, selectAll: Bool) -> Bool {
-        guard !id.isEmpty, let window, send([.int(16), .string(id), .int(selectAll ? 1 : 0)]) else { return false }
+        guard !id.isEmpty, let window else { return false }
+        if let field = hostField(id: id) {
+            guard !field.element.style.disabled, window.makeFirstResponder(field.input.responder) else { return false }
+            if selectAll { _ = window.firstResponder?.tryToPerform(#selector(NSText.selectAll(_:)), with: nil) }
+            return true
+        }
+        guard send([.int(16), .string(id), .int(selectAll ? 1 : 0)]) else { return false }
         return window.makeFirstResponder(self)
     }
 
@@ -893,10 +958,19 @@ extension LoomMacPageView: LoomPageView, LoomHorizontalScrollConsumer, NSTextInp
         return flags & 1 != 0
     }
 
-    private var editing: (id: LoomApp.Value, body: LoomRustReader)? {
+    @discardableResult private func traverse(forward: Bool) -> Bool {
+        let moved = send([.int(5), .bool(forward)])
+        if makeHostField != nil {
+            updateNow()
+            if let field = editing?.field, let input = hostField(field) { window?.makeFirstResponder(input.responder) }
+        }
+        return moved
+    }
+
+    private var editing: (id: LoomApp.Value, field: UInt64, body: LoomRustReader)? {
         guard page?.closed == false, let handle = session.handle, var reply = handle.observe([.string("editing")]),
               let lease = reply.integer(8), let size = reply.count(), size > 48, let field = reply.integer(8) else { return nil }
-        return (.list([handle.id, field, lease].map { .int(Int(truncatingIfNeeded: $0)) }), reply)
+        return (.list([handle.id, field, lease].map { .int(Int(truncatingIfNeeded: $0)) }), field, reply)
     }
 
     private func sceneKey(_ event: NSEvent) -> Bool {
@@ -939,7 +1013,7 @@ extension LoomMacPageView: LoomPageView, LoomHorizontalScrollConsumer, NSTextInp
         } else if sceneKey(event) {
             return
         } else if event.keyCode == 48 {
-            send([.int(5), .bool(!event.modifierFlags.contains(.shift))])
+            traverse(forward: !event.modifierFlags.contains(.shift))
         } else if let name = LoomView.shortcutKeyName(event), send([.int(4), .string(name), .bool(event.isARepeat)]) {
             return
         } else { super.keyDown(with: event) }
@@ -960,7 +1034,7 @@ extension LoomMacPageView: LoomPageView, LoomHorizontalScrollConsumer, NSTextInp
         }
         let name = NSStringFromSelector(selector)
         switch name {
-        case "insertTab:", "insertBacktab:": return send([.int(5), .bool(name == "insertTab:")])
+        case "insertTab:", "insertBacktab:": return traverse(forward: name == "insertTab:")
         case "paste:", "pasteAsPlainText:":
             guard let text = LoomHostPasteboard.text else { return false }
             return send([.int(13), .string(text)], editor: edit.id)

@@ -26,6 +26,7 @@ pub(in crate::page) struct Seat {
     calls: Mutex<Vec<(String, Vec<u8>)>>,
     known: Mutex<Option<([u64; 2], Option<Source>)>>,
     is_shown: AtomicBool,
+    own: Option<Source>,
 }
 
 #[derive(Clone)]
@@ -54,7 +55,13 @@ impl Seat {
             calls: Mutex::default(),
             known: Mutex::default(),
             is_shown: AtomicBool::new(false),
+            own: None,
         }
+    }
+
+    pub(in crate::page) fn with_files(mut self, files: Option<u64>) -> Self {
+        self.own = Some(Source { is_allowed: true, scope: files.map(crate::audio::scope) });
+        self
     }
 
     pub(in crate::page) fn perform(&self, name: &str, args: &[Value], values: Values<'_>) -> bool {
@@ -145,6 +152,13 @@ impl Seat {
     }
 
     fn question(&self, id: u64, wanted: Option<Wanted<'_>>) -> Option<Source> {
+        if let Some(own) = &self.own {
+            let is_allowed = wanted.is_none();
+            if let Some(Wanted { name, .. }) = wanted {
+                crate::audio::report_unknown(name);
+            }
+            return Some(Source { is_allowed, ..own.clone() });
+        }
         let number = |n: u64| i64::try_from(n).ok().map(Input::Int);
         let mut args = vec![number(id)?];
         if let Some(Wanted { name, ticket }) = wanted {

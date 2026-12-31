@@ -1770,13 +1770,13 @@ final class LoomRustPage: LoomRustSessionHost, LoomPageRows, LoomInputPage {
     func scrollElement(_ instance: Int) -> Element? { places.first { $0.instance == instance }?.element }
     func instance(of e: Element) -> Int? { places.first { $0.element === e }?.instance }
     func jumpLayer(_ e: Element) -> CALayer? { jumps[ObjectIdentifier(e)]?.layers.first }
-    func jump(_ e: Element, stop: Bool = false) -> LoomLiveFlight? {
+    func jump(_ e: Element, stop: Bool = false) -> (value: Double, remaining: Double)? {
         let id = ObjectIdentifier(e)
         guard let (a, layers) = jumps[id] else { return nil }
         let residual = layers.first.flatMap { l in l.presentation().map { $0.position.y - l.position.y } } ?? (a.fromValue as? NSValue)?.pointValue.y ?? 0
-        let p = loom_scroll_displayed(view.restingScrollOffset(of: e), residual, a.beginTime, a.duration, CACurrentMediaTime())
-        if stop || !p.active { clearJump(id) }
-        return p.active ? p : nil
+        let remaining = a.beginTime + a.duration - CACurrentMediaTime(), active = remaining > 0 && residual.isFinite
+        if stop || !active { clearJump(id) }
+        return active ? (Double(view.restingScrollOffset(of: e) - residual), remaining) : nil
     }
     private func clearJump(_ id: ObjectIdentifier) { jumps.removeValue(forKey: id)?.layers.forEach { $0.removeAnimation(forKey: "loom.scroll.jump") } }
     func installJump(_ e: Element, _ displacement: CGFloat, _ duration: Double, _ timing: LoomTiming?) {

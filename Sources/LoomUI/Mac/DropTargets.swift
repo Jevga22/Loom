@@ -1,7 +1,20 @@
 import AppKit
 import LoomCore
 
+public protocol LoomAppDragSource: NSDraggingSource {
+    var appDragToken: String { get }
+}
+
+public extension NSPasteboard.PasteboardType {
+    static let loomAppDrag = Self("org.loom.app-drag")
+}
+
 extension LoomDropContents {
+    init(_ drag: NSDraggingInfo) {
+        if let own = drag.draggingSource as? LoomAppDragSource { self.init(kinds: DropKinds.app, text: own.appDragToken); return }
+        self.init(drag.draggingPasteboard)
+    }
+
     init(_ board: NSPasteboard) {
         let types = Set(board.types ?? [])
         var files: [String] = []
@@ -16,22 +29,16 @@ extension LoomDropContents {
     }
 
     static let filenames = NSPasteboard.PasteboardType("NSFilenamesPboardType")
-    static let types: [NSPasteboard.PasteboardType] = [.fileURL, filenames, .tiff, .png, .string]
+    static let types: [NSPasteboard.PasteboardType] = [.fileURL, filenames, .tiff, .png, .string, .loomAppDrag]
 
     static func types(_ kinds: UInt8) -> [NSPasteboard.PasteboardType] {
         var types: [NSPasteboard.PasteboardType] = []
         if kinds & DropKinds.files != 0 { types += [.fileURL, filenames] }
         if kinds & DropKinds.image != 0 { types += [.tiff, .png] }
         if kinds & DropKinds.text != 0 { types.append(.string) }
+        if kinds & DropKinds.app != 0 { types.append(.loomAppDrag) }
         return types
     }
-}
-
-public protocol LoomHostDropTarget: AnyObject {
-    var dropTypes: [NSPasteboard.PasteboardType] { get }
-    func update(_ sender: NSDraggingInfo) -> NSDragOperation
-    func perform(_ sender: NSDraggingInfo) -> Bool
-    func exit()
 }
 
 final class LoomDropShieldView: NSView {
@@ -51,11 +58,6 @@ final class LoomDropShieldView: NSView {
 }
 
 extension LoomView {
-    func hostDropTarget(for board: NSPasteboard) -> LoomHostDropTarget? {
-        guard let hostDrop, board.availableType(from: hostDrop.dropTypes) != nil else { return nil }
-        return hostDrop
-    }
-
     func syncDropShield() {
         guard let plan = rustPage?.shield(in: bounds), let area = plan.area(in: bounds) else {
             if let shield = dropShield {
@@ -105,13 +107,10 @@ extension LoomView: LoomDropReceiver {
     func pageDrop(_ contents: LoomDropContents, phase: String, drag: NSDraggingInfo?) -> Bool? {
         rustPage?.drop(contents, phase: phase, at: drag.map { projectedPoint(fromView: point(of: $0)) } ?? .zero)
     }
-    func dropContents(_ drag: NSDraggingInfo) -> LoomDropContents { LoomDropContents(drag.draggingPasteboard) }
+    func dropContents(_ drag: NSDraggingInfo) -> LoomDropContents { LoomDropContents(drag) }
     func dropElement(under drag: NSDraggingInfo, where accepts: (Element) -> Bool) -> Element? { hit(runtime.root, point(of: drag), accepts)?.0 }
-    func hostDropOperation(_ drag: NSDraggingInfo) -> NSDragOperation? { hostDropTarget(for: drag.draggingPasteboard)?.update(drag) }
-    func performHostDrop(_ drag: NSDraggingInfo) -> Bool? { hostDropTarget(for: drag.draggingPasteboard)?.perform(drag) }
     func inputDropOperation(_ drag: NSDraggingInfo) -> NSDragOperation? { documentTextInput?.dragOperation(drag, at: point(of: drag)) }
     func performInputDrop(_ drag: NSDraggingInfo) -> Bool? { documentTextInput?.performDrop(drag, at: point(of: drag)) }
-    func endHostDrop() { hostDrop?.exit() }
     func endInputDrop() { documentTextInput?.endDrag() }
     func relayoutDrop() { updateNow() }
 }

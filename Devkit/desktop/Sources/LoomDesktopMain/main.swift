@@ -1,3 +1,0 @@
-import LoomDesktop
-
-LoomDesktopProgram.run()

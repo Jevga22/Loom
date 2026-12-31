@@ -405,7 +405,7 @@ pub struct Scene {
     frame: Option<Rc<Frame>>,
     cursor: u32,
     time: f64,
-    parts: Vec<part::Part>,
+    parts: part::PartList,
     scroll: Option<scroll::Scroll>,
     navigation: Option<Rc<navigation::Navigation>>,
     overlays: Option<Rc<overlays::Page>>,
@@ -583,7 +583,7 @@ pub fn end() -> Scene {
         if let Some(old) = s.replay.keep(frame.clone(), &parts).and_then(|old| Rc::try_unwrap(old).ok()) {
             s.recycle(old);
         }
-        (Scene { frame, cursor: pointer::show(s.cursor), time: staged_at(), parts, scroll: None, navigation: None, overlays: None }, s.layers.asks_again(), next)
+        (Scene { frame, cursor: pointer::show(s.cursor), time: staged_at(), parts: parts.into(), scroll: None, navigation: None, overlays: None }, s.layers.asks_again(), next)
     });
     if moves {
         frame_log::count(frame_log::Work::Motion);

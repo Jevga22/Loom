@@ -156,7 +156,7 @@ fn a_paragraph_ends_at_a_line_feed_in_both_encodings() {
 
 #[test]
 fn the_corner_of_a_selection_is_a_quarter_of_its_line() {
-    assert_eq!([20., 3., 0., f64::NAN].map(|height| loom_selection_radius(height)), [5., 0.75, 0., 0.]);
+    assert_eq!([20., 3., 0., f64::NAN].map(|height| selection_shape::radius(height)), [5., 0.75, 0., 0.]);
 }
 
 fn groups(rects: [Frame; 2]) -> Vec<Vec<Frame>> {

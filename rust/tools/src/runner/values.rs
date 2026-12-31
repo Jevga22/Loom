@@ -110,20 +110,29 @@ fn size(v: &Value) -> usize {
     }
 }
 
+fn storage<'a>(args: &[&Value]) -> Vec<Storage<'a>> {
+    (0..args.iter().map(|value| size(value)).sum()).map(|_| Storage::default()).collect()
+}
+
+fn inputs<'a>(args: &[&'a Value], mut storage: &'a mut [Storage<'a>]) -> Result<Vec<Input<'a>>, String> {
+    let read = |value: &&'a Value| {
+        let (here, tail) = std::mem::take(&mut storage).split_at_mut(size(value));
+        storage = tail;
+        fill(value, here)
+    };
+    args.iter().map(read).collect()
+}
+
 pub fn with_inputs<T>(
     args: &[&Value],
     f: impl FnOnce(&[Input<'_>]) -> Result<T, String>,
 ) -> Result<T, String> {
-    let n = args.iter().map(|v| size(v)).sum::<usize>();
-    let mut storage: Vec<_> = (0..n).map(|_| Storage::default()).collect();
-    let mut remaining = storage.as_mut_slice();
-    let mut inputs = Vec::with_capacity(args.len());
-    for value in args {
-        let (here, tail) = remaining.split_at_mut(size(value));
-        inputs.push(fill(value, here)?);
-        remaining = tail;
-    }
-    f(&inputs)
+    let mut storage = storage(args);
+    f(&inputs(args, &mut storage)?)
+}
+
+pub(super) fn lasting_inputs(args: &[&'static Value]) -> Result<&'static [Input<'static>], String> {
+    Ok(inputs(args, storage(args).leak())?.leak())
 }
 
 pub fn compute(code: Vec<Instr>) -> Result<Value, String> {

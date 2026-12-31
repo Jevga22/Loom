@@ -1,6 +1,8 @@
 use super::{
     Ink, Rgba, Theme,
     effects::Fields,
+    motion::FRAME,
+    remembered::locked,
     scene::{GradientShape, Pen, SceneGradient, Shell, Step},
 };
 use crate::{
@@ -12,6 +14,7 @@ use loom_glass::{
     wave::{DiscModel, WaveFields, WaveModel, WaveSpec},
     wave_rules::{self, WaveColors, WaveShapes},
 };
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Wave {
@@ -326,27 +329,54 @@ pub struct Sample {
 pub struct Motion {
     pub instance: u32,
     pub sample: Sample,
-    previous: WaveSpec,
+    flow: std::sync::Arc<Mutex<Flow>>,
+}
+
+#[derive(Default)]
+struct Flow {
+    spec: WaveSpec,
+    ends: [Rgba; 2],
+    moods: (bool, bool),
+    frame: Frame,
     time: Option<f64>,
     shapes: WaveShapes,
     colors: WaveColors<Rgba, Rgba>,
 }
 
+pub struct WaveLoop {
+    pub frame: Frame,
+    flow: std::sync::Arc<Mutex<Flow>>,
+    now: f64,
+}
+
+impl WaveLoop {
+    pub fn sample(&self, elapsed: f64) -> (Sample, f64) {
+        let mut sample = Sample::default();
+        let moves = locked(&self.flow).show(self.now + elapsed, &mut sample);
+        (sample, if moves { FRAME } else { f64::INFINITY })
+    }
+}
+
 impl Motion {
-    pub fn update(
-        &mut self,
-        spec: WaveSpec,
-        level: f64,
-        ends: [Rgba; 2],
-        time: f64,
-        (still, active): (bool, bool),
-        frame: Frame,
-    ) -> bool {
-        self.shapes.configure(&spec, &self.previous);
-        self.previous = spec;
-        if self.shapes.hears(level) {
-            self.shapes.set_level(level, &spec);
+    pub fn update(&mut self, spec: WaveSpec, level: f64, ends: [Rgba; 2], time: f64, moods: (bool, bool), frame: Frame) -> bool {
+        let mut flow = locked(&self.flow);
+        let previous = std::mem::replace(&mut flow.spec, spec);
+        flow.shapes.configure(&spec, &previous);
+        if flow.shapes.hears(level) {
+            flow.shapes.set_level(level, &spec);
         }
+        (flow.ends, flow.moods, flow.frame) = (ends, moods, frame);
+        flow.show(time, &mut self.sample)
+    }
+
+    pub(super) fn playing(&self, frame: Frame, now: f64) -> WaveLoop {
+        WaveLoop { frame, flow: self.flow.clone(), now }
+    }
+}
+
+impl Flow {
+    fn show(&mut self, time: f64, sample: &mut Sample) -> bool {
+        let Self { spec, ends, moods: (still, active), frame, .. } = *self;
         let flows = || {
             wave_rules::should_animate_wave(
                 spec.flat,
@@ -367,7 +397,6 @@ impl Motion {
         }
         self.colors.change(ends.to_vec(), !still);
         self.colors.show(ends.to_vec(), mix);
-        let sample = &mut self.sample;
         sample.colors.copy_from_slice(self.colors.shown());
         sample.disc = spec.disc.is_some();
         sample.rest = spec.rest;

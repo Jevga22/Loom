@@ -85,10 +85,7 @@ impl Library {
             };
             let sensitive = optional(fields, "sensitive")?.map(str::to_owned);
             if let Some(s) = sensitive.as_deref()
-                && !matches!(
-                    s,
-                    "signIn" | "security" | "sessions" | "account" | "secrets" | "money" | "developer" | "connection"
-                )
+                && !super::SENSITIVE.contains(&s)
             {
                 return Err(format!("invalid function sensitivity {s}"));
             }

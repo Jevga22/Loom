@@ -26,7 +26,7 @@ extension Element {
         return target.isNaN ? nil : CGFloat(target)
     }
 
-    public func clampedScrollOffset(_ offset: CGFloat) -> CGFloat { loom_scroll_clamped(offset, furthestScrollOffset) }
+    public func clampedScrollOffset(_ offset: CGFloat) -> CGFloat { min(max(0, offset), furthestScrollOffset) }
 
     public var isAtBottom: Bool { scrollOffset.y >= maxScrollOffset - 0.5 }
 

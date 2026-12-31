@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 public struct LoomSearchFieldCaretMove: Equatable {
@@ -7,18 +6,21 @@ public struct LoomSearchFieldCaretMove: Equatable {
     public let head: Int
 
     package static func step(of command: String) -> (right: Bool, extending: Bool)? {
-        let bytes = Array(command.utf8.prefix(32)), action = loom_search_step(bytes, bytes.count)
-        return action == 0 ? nil : (action == 2 || action == 4, action >= 3)
+        switch command {
+        case "moveLeft:": (false, false)
+        case "moveRight:": (true, false)
+        case "moveLeftAndModifySelection:": (false, true)
+        case "moveRightAndModifySelection:": (true, true)
+        default: nil
+        }
     }
 
     public init(from selection: NSRange, anchor: Int?, forward: Bool, extending: Bool, neighbor: (Int) -> Int?) {
-        func move(_ next: Int) -> LoomSearchMove {
-            loom_search_move(selection.location, selection.length, anchor ?? -1, forward, extending, next)
-        }
-        var result = move(-1)
-        if result.moving >= 0, let next = neighbor(result.moving) { result = move(next) }
-        self.selection = NSRange(location: result.location, length: result.length)
-        self.anchor = result.anchor < 0 ? nil : result.anchor
-        head = result.head
+        let start = selection.location, end = start + selection.length
+        let fixed = anchor ?? (forward ? start : end), moving = fixed == start ? end : start
+        let head = !extending && selection.length > 0 ? (forward ? end : start) : (neighbor(moving) ?? moving)
+        self.selection = extending ? NSRange(location: min(fixed, head), length: abs(head - fixed)) : NSRange(location: head, length: 0)
+        self.anchor = extending ? fixed : nil
+        self.head = head
     }
 }

@@ -1,8 +1,7 @@
-import CLoomBridge
 import Foundation
 
 public enum TextEditorMenuPolicy {
-    public static let maxSpellingGuesses = loom_editor_guess_count(.max)
+    public static let maxSpellingGuesses = 8
 }
 
 struct TextEditorSpellingChoice: Equatable {
@@ -53,7 +52,7 @@ struct TextEditorMenu {
         func choice(_ title: String, _ action: String, replacement: String? = nil) -> TextEditorMenuItem {
             .choice(title, action: action, TextEditorSpellingChoice(range: misspelling.range, word: misspelling.word, replacement: replacement))
         }
-        let guesses = misspelling.guesses.prefix(loom_editor_guess_count(misspelling.guesses.count)).map { choice($0, "applySpellingGuess:", replacement: $0) }
+        let guesses = misspelling.guesses.prefix(TextEditorMenuPolicy.maxSpellingGuesses).map { choice($0, "applySpellingGuess:", replacement: $0) }
         return (guesses.isEmpty ? [.note(noGuesses)] : guesses)
             + [.separator, choice(ignoreSpelling, "ignoreSpelling:"), choice(learnSpelling, "learnSpelling:"), .separator]
     }
@@ -111,7 +110,7 @@ enum TextEditorCaseChange: String {
         var start = 0
         original.enumerateAttributes(in: NSRange(location: 0, length: original.length), options: []) { attributes, run, _ in
             let end = apply(to: (original.string as NSString).substring(to: NSMaxRange(run))).utf16.count
-            result.setAttributes(attributes, range: NSRange(location: start, length: loom_editor_run_end(start, end) - start))
+            result.setAttributes(attributes, range: NSRange(location: start, length: max(start, end) - start))
             start = end
         }
         return result

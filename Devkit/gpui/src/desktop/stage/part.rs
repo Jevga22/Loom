@@ -209,7 +209,7 @@ impl Stage {
                 self.frame.strip = Some(strip.placed(first, by));
             }
         }
-        for part in &scene.parts {
+        for part in scene.parts.iter() {
             let clip = (part.clip + by).intersect(&outer);
             if clip.is_empty() { continue; }
             let range = first + part.items.start..first + part.items.end;
@@ -411,6 +411,33 @@ pub(super) struct Part {
     recorded: f64,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct PartList(Option<Rc<Vec<Part>>>);
+
+impl From<Vec<Part>> for PartList {
+    fn from(parts: Vec<Part>) -> Self {
+        Self((!parts.is_empty()).then(|| Rc::new(parts)))
+    }
+}
+
+impl std::ops::Deref for PartList {
+    type Target = [Part];
+
+    fn deref(&self) -> &[Part] {
+        self.0.as_ref().map_or(&[], |parts| parts.as_slice())
+    }
+}
+
+impl PartList {
+    pub(super) fn edit(&mut self) -> &mut Vec<Part> {
+        Rc::make_mut(self.0.get_or_insert_with(Default::default))
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut Part> {
+        self.0.iter_mut().flat_map(Rc::make_mut)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Parts {
     open: Option<usize>,
@@ -576,9 +603,13 @@ pub(in crate::desktop) fn carried(by: gpui::Point<Pixels>, draw: impl FnOnce() -
     let wait = draw();
     stage(|s| {
         s.clips.pop();
-        for item in &mut s.frame.items[start..] {
-            let Some(shape) = super::replay::moved(&item.shape, by, |start, _| start) else { return -1. };
-            *item = Item { shape, clip: (item.clip + by).intersect(&outer), curve: item.curve };
+        for item in s.frame.items.split_off(start) {
+            let shape = match &item.shape {
+                Shape::Path(path, fill) if by != Default::default() => s.outline_at(path, by).map(|path| Shape::Path(path, *fill)),
+                shape => super::replay::moved(shape, by, |start, _| start),
+            };
+            let Some(shape) = shape else { return -1. };
+            s.frame.items.push(Item { shape, clip: (item.clip + by).intersect(&outer), curve: item.curve });
         }
         wait
     })
@@ -984,7 +1015,7 @@ impl Scene {
         let wait = 1. / 30.;
         let (due, follows) = due(staged_at(), wait);
         let clip = super::rect(0., 0., surface.width, surface.height);
-        let mut kept = take(&mut self.parts);
+        let mut kept = self.parts.0.take().map(Rc::unwrap_or_clone).unwrap_or_default();
         kept.retain(|part| !part.hosted_dust());
         let parts = kept.len();
         let mut start = 0;
@@ -997,12 +1028,14 @@ impl Scene {
                 above: Vec::new(), items, shown: None, wait, due, follows, sampled: staged_at(), recorded: staged_at(),
             }
         };
+        let mut list = Vec::with_capacity(parts * 2 + 1);
         for (index, part) in kept.into_iter().enumerate() {
-            self.parts.push(keep(index, start..part.items.start));
+            list.push(keep(index, start..part.items.start));
             start = part.items.end;
-            self.parts.push(part);
+            list.push(part);
         }
-        self.parts.push(keep(parts, start..self.items().len()));
+        list.push(keep(parts, start..self.items().len()));
+        self.parts = list.into();
     }
 
     #[cfg(feature = "desktop")]
@@ -1100,10 +1133,11 @@ impl Scene {
         draw.data = image.clone();
         self.overlays = None;
         let shown = Self::of(Frame { items, ..Default::default() });
-        if let Some(part) = self.parts.get_mut(at).filter(|part| part.items.start == index) {
+        let parts = self.parts.edit();
+        if let Some(part) = parts.get_mut(at).filter(|part| part.items.start == index) {
             part.shown = Some(shown);
         } else {
-            self.parts.insert(at, Part {
+            parts.insert(at, Part {
                 draw: Draw::Replacement, items: index..index + 1, clip, shown: Some(shown), number: 0,
                 rounds: Vec::new(), room: None, above: Vec::new(), wait: f64::INFINITY, due: f64::INFINITY, follows: false, sampled: self.time, recorded: self.time,
             });
@@ -1132,12 +1166,17 @@ impl Scene {
             _ => false,
         };
         let mut scene = Self::default();
-        scene.parts = self.parts.iter().filter(goes_on).cloned().collect();
+        scene.parts = self.parts.iter().filter(goes_on).cloned().collect::<Vec<_>>().into();
         if scene.parts.is_empty() && self.cycles_in(items).is_empty() && !self.arcs().iter().any(|arc| items.contains(&arc.item)) {
             return None;
         }
         scene.frame = self.frame.clone();
         Some(scene)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn plays(&self, item: usize) -> bool {
+        self.parts.iter().any(|part| part.items.contains(&item))
     }
 
     #[cfg(feature = "desktop")]
@@ -1148,7 +1187,7 @@ impl Scene {
     #[cfg(feature = "desktop")]
     pub(super) fn played(&self, items: &Range<usize>, time: f64) -> Vec<(Range<usize>, Rc<Frame>)> {
         let mut turned = Vec::new();
-        for part in &self.parts {
+        for part in self.parts.iter() {
             let mut part = part.clone();
             if !part.suspended() && part.play(time, self) && let Some(frame) = part.shown.as_ref().and_then(|shown| shown.frame.clone()) {
                 turned.push((part.items, frame));
@@ -1182,7 +1221,7 @@ impl Scene {
         let mut found = false;
         let mut shared = false;
         let mut seen = std::collections::HashSet::new();
-        for part in &mut self.parts {
+        for part in self.parts.iter_mut() {
             let Draw::Loop(cycle, _) = &mut part.draw else { continue };
             if !watching.contains(&cycle.address()) { continue; }
             if !outline && cycle.restages { return None; }
@@ -1242,7 +1281,7 @@ impl Scene {
             || self.parts.len() != other.parts.len() || self.stops() != other.stops() || !self.cycles_alike(other)
         { return false; }
         let mut start = 0;
-        for (a, b) in self.parts.iter().zip(&other.parts) {
+        for (a, b) in self.parts.iter().zip(other.parts.iter()) {
             if a.items != b.items || a.items.start < start { return false; }
             if let (Draw::Arc(left), Draw::Arc(right)) = (&a.draw, &b.draw)
                 && a.clip == b.clip && left.same_motion(right)
@@ -1262,7 +1301,7 @@ impl Scene {
             && previous.scroll.as_ref().is_none_or(|p| !scroll.repeats_at(self.time, p, previous.time, window))
         { return false; }
         let mut due = self.scroll.is_some();
-        for (before, after) in previous.parts.iter().zip(&self.parts) {
+        for (before, after) in previous.parts.iter().zip(self.parts.iter()) {
             if before.due > self.time && before.sampled == after.sampled || !previous.shows_part(before) { continue; }
             #[cfg(feature = "desktop")]
             if matches!(before.draw, Draw::Spin(_)) {
@@ -1295,7 +1334,7 @@ impl Scene {
     }
 
     pub(super) fn same_blink(&self, other: &Self, end: usize) -> bool {
-        let ([a], [b]) = (self.parts.as_slice(), other.parts.as_slice()) else { return false };
+        let ([a], [b]) = (&*self.parts, &*other.parts) else { return false };
         let blink = |part: &Part| matches!(part.draw, Draw::Quad(TimedQuad { clock: QuadClock::Blink(_), .. }));
         if !blink(a) || !blink(b) || a.items.start != b.items.start || b.items.end > end { return false; }
         let caret = self.look(a).0;
@@ -1307,7 +1346,7 @@ impl Scene {
     }
 
     pub(super) fn parts_alike(&self, other: &Self) -> bool {
-        self.parts.len() == other.parts.len() && self.parts.iter().zip(&other.parts).all(|(a, b)| a.items == b.items && self.look(a) == other.look(b))
+        self.parts.len() == other.parts.len() && self.parts.iter().zip(other.parts.iter()).all(|(a, b)| a.items == b.items && self.look(a) == other.look(b))
     }
 
     fn look<'a>(&'a self, part: &'a Part) -> (&'a [Item], &'a [Stop]) {
@@ -1349,7 +1388,7 @@ impl Scene {
             let part = &self.parts[at];
             if part.recorded >= self.time || !part.is_particle() || part.suspended() || !self.shows_part(part) { continue; }
             let last = shown.and_then(|scene| scene.parts.iter().find(|last| last.plays_like(part)));
-            let part = &mut self.parts[at];
+            let part = &mut self.parts.edit()[at];
             if let Some(last) = last {
                 part.shown = last.shown.clone();
                 (part.wait, part.due, part.follows, part.sampled) = (last.wait, last.due, last.follows, last.sampled);
@@ -1373,9 +1412,11 @@ impl Scene {
         let direct = self.overlays.as_ref().is_some_and(|page| page.direct());
         let turns_arc = self.next_arc().is_some_and(|at| at <= time);
         let through = if self.scroll.is_some() && !turns_arc { time + 1e-9 } else { time };
-        for part in &mut self.parts {
+        for i in 0..self.parts.len() {
+            let part = &self.parts[i];
             if part.due > through && !(self.scroll.is_some() && source.blink_changed(part, time)) { continue; }
             if part.suspended() || !source.shows_part(part) { continue; }
+            let part = &mut self.parts.edit()[i];
             let previous = part.due;
             if direct {
                 part.sampled = time;
@@ -1454,6 +1495,42 @@ fn a_changing_part_starts_from_its_last_step_and_can_disappear() {
     }
     assert_eq!(original.items().len(), 30);
     reset();
+}
+
+#[test]
+fn only_a_step_that_changes_a_part_copies_the_list() {
+    use super::{begin, end, loom_quad, rect, reset};
+    extern "C" fn draw(_: u32, _: f64) -> f64 {
+        loom_quad(0., 0., 1., 4., 0., 0., 0., 0., 0xff0000ff, 0., 0);
+        1.
+    }
+
+    let _guard = crate::desktop::media::tests::exclusive();
+    reset();
+    begin(rect(0., 0., 100., 10.), 1.);
+    loom_part_begin();
+    assert_ne!(loom_part_end(draw(0, 0.), draw), 0);
+    let scene = end();
+    let due = scene.parts[0].due;
+    let waiting = scene.step(scene.time).unwrap();
+    assert_eq!(scene.parts.as_ptr(), waiting.parts.as_ptr());
+    let played = waiting.step(due).unwrap();
+    assert_ne!(played.parts.as_ptr(), scene.parts.as_ptr());
+    assert!(played.parts[0].due > due);
+    assert_eq!(waiting.parts[0].due, due);
+    assert_eq!(scene.parts[0].due, due);
+    assert!(scene.parts[0].shown.is_none());
+    assert_eq!(played.parts[0].shown.as_ref().unwrap().items().len(), 1);
+    reset();
+}
+
+#[test]
+fn empty_scenes_have_no_shared_list_to_allocate_or_detach() {
+    let mut scene = Scene::default();
+    scene.accept_inline();
+    assert!(scene.parts.0.is_none());
+    let copy = scene.step(0.).unwrap();
+    assert!(copy.parts.0.is_none());
 }
 
 #[test]

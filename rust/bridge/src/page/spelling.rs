@@ -135,6 +135,18 @@ pub(crate) fn check(page: u64, speller: u64, revision: usize, waits: bool, focus
     live.spell(&speller, revision, waits, focused, lookup)
 }
 
+pub struct Spelled {
+    pub revision: usize,
+    pub is_pending: bool,
+    pub is_changed: bool,
+}
+
+pub fn spell_page(page: u64, speller: u64, revision: usize, waits: bool) -> Option<Spelled> {
+    let is_typing = super::program::with_page(page, |page| page.field_edit().is_some_and(|edit| edit.multiline))?;
+    let found = check(page, speller, revision, waits, is_typing, None)?;
+    Some(Spelled { revision: found.revision, is_pending: found.pending, is_changed: found.changed })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

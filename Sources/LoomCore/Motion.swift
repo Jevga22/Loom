@@ -239,21 +239,23 @@ public struct LoomTimingCurve {
         }
     }
 
-    @inlinable public func value(at progress: Double) -> Double { loom_timing_value(x1, y1, x2, y2, progress) }
+    @inlinable public func value(at progress: Double) -> Double { x1 == y1 && x2 == y2 ? (progress > 0 ? min(1, progress) : 0) : LoomAnimationTiming.bezier(x1, y1, x2, y2, progress) }
 }
 
 public struct LoomSpringCurve: Hashable {
-    private let raw: LoomHostSpring
-    public var omega: Double { raw.omega }
-    public var damping: Double { raw.damping }
+    public let omega: Double, damping: Double
 
-    public static func == (a: Self, b: Self) -> Bool { a.omega == b.omega && a.damping == b.damping }
-    public func hash(into hasher: inout Hasher) { hasher.combine(omega); hasher.combine(damping) }
-
-    public init(omega: Double, damping: Double) { raw = loom_host_spring(omega, damping) }
-    public init(mass: Double, stiffness: Double, damping: Double, settlingIn duration: Double) {
-        raw = loom_host_settling_spring(mass, stiffness, damping, duration)
+    public init(omega: Double, damping: Double) {
+        (self.omega, self.damping) = (omega.isFinite ? max(0, omega) : 0, damping.isFinite ? max(0, damping) : 1)
     }
 
-    public func remaining(at time: Double) -> Double { loom_host_spring_remaining(raw, time) }
+    public init(mass: Double, stiffness: Double, damping: Double, settlingIn duration: Double) {
+        let ratio = damping / (2 * (mass * stiffness).squareRoot())
+        let settling = log(1000 * (1 + ratio / (1 - ratio * ratio).squareRoot())) * 2 * mass / damping
+        self.init(omega: (stiffness / mass).squareRoot() * settling / duration, damping: ratio)
+    }
+
+    public func remaining(at time: Double) -> Double {
+        !time.isFinite ? 0 : omega > 0 ? LoomAnimationTiming.springRemaining(omega: omega, damping: damping, at: time) : 1
+    }
 }

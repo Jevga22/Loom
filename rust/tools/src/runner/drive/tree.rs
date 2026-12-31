@@ -1,8 +1,9 @@
+use crate::runner::elements::Elements;
 use super::{
     Screen, Value, chosen,
     font::Font,
     inspected_rows, is_transparent, kind_of, name_of, string,
-    validation::{channels, measured},
+    validation::{channels, measured, readable},
 };
 use crate::{
     Record,
@@ -85,13 +86,13 @@ fn number(value: f64, usual: f64) -> Option<Value> {
     (value != usual && !value.is_nan()).then_some(Value::Double(value))
 }
 
-struct Facts<'a, 'b> {
-    screen: &'a Screen<'b>,
+struct Facts<'a, S> {
+    screen: &'a S,
     index: usize,
     kind: NodeKind,
 }
 
-impl Facts<'_, '_> {
+impl<S: Elements> Facts<'_, S> {
     fn word(&self, index: usize, key: PropKey) -> Option<Value> {
         let value = self.screen.property(index, key)?;
         value.as_str().is_some().then_some(value)
@@ -101,7 +102,7 @@ impl Facts<'_, '_> {
         number(if value.is_finite() { value } else { usual }, usual)
     }
     fn containers(&self, limit: usize) -> (Option<String>, Vec<Value>) {
-        let page = &self.screen.viewport.page;
+        let page = self.screen.page();
         let mut nearest = None;
         let mut found = vec![];
         for parent in self.screen.ancestors(self.index).skip(1) {
@@ -142,8 +143,8 @@ impl Facts<'_, '_> {
         (nearest, found)
     }
     fn layout(&self, containers: Vec<Value>) -> Option<(String, String, Value)> {
-        let tree = &self.screen.viewport.page.layout.tree;
-        let style = tree.style(self.screen.viewport.page.element(self.index)?);
+        let tree = &self.screen.page().layout.tree;
+        let style = tree.style(self.screen.page().element(self.index)?);
         let width = axis(style.width, style.max_width);
         let height = axis(style.height, style.max_height);
         let mut fields = Record::empty();
@@ -163,7 +164,7 @@ impl Facts<'_, '_> {
         Some((width, height, Value::Record(fields)))
     }
     fn colors(&self, style: &mut Record) -> Option<Vec<String>> {
-        let page = &self.screen.viewport.page;
+        let page = self.screen.page();
         let own = self.index;
         let paint = page.paint(page.element(own)?);
         let (owner, foreground) = super::foreground(self.screen, own);
@@ -195,7 +196,7 @@ impl Facts<'_, '_> {
     }
 }
 
-pub fn describe(screen: &Screen<'_>, index: usize, query: &Query<'_>, fields: &mut Record) {
+pub fn describe(screen: &impl Elements, index: usize, query: &Query<'_>, fields: &mut Record) {
     let topics = query.topics();
     let Some(kind) = kind_of(screen, index) else {
         return;
@@ -205,8 +206,8 @@ pub fn describe(screen: &Screen<'_>, index: usize, query: &Query<'_>, fields: &m
         index,
         kind,
     };
-    let node = screen.runtime.instances()[index].node.0 as usize;
-    if let Some(site) = screen.sites.get(node).filter(|s| !s.components.is_empty()) {
+    let node = screen.runtime().instances()[index].node.0 as usize;
+    if let Some(site) = screen.sites().get(node).filter(|s| !s.components.is_empty()) {
         fields.set("components", Value::list(site.components.clone()))
     }
     if topics.all {
@@ -238,20 +239,22 @@ pub fn describe(screen: &Screen<'_>, index: usize, query: &Query<'_>, fields: &m
     let mut truncated = false;
     if !topics.color
         && kind == NodeKind::Text
-        && let Some(text) = measured(screen, index)
+        && readable(screen, index).is_some()
     {
         let font = Font::of(screen, index);
         let size = format!("{} {:?}", font.name(), font.size);
         style.set("font", Value::string(&size));
         style.set("fontFrom", Value::string(font.source()));
-        truncated = text.truncated;
-        let measurement = [
-            ("fullWidth", Value::Double(text.full)),
-            ("availableWidth", Value::Double(text.available)),
-            ("lines", Value::Int(text.limit as i64)),
-            ("truncated", Value::Bool(truncated)),
-        ];
-        fields.set("measurement", object(measurement))
+        if let Some(text) = measured(screen, index) {
+            truncated = text.truncated;
+            let measurement = [
+                ("fullWidth", Value::Double(text.full)),
+                ("availableWidth", Value::Double(text.available)),
+                ("lines", Value::Int(text.limit as i64)),
+                ("truncated", Value::Bool(truncated)),
+            ];
+            fields.set("measurement", object(measurement))
+        }
     }
     if let Some((width, height, layout)) = layout {
         if query.question.is_some_and(|question| !question.is_empty()) {

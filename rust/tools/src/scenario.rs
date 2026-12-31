@@ -474,7 +474,15 @@ impl Scenarios {
                 screen.file_name().unwrap_or_default().to_string_lossy()
             ));
         }
-        let loaded = read(&file).and_then(|bytes| {
+        Self::read(&file, read, parse).map(Some)
+    }
+
+    pub(crate) fn read(
+        file: &Path,
+        read: impl FnOnce(&Path) -> Result<Vec<u8>, String>,
+        parse: impl FnOnce(&str) -> Result<Self, String>,
+    ) -> Result<Self, String> {
+        let loaded = read(file).and_then(|bytes| {
             if file.extension().is_some_and(|ext| ext == "json") {
                 Self::json(&bytes)
             } else {
@@ -482,7 +490,7 @@ impl Scenarios {
                 parse(source.trim_start_matches('\u{feff}'))
             }
         });
-        loaded.map(Some).map_err(|message| format!("{}: {message}", file.display()))
+        loaded.map_err(|message| format!("{}: {message}", file.display()))
     }
 
     pub fn json(bytes: &[u8]) -> Result<Self, String> {

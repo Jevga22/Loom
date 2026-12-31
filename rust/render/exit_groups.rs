@@ -1984,6 +1984,9 @@ impl Groups {
                 if src.saved.is_none() && src.cuts.is_empty() && src.arrivals.is_empty() {
                     src.turns.scene = next.leaving(&src.items, |leaf| src.slides.iter().any(|(span, _)| is_in(span, leaf)));
                 }
+                if let Some(scene) = &src.turns.scene {
+                    src.waves.retain(|(at, _)| !scene.plays(*at));
+                }
                 for leaf in src.turns.scene.iter().flat_map(Scene::leaves) {
                     src.fades.retain(|(span, _)| !is_in(span, leaf));
                     src.scales.retain(|(span, _)| !is_in(span, leaf));

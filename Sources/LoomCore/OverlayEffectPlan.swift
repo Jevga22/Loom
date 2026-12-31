@@ -42,7 +42,7 @@ public struct OverlayEffectPlan: Equatable {
         OverlayEffectPlan(start, target, options, false)
     }
 
-    public static func limit(for trust: LoomTrust) -> Int { loom_overlay_limit(trust == .app) }
+    public static func limit(for trust: LoomTrust) -> Int { trust == .app ? 64 : 8 }
 }
 
 private extension LoomControlRect {

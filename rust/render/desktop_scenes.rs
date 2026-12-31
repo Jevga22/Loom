@@ -22,6 +22,13 @@ use std::sync::Arc;
 type ModelSource = extern "C" fn(char_p::Raw, u64);
 thread_local! { static MODEL_SOURCE: std::cell::Cell<Option<ModelSource>> = const { std::cell::Cell::new(None) }; }
 
+pub type OwnModels = Vec<(String, Arc<[u8]>)>;
+thread_local! { static OWN_MODELS: std::cell::RefCell<OwnModels> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+pub fn set_own_models(models: OwnModels) {
+    OWN_MODELS.set(models);
+}
+
 #[ffi_export]
 pub fn loom_host_page_model_source(source: Option<ModelSource>) {
     MODEL_SOURCE.set(source);
@@ -145,6 +152,12 @@ impl DesktopScenes {
     pub(super) fn request_models(&mut self, snapshot: &Snapshot<'_, '_>) {
         let owner = self.owner;
         self.files.prepare(std::time::Instant::now(), snapshot, &mut self.frames, false, || true, |name, _, file| {
+            let own = OWN_MODELS.with_borrow(|own| Some(own.iter().find(|(own, _)| own == name)?.1.clone()));
+            if let Some(data) = own {
+                let ticket = loom_bridge::scene_files::Ticket::new(owner, file);
+                loom_bridge::scene_files::deliver(ticket.id(), 0, 0, &data);
+                return Some(ticket);
+            }
             let source = MODEL_SOURCE.get()?;
             let name = char_p::Box::try_from(name.to_owned()).ok()?;
             let ticket = loom_bridge::scene_files::Ticket::new(owner, file);

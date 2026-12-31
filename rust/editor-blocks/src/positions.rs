@@ -130,11 +130,7 @@ impl Document {
     }
 
     pub fn node_starts(&self) -> impl Iterator<Item = (usize, &Block)> {
-        self.blocks.iter().scan(0, |before, block| {
-            let start = *before + 1;
-            *before += block.node_size();
-            Some((start, block))
-        })
+        crate::tree::starts(&self.blocks, 0)
     }
 
     pub fn block_at(&self, position: usize) -> Option<(usize, &Block)> {

@@ -30,6 +30,9 @@ From the engine root run `cargo build --manifest-path rust/Cargo.toml -p loom-cl
 | `LoomDesktop page.loom --journal out.json` | `loomc run page.loom --journal out.json` |
 | `LoomDesktop page.loom --profile` | `loomc profile page.loom` |
 | `LoomDesktop --contract-test contracts.json --component Probe` | `loomc contract-test Probe --contracts contracts.json` |
+| `LoomDesktop page.loom --drive` | `loom-tools page.loom --drive` |
+| `LoomDesktop page.loom --query "kind=text"` | `loomc query page.loom "kind=text"` |
+| `LoomDesktop page.loom --previews '[{"theme":"both"}]' --out sheet.png` | `loomc previews page.loom '[{"theme":"both"}]' sheet.png` |
 
 The Rust test command accepts `--strings file.strings`. It opens the catalog after filtering and reports failures under the selected test names. With app trust, the runner looks in the screen directory and its first three parents, checking each directory before its `assets` subdirectory. It looks for `prelude/prelude.loom` first, then `prelude.loom`. A supplied prelude wins. It looks for `Localizable.strings` when neither an explicit catalog nor a populated host catalog supplies the strings. A screen can also declare its library in `page.libraries.json`.
 

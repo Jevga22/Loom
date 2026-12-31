@@ -43,8 +43,9 @@ impl Scene {
         let Some(page) = self.overlays.as_mut().and_then(Rc::get_mut) else { return };
         if old.moving != page.moving || old.sheets.len() != page.sheets.len() { return; }
         for i in page.moving.iter().filter_map(|entry| entry.part) {
-            self.parts[i].due = self.parts[i].due.min(shown.parts[i].due);
-            self.parts[i].sampled = shown.parts[i].sampled;
+            let part = &mut self.parts.edit()[i];
+            part.due = part.due.min(shown.parts[i].due);
+            part.sampled = shown.parts[i].sampled;
         }
         if old.saved.get() && old.sheets.iter().zip(&page.sheets).all(|(a, b)| {
             a.still == b.still && a.display.bounds == b.display.bounds

@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 public enum DocumentWindowInput {
@@ -31,18 +30,16 @@ public extension DocumentEventHost {
     static var windowInputHandler: String { "windowInput" }
 
     func reportLiveScroll(_ e: Element, started: Bool) {
+        guard e.kind == .scroll, started ? followsLiveScroll : documentLiveScroll === e else { return }
         let offset = e.scrollPosition
-        let event = loom_scroll_event(started ? 1 : 3, e.kind == .scroll, followsLiveScroll, documentLiveScroll === e, offset, documentLiveScrollOffset)
-        guard event != 0 else { return }
-        if event == 1 { documentLiveScroll = e; documentLiveScrollOffset = offset }
-        else { documentLiveScroll = nil }
+        if started { documentLiveScroll = e; documentLiveScrollOffset = offset } else { documentLiveScroll = nil }
         liveScrolled(e, started: started)
         reportDocumentEvent(Self.liveScrollHandler, [.string(started ? "began" : "ended"), .double(Double(offset)), scrollIdentifier(e), .double(documentEventTime)], now: true)
     }
 
     func reportLiveScrollStep(_ e: Element, now: Bool = true) {
         let offset = e.scrollPosition
-        guard loom_scroll_event(2, e.kind == .scroll, true, documentLiveScroll === e, offset, documentLiveScrollOffset) == 2 else { return }
+        guard e.kind == .scroll, documentLiveScroll === e, documentLiveScrollOffset != offset else { return }
         documentLiveScrollOffset = offset
         reportDocumentEvent(Self.liveScrollHandler, [.string("changed"), .double(Double(offset)), scrollIdentifier(e), .double(documentEventTime)], now: now)
     }

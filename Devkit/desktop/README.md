@@ -60,6 +60,10 @@ Work that changes a screen of another window goes into `HostWindow.perform`, so 
 
 `HostWindow.place` is the frame of a window and whether it is maximized or full screen, and `placeChanged` hears each change. A maximized or full screen window keeps the frame it returns to. `HostWindow.open(_:size:at:minimumSize:)` opens a window there, and `Desktop.main.start(at:minimumSize:)` does it for the first window before `Desktop.run`. A frame that no screen shows opens in the middle of the main one, and one whose top is above the screen in the middle of that screen. A frame that is larger than the part of its screen without the taskbar is cut to that part, as on macOS, unless the screens beside it hold the rest. Wayland hides the position of a window from programs, so only the size and the state come back there. On X11 the window manager can choose the position of a window that opened maximized or full screen and then left that state. A desktop can ignore a size, a position or a minimum size.
 
+A window follows the light or dark look of the system on Linux and Windows while no theme is chosen: no `--theme` with a name, no `theme` in the mock and none in `desktop.json`. A theme file needs its own `Night` for it. A window also follows the reduced motion of the system there. `--shot` follows neither.
+
+`ui.menu` opens and closes without an animation, and `emit("launchFlight", …)` does nothing here.
+
 `emit("fullScreen", true)` and `emit("fullScreen", false)` turn full screen on and off for the window of the document, and `emit("fullScreen")` toggles it. It needs `app` trust. A host calls `window.setFullScreen(_:)` on an open window, or opens it with a `fullScreen` place. A host on macOS can pass `buttons:` to `LoomHostProgram.run`: the document then covers the title bar, the buttons of the window stand at that point, and a press on the background moves the window. `--min-size WxH` limits the first window, and `--place file.json` opens it where it was. LoomDesktop saves the frame and state 0.3 seconds after the last change and again at exit, including when Windows ends the session. A capture or an explicit `--size` leaves the file alone. `demo/fullscreen.loom` shows both.
 
 A compositor that draws no frame, as GNOME on Wayland does, leaves it to the program. The window of an app then has a bar of 36 points above its content with the title and the buttons that the settings of the desktop name. The bar moves the window, a double click maximizes it and a right click opens the window menu. A band of 5 points inside each free edge resizes it. In full screen there is no bar, and a maximized window has no resize bands. There is no shadow. The bar takes the background color of the window. A program that draws documents without a stage keeps its window as it was.
@@ -88,7 +92,7 @@ With a private X server, `GPUI_TEST_ISOLATED_DISPLAY=$DISPLAY cargo test --featu
 
 ## Liquid Glass
 
-`.glass(...)`, `glassGroup`, `Segments` and the lenses of `Toggle`, `StepSlider` and a tab group are drawn by GPUI's renderer. `--glass gpui|flat` chooses, `LOOM_GLASS` is the same setting for a host, and the default is `gpui` where the renderer has effects, else the flat panel. The window answers whether it has effects when it draws a frame, so a GPU without compute shaders draws a panel. There the panel shows a blurred picture of what is below it, with the tones of the system's glass but without its lens, except for a glass with its own path. The flat panel stays for `--glass flat`, for reduced transparency and inside a fading or turned view. A window that the processor draws, with GPUI's CPU renderer or a software adapter such as llvmpipe or WARP, counts as reduced transparency: panels are opaque, nothing is blurred, and documents read `env.reduceTransparency` as true. `--glass gpui`, `LOOM_GLASS=gpui` and `GPUI_RENDERER=wgpu` keep the glass there. `--verbose` prints the choice. The demo is `demo/glass.loom`.
+`.glass(...)`, `glassGroup`, `Segments` and the lenses of `Toggle`, `StepSlider` and a tab group are drawn by GPUI's renderer. `--glass gpui|flat` chooses, `LOOM_GLASS` is the same setting for a host, and the default is `gpui` where the renderer has effects, else the flat panel. The window answers whether it has effects when it draws a frame, so a GPU without compute shaders draws a panel. There the panel shows a blurred picture of what is below it, with the tones of the system's glass but without its lens, except for a glass with its own path. The flat panel stays for `--glass flat`, for reduced transparency and inside a fading or turned view. A window that the processor draws, with GPUI's CPU renderer or a software adapter such as llvmpipe or WARP, counts as reduced transparency: panels are opaque, nothing is blurred, and documents read `env.reduceTransparency` as true. `--glass gpui`, `LOOM_GLASS=gpui` and `GPUI_RENDERER=wgpu` keep the glass there. `--verbose` prints the choice in a program of the Swift package. The demo is `demo/glass.loom`.
 
 On Linux and Windows, `.glass(contentLensing: true)` on a single view refracts its children at the rim and clips them to the glass. GPUI keeps their picture separate from the backdrop. In a `glassGroup` that merges its shapes, with a spacing above 0 or an `outlineBlur`, one member that asks for it draws the content of the whole group through the merged shape. A flat panel or a view with children that cannot be captured keeps its usual drawing order. This includes child drawings with continuous corners, another glass, a backdrop or a blend.
 
@@ -254,7 +258,7 @@ This fills `assets`. The chosen output folder may be a link, but the generated p
 `--overrides folder` shows a screen with the changes in this folder, by the rules in [overrides](../../docs/overrides.md):
 
 ```sh
-swift run LoomDesktop screens/settings.loom --overrides ~/my-loom
+./LoomDesktop screens/settings.loom --overrides ~/my-loom
 ```
 
 `components.loom` changes constants and components of the prelude for every screen, for example `let pageInset = 24`. `<screen>.loom` replaces one screen and must keep its state slots. If a file can't be used, LoomDesktop shows the screen as it is and says why. A screen with `meta sensitive` never changes. The files are read when a screen opens.
@@ -382,7 +386,7 @@ Inside a view that is drawn into a picture first (a blur, a layer effect, a flig
 ./package.sh
 ```
 
-The result is `dist/LoomDesktop`, with a `.tar.gz` beside it on macOS and Linux. On Windows `package.sh` copies `ffmpeg.exe` and its DLLs into the package only if `FFMPEG_BIN` names the `bin` folder of a shared FFmpeg build that has `LICENSE` in the folder above. The build needs Rust, Swift 6.2, Python 3 and, on macOS, Xcode's Metal toolchain. `LOOM_HOST_CAPTURE=0` leaves out `--shot`. In a build with `--shot`, the environment variable `LOOM_HOST_EFFECTS=0` turns the effects of the renderer off when a program runs, so the software path can be tested on every system: `LOOM_HOST_EFFECTS=0 swift test`.
+The result is `dist/LoomDesktop`, with a `.tar.gz` beside it on macOS and Linux. On Windows `package.sh` copies `ffmpeg.exe` and its DLLs into the package only if `FFMPEG_BIN` names the `bin` folder of a shared FFmpeg build that has `LICENSE` in the folder above. The build needs Rust, Python 3 and, on macOS, Xcode's Metal toolchain. `LOOM_HOST_CAPTURE=0` leaves `--shot` out of the programs of the Swift package. In a build with `--shot`, the environment variable `LOOM_HOST_EFFECTS=0` turns the effects of the renderer off when a program runs, so the software path can be tested on every system: `LOOM_HOST_EFFECTS=0 swift test`.
 
 `LOOM_GPUI_DAMAGE=1` in the environment of a program marks what each frame paints again, in every build: a green frame around each part that is painted while the rest of the window is kept from the frame before, and a red one around the window when all of it is painted. The first frame of a new change is red as well, because the parts that later frames keep are painted once then. A mark stays until the next frame, so a window at rest keeps its last ones. The marks show the work of the processor. A graphics card may draw less than a red mark says, because gpui lets it draw only the pixels that differ.
 
@@ -408,11 +412,9 @@ Loom window=0 time=16.606 why=[Redraw] measured=0 arranged=0 recorded=91 replaye
 - `recorded` counts the drawings that were made anew and `replayed` the ones that were taken over from the frame before. `placed` counts the finished drawings that were copied from a page into its window. If a layer turns such copies into one picture, `recorded` can be too low.
 - `painted` counts the drawings that were painted, 0 if finished pictures were only moved. `unchanged` stands there if the frame looked like the one before: its work was for nothing, unless `Cursor` is in the list.
 
-On macOS LoomDesktop draws with the LoomUI of Linux and Windows. `package.sh` chooses it. Set `LOOM_PORTABLE=1` for `swift build`, `swift run` and `swift test` in this folder and use a scratch folder of its own for them, because the package at the root builds LoomUI for Core Animation without it.
+`package.sh` builds the program `LoomDesktop` from the Rust crate in `../gpui`. The Swift package in this folder is the host for apps that show their screens with LoomUI. On macOS it draws with the LoomUI of Linux and Windows. Set `LOOM_PORTABLE=1` for `swift build`, `swift run` and `swift test` in this folder and use a scratch folder of its own for them, because the package at the root builds LoomUI for Core Animation without it.
 
-The Rust crates are optimized together (thin LTO). After a change in Rust that takes about a minute more, and `CARGO_PROFILE_RELEASE_LTO=false ./package.sh` leaves it out. On Linux with glibc 2.36 or newer the program has packed relocations and needs at least that glibc to run.
-
-On Linux x86_64 the package has the host library twice: for every processor, and in `glibc-hwcaps/x86-64-v3` for those with AVX2, which most have since 2013 (Intel) and 2015 (AMD). glibc 2.33 and newer loads the right one by itself, an older one takes the first. The second one takes as long to build as the first, and `LOOM_HOST_AVX2=0 ./package.sh` leaves it out. To try the first one on a processor with AVX2, start the program with `GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2`.
+The Rust crates are optimized together (thin LTO). After a change in Rust that takes about a minute more, and `CARGO_PROFILE_RELEASE_LTO=false ./package.sh` leaves it out.
 
 ## Check
 
@@ -495,7 +497,7 @@ python3 -B Tests/parity/check.py ../telegram-macos --cli loomc-telegram --deskto
 
 ## Spelling
 
-On Linux and Windows a `TextField` with several lines puts red dots under misspelled words, by the rules of LoomUI's text editor. The word that you type gets its dots when the caret leaves it. The menu of a marked word offers up to eight corrections, Ignore Spelling and Learn Spelling. The corrections are found in the background, and the menu appears when they are ready. A correction is one undo step. Learned words are kept in `LoomDesktop/spelling.txt` in the data folder of the user, or by the [spell checker of Windows](#the-spell-checker-of-windows), ignored ones until the program ends. Only the words around an edit are checked again, and only the lines that can be seen: the others wait until they are scrolled into view.
+On Linux and Windows a `TextField` with several lines puts red dots under misspelled words, by the rules of LoomUI's text editor. The word that you type gets its dots when the caret leaves it. In a host of LoomUI the menu of a marked word offers up to eight corrections, Ignore Spelling and Learn Spelling. The corrections are found in the background, and the menu appears when they are ready. A correction is one undo step. Learned words are kept in `LoomDesktop/spelling.txt` in the data folder of the user, or by the [spell checker of Windows](#the-spell-checker-of-windows), ignored ones until the program ends. Only the words around an edit are checked again, and only the lines that can be seen: the others wait until they are scrolled into view.
 
 `--spell` checks a text without a window and prints every misspelled word with its corrections. The exit status is 1 if it found one, and 2 without a dictionary that it can read or an answer from Windows:
 
@@ -603,7 +605,7 @@ A view with `.preventsCapture()` keeps the window out of screenshots, recordings
 
 LoomDesktop also installs the Windows monitors as `Platform.current.screens`. The Rust host reads their pixels, work area, DPI and refresh rate and arranges them as logical screens, each at its own scale: neighbors touch, no two overlap, and the origin is the corner of the primary one. Windows of the app stand in the same coordinates. `main` is the screen under the foreground window, or the primary one without such a window. The process must be DPI aware for physical values, which the LoomDesktop manifest declares.
 
-The list is read again when a monitor is connected, disconnected, moved, resized, or changes its work area or refresh rate, and `observeParameters` reports it. A burst of changes is reported once, after 100 ms without a new one, and only if the screens differ. After each burst the host also tells the open windows their work area and corner again, because these coordinates depend on the whole list. A pop-up keeps the work area of the window it came from. `--verbose` prints the screens at startup and after each change.
+The list is read again when a monitor is connected, disconnected, moved, resized, or changes its work area or refresh rate, and `observeParameters` reports it. A burst of changes is reported once, after 100 ms without a new one, and only if the screens differ. After each burst the host also tells the open windows their work area and corner again, because these coordinates depend on the whole list. A pop-up keeps the work area of the window it came from.
 
 `windowInfo(number:)` describes a window of any program by its handle: the process, its name, the title and the visible frame in the coordinates of these screens. Hidden and minimized windows and those on another virtual desktop have no description. Neither do Start and Search. The window of a Store app belongs to the Application Frame Host, so that is its process, and its name is the title. A program that hangs is not waited for. If Windows doesn't let LoomDesktop open the process, the name is missing.
 
@@ -633,7 +635,7 @@ LoomDesktop installs the system media transport controls as `Platform.current.me
 
 ## Windows keyboard languages
 
-`Platform.current.input.keyboardLanguages` lists the languages of the installed keyboard layouts, and `keyboardLanguage` is the one of the active layout. They are read at startup and when the layout of the window changes, and `keyboardSelectionDidChange` is posted on the main thread. A layout added in the settings appears with the next change. `--verbose` prints the languages at startup and after each change.
+`Platform.current.input.keyboardLanguages` lists the languages of the installed keyboard layouts, and `keyboardLanguage` is the one of the active layout. They are read at startup and when the layout of the window changes, and `keyboardSelectionDidChange` is posted on the main thread. A layout added in the settings appears with the next change.
 
 `LOOM_KEYBOARD_SMOKE=1` lets `KeyboardTests` open a window and switch it to the Russian layout, which is unloaded at the end unless it was installed before.
 
@@ -645,7 +647,7 @@ LoomDesktop answers `Platform.current.input.idleTime` on Linux and Windows. On L
 
 ## Network state
 
-LoomDesktop reports the connection that Windows uses for the internet as `Platform.current.network`: whether there is one, and whether it is metered, which includes roaming and going over the data limit. In a window, `--verbose` prints the state at startup and after each change, for example after turning on "Metered connection" in the Windows settings.
+LoomDesktop reports the connection that Windows uses for the internet as `Platform.current.network`: whether there is one, and whether it is metered, which includes roaming and going over the data limit.
 
 On Linux the state comes from the NetworkMonitor portal over the connection of the file panels. The platform service checks again after a signal because the route can change a little later.
 
@@ -659,7 +661,7 @@ On both systems the state includes the local address the system would use for th
 
 `Platform.current.application` reports the light or dark mode for apps and the accent color of Windows. `Platform.current.accessibility` reports reduced motion when "Animation effects" is off, and reduced transparency when "Transparency effects" is off. The Rust host reads them from `UISettings`, and a change in the Windows settings arrives on the main thread. If Windows doesn't answer, the appearance is light, without an accent color or reduced effects. `voiceOverEnabled` reports a running screen reader from `SPI_GETSCREENREADER`, a running Narrator and active UI Automation access, updates on `WM_SETTINGCHANGE`, when Narrator starts or stops and on access state changes, and `announce(_:)` speaks through `UiaRaiseNotificationEvent` on the app's own window.
 
-An open window switches between the `Day` and `Night` themes with the system, and `motion.reduced()`, `env.reduceMotion` and `env.reduceTransparency` follow it. While the system reduces transparency, glass is drawn as the flat panel and a backdrop material as an opaque plate. A theme from `--theme`, `desktop.json` or the mock data stays, and so does `Day` from a theme file without `Night`. `--shot` doesn't follow the system. `--verbose` prints the settings at startup and after each change.
+An open window switches between the `Day` and `Night` themes with the system, and `motion.reduced()`, `env.reduceMotion` and `env.reduceTransparency` follow it. While the system reduces transparency, glass is drawn as the flat panel and a backdrop material as an opaque plate. A theme from `--theme`, `desktop.json` or the mock data stays, and so does `Day` from a theme file without `Night`. `--shot` doesn't follow the system.
 
 ## Windows tray icon
 
@@ -695,13 +697,13 @@ A sound plays to its end even if the caller releases it. The Mac name `Glass` ma
 
 ## Windows battery, memory and display
 
-With PlatformServices, `Platform.current.power` reports the battery level and `Platform.current.memoryPressure` a shortage of memory, so the app can empty its caches. Windows tells the host when the level or the power source changes and when physical memory is low. The memory that Windows can still commit is also read every 10 seconds. The first subscriber starts a watch, and cancelling the last subscription stops it. A window with `--verbose` prints the level at startup and when it changes, or `battery: absent` when there is no battery.
+With PlatformServices, `Platform.current.power` reports the battery level and `Platform.current.memoryPressure` a shortage of memory, so the app can empty its caches. Windows tells the host when the level or the power source changes and when physical memory is low. The memory that Windows can still commit is also read every 10 seconds. The first subscriber starts a watch, and cancelling the last subscription stops it.
 
 `Platform.current.application.keepDisplayAwake(reason:)` keeps the computer and the display on until it is cancelled, through `WindowsDisplayAwake.system` of PlatformServices. Closing the lid or choosing Sleep still puts the computer to sleep. `powercfg /requests` lists the program for an administrator.
 
 ## Linux battery level
 
-With PlatformServices, `Platform.current.power` follows UPower's display device on the system bus. The first subscriber starts the watch. Cancelling the last subscription stops it. A window with `--verbose` prints the level at startup and when it changes, or `battery: absent` when there is no battery. If UPower is missing or restarts, subscribers wait for the next valid reading. If the system bus is unavailable, the host retries in the background with a delay that doubles from 250 ms to a maximum of 30 seconds.
+With PlatformServices, `Platform.current.power` follows UPower's display device on the system bus. The first subscriber starts the watch. Cancelling the last subscription stops it. If UPower is missing or restarts, subscribers wait for the next valid reading. If the system bus is unavailable, the host retries in the background with a delay that doubles from 250 ms to a maximum of 30 seconds.
 
 Run `/usr/bin/python3 Tests/power/linux.py swift test --filter PowerTests` in this folder for a private bus and a simulated UPower service. It needs `dbus-run-session`, `gdbus`, `python3-dbus` and `python3-gi`. Set `LOOM_PLATFORM_SERVICES` to the package path for a separate checkout and `LOOM_HOST_LIBRARY` to the folder containing `libloom_gpui.so` if built outside `../gpui/target/release`.
 
@@ -956,7 +958,7 @@ The encoder and the editor of avatar videos are those of the platform that was i
 
 `Platform.current.application` reports the color scheme and the accent color of the desktop, and `Platform.current.accessibility` reports reduced motion. While the desktop asks for higher contrast it also reports reduced transparency, because macOS joins these two settings. They come from the `org.freedesktop.appearance` settings of the portal, over the connection of the file panels. The host reads them at startup, after each change that the portal's owner reports and when the portal starts again. A setting that is missing, unknown or out of range counts as no preference: light, no accent color, normal motion and contrast. While the portal is away the last values stay.
 
-An open window follows them as described for [Windows](#windows-appearance), and `--verbose` prints them at startup and after each change. If the first read has to start the portal, the window can open light and change when the portal answers.
+An open window follows them as described for [Windows](#windows-appearance). If the first read has to start the portal, the window can open light and change when the portal answers.
 
 `LOOM_APPEARANCE_SMOKE` names a program that serves the settings on a disposable session bus for the native test. It receives the step name.
 
@@ -1002,7 +1004,7 @@ python3 -B Tests/files/check.py swift test --filter FilesTests
 
 ## Linux keyboard languages
 
-`Platform.current.input.keyboardLanguages` lists the languages of the keyboard layouts, and `keyboardLanguage` is the one of the active layout. The Rust host reads the names of the layouts from the keymap of the Wayland seat or from XKB on X11, finds them in the installed `evdev.xml`, and `LinuxKeyboardLanguages` maps them to languages. `keyboardSelectionDidChange` is posted when the layout or the list changes. A layout that is not in `evdev.xml` has no language. Input methods such as IBus are not read. `--verbose` prints the languages at startup and after each change.
+`Platform.current.input.keyboardLanguages` lists the languages of the keyboard layouts, and `keyboardLanguage` is the one of the active layout. The Rust host reads the names of the layouts from the keymap of the Wayland seat or from XKB on X11, finds them in the installed `evdev.xml`, and `LinuxKeyboardLanguages` maps them to languages. `keyboardSelectionDidChange` is posted when the layout or the list changes. A layout that is not in `evdev.xml` has no language. Input methods such as IBus are not read.
 
 ## Linux programs
 
@@ -1030,4 +1032,4 @@ For the native test, set `LOOM_FPRINT_SMOKE` to a program that operates a reader
 
 LoomDesktop also installs the monitors of the session as `Platform.current.screens`. The Rust host reads them from `wl_output` and `xdg_output` on Wayland and from RandR 1.5 on X11, and `LinuxDisplayLayout` maps them to screens. A fractional Wayland scale comes from the logical size. X11 has one scale for all monitors, chosen the way GPUI chooses it. Its work areas come from `_GTK_WORKAREAS_D<n>`, or from `_NET_WORKAREA` with a single monitor. Wayland reports no work area and no primary monitor. `main` is the screen that shows the front window of the program, as on [Windows](#windows-displays), where the foreground window of any program counts. Until a window is active it is the first screen. A new window opens on the monitor of the front window in an X11 session too. On Wayland the compositor decides where.
 
-`observeParameters` reports a burst of changes once, after 100 ms, and only if the screens differ. `--verbose` prints the screens at startup and after each change. For the native test, set `LOOM_MONITORS_SMOKE` to the expected monitors, such as `DP-1 0,0 2560x1440 @1.5 60`.
+`observeParameters` reports a burst of changes once, after 100 ms, and only if the screens differ. For the native test, set `LOOM_MONITORS_SMOKE` to the expected monitors, such as `DP-1 0,0 2560x1440 @1.5 60`.

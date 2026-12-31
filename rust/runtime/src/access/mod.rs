@@ -27,7 +27,7 @@ pub use role::{Reading, Role};
 pub use segments::{Segment, Segments, segments};
 pub(crate) use speech::PageSpeech;
 pub use speech::{Announcements, BusySpeech, BusyWord, Speech};
-pub use time_fields::time as shown_time;
+pub use time_fields::{time as shown_time, word as spoken_word};
 pub(crate) use time_fields::{change_time, time_frames, time_layout, word};
 pub use time_fields::{TimeField, TimeFields, time_fields};
 pub(crate) use tokens::answers_press;

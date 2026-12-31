@@ -21,7 +21,7 @@ class BuildCDPATHTests(unittest.TestCase):
             root = Path(work).resolve()
             checkout, shadow = root / "checkout", root / "shadow"
             for tree in (checkout, shadow):
-                for name in [*(script for _, script, _ in scripts), "desktop/package-library.py"]:
+                for name in [*(script for _, script, _ in scripts), "desktop/built-program.py"]:
                     target = tree / "Devkit" / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy(DEVKIT / name, target)

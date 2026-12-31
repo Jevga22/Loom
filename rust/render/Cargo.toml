@@ -21,4 +21,5 @@ loom-vectors = { path = "../vectors" }
 
 [dev-dependencies]
 loom-compiler = { path = "../compiler" }
+loom-editor-blocks = { path = "../editor-blocks" }
 loom-shader-program = { path = "../shader-program" }

@@ -10,12 +10,35 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
+enum Paths {
+    Program(fn(&str)),
+    Host(extern "C" fn(char_p::Raw)),
+}
+
+impl Paths {
+    fn give(self, path: &str) {
+        match self {
+            Self::Program(give) => give(path),
+            Self::Host(host) => {
+                if let Ok(path) = char_p::Box::try_from(path.to_owned()) {
+                    host(path.as_ref().into());
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Hooks {
-    path: extern "C" fn(char_p::Raw),
+    path: Paths,
     change: extern "C" fn(u32, f32, f32),
 }
 
-type Carry = extern "C" fn(bool, char_p::Raw, bool, char_p::Raw, usize);
+#[derive(Clone, Copy)]
+enum Carry {
+    Program(fn(Option<&str>, bool)),
+    Host(extern "C" fn(bool, char_p::Raw, bool, char_p::Raw, usize)),
+}
 
 const EVERY_KIND: ExternalContentKinds = ExternalContentKinds { image: true, text: true };
 const ONLY_TEXT: ExternalContentKinds = ExternalContentKinds { image: false, text: true };
@@ -47,9 +70,7 @@ fn enter_paths(paths: &[PathBuf], hooks: Hooks) {
         return;
     }
     for path in paths.iter().filter_map(|p| p.to_str()) {
-        if let Ok(path) = char_p::Box::try_from(path.to_owned()) {
-            (hooks.path)(path.as_ref().into());
-        }
+        hooks.path.give(path);
     }
 }
 
@@ -99,6 +120,10 @@ fn land(paths: &ExternalPaths, hooks: Hooks) {
 }
 
 fn carry(text: Option<&str>, picture: Option<(&str, &[u8])>, hook: Carry) {
+    let hook = match hook {
+        Carry::Program(give) => return give(text, picture.is_some()),
+        Carry::Host(host) => host,
+    };
     let string = CString::new(text.unwrap_or_default().replace('\0', "")).unwrap_or_default();
     let (kind, bytes) = picture.unwrap_or_default();
     let kind = CString::new(kind).unwrap_or_default();
@@ -207,12 +232,23 @@ pub fn listen(window: &mut Window) {
 
 #[ffi_export]
 pub fn loom_host_on_drop(path: extern "C" fn(char_p::Raw), change: extern "C" fn(u32, f32, f32)) {
-    HOOKS.set(Some(Hooks { path, change }));
+    HOOKS.set(Some(Hooks { path: Paths::Host(path), change }));
 }
 
 #[ffi_export]
 pub fn loom_host_on_drop_content(carry: extern "C" fn(bool, char_p::Raw, bool, char_p::Raw, usize)) {
-    CARRY.set(Some(carry));
+    CARRY.set(Some(Carry::Host(carry)));
+}
+
+pub(super) fn drop_with(path: fn(&str), change: extern "C" fn(u32, f32, f32), carry: fn(Option<&str>, bool)) {
+    HOOKS.set(Some(Hooks { path: Paths::Program(path), change }));
+    CARRY.set(Some(Carry::Program(carry)));
+}
+
+pub(super) fn drop_no_more() {
+    HOOKS.take();
+    CARRY.take();
+    INSIDE.take();
 }
 
 #[ffi_export]
@@ -464,7 +500,7 @@ mod tests {
     fn surface_recycle_clears_active_drop_state() {
         let _guard = crate::desktop::media::tests::exclusive();
         PATH_CALLS.store(0, Ordering::Relaxed);
-        let hooks = Hooks { path: record_path, change: ignore_change };
+        let hooks = Hooks { path: Paths::Host(record_path), change: ignore_change };
         let paths = [PathBuf::from("/tmp/photo.png")];
         surface::recycle();
         enter_paths(&paths, hooks);

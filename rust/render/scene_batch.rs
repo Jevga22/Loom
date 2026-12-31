@@ -121,6 +121,7 @@ pub(in super::super) struct ParticleStep {
     asset: Option<ImageAsset>,
     between: bool,
     clips: Box<[RoundedRect]>,
+    outline: Option<[f64; 2]>,
 }
 
 impl ParticleStep {
@@ -131,6 +132,8 @@ impl ParticleStep {
             drawing::Playing::Shimmer(shimmer) => shimmer.shell().frame,
             drawing::Playing::Leaf(leaf) => leaf.reach(),
             drawing::Playing::Line(line) => line.track,
+            drawing::Playing::Voice(voice) => voice.reach,
+            drawing::Playing::Wave(wave) => wave.frame,
         };
         let [x, y, w, h] = placement(self.canvas.t.bounds(area));
         host::rect(x, y, w, h)
@@ -192,6 +195,11 @@ impl ParticleStep {
         let (shown, shade_of) = match &self.playing {
             drawing::Playing::Leaf(leaf) => (leaf.sample(time - self.start), leaf.shade.as_ref()),
             drawing::Playing::Line(line) => (Some(line.sample(time - self.start)), None),
+            drawing::Playing::Voice(voice) => return self.voice(voice, batch, canvas, time),
+            drawing::Playing::Wave(wave) => {
+                let (sample, wait) = wave.sample(time - self.start);
+                return glass_wave::draw(batch, canvas, wave.frame, &sample).map(|()| wait);
+            }
             _ => (None, None),
         };
         let drawing::Leaf { offset: [x, y], opacity, step, path, wait } = shown.ok_or(Error::Geometry)?;
@@ -228,6 +236,30 @@ impl ParticleStep {
             _ => return Err(Error::Geometry),
         }
         Ok(wait)
+    }
+
+    fn voice(&self, voice: &drawing::VoiceLoop, batch: &mut Batch<'_>, canvas: Canvas, time: f64) -> Result<f64, Error> {
+        let mut drawn = Ok(());
+        let wait = voice.sample(time - self.start, |step, path| {
+            let shown = match (step, path, self.outline) {
+                (Step::Fill { shell, color }, ..) => {
+                    let between = self.between && loom_render::clip::off_grid(canvas.t.bounds(shell.frame), stage(|s| f64::from(s.scale)));
+                    solid(batch, canvas, shell, color, between)
+                }
+                (Step::Path { mut frame, fill: Some(color), even_odd, .. }, Some(path), Some([x, y])) => {
+                    let mut t = canvas.t.then(moved(x, y));
+                    let data = drawing::Outline::Drawn { verbs: &path.verbs, points: &path.points, whole: true };
+                    let offset = loom_render::scene_strokes::path_offset(None, data, false, &mut frame, &mut t);
+                    let color = packed(color, canvas.alpha);
+                    with_path(data, offset, frame, false, |place, verbs, points| {
+                        if color & 255 != 0 { batch.path_direct(verbs, points, &[], place.then(t), PathStyle::Fill { even_odd }, color, 1., 1.); }
+                    }).ok_or(Error::Geometry)
+                }
+                _ => Err(Error::Geometry),
+            };
+            drawn = drawn.and(shown);
+        });
+        drawn.map(|()| wait)
     }
 
     fn shine(&self, shimmer: &drawing::ShimmerLoop, batch: &mut Batch<'_>, canvas: Canvas, time: f64) -> Result<f64, Error> {
@@ -1217,6 +1249,7 @@ impl Painter<'_> {
             }
             let step = command.step;
             if matches!(step, Step::Spark { .. } | Step::Fill { .. } | Step::Shade { .. } | Step::Path { .. }
+                    | Step::Control { kind: Kind::GlassWave, .. }
                     | Step::Group { effect: Effect::Clip(_) | Effect::Transform(_) | Effect::Opacity(_), .. })
                 && let Some((end, start, playing)) = scene.playing_at(at)
             {
@@ -1228,7 +1261,8 @@ impl Painter<'_> {
                 let between = match playing {
                     drawing::Playing::Particles(_) => false,
                     drawing::Playing::Shimmer(shimmer) => self.between(command.element, shimmer.shell().frame, canvas),
-                    drawing::Playing::Leaf(_) | drawing::Playing::Line(_) => self.is_between(command.element, canvas),
+                    drawing::Playing::Leaf(_) | drawing::Playing::Line(_) | drawing::Playing::Voice(_) => self.is_between(command.element, canvas),
+                    drawing::Playing::Wave(wave) => self.between(command.element, wave.frame, canvas),
                 };
                 let separate = end <= range_end && canvas.alpha == 1. && !canvas.mixing && canvas.t.straight()
                     && match playing {
@@ -1237,6 +1271,8 @@ impl Painter<'_> {
                         drawing::Playing::Leaf(leaf) => canvas.refused.is_none()
                             && (!between && matches!(leaf.step, Step::Fill { .. } | Step::Shade { .. }) || uncut(leaf.reach())),
                         drawing::Playing::Line(line) => canvas.refused.is_none() && (!between || uncut(line.track)),
+                        drawing::Playing::Voice(voice) => canvas.refused.is_none() && uncut(voice.reach),
+                        drawing::Playing::Wave(wave) => canvas.refused.is_none() && !between && uncut(wave.frame),
                     } && batch.blend.is_none()
                     && self.mixed_fill.as_ref().is_none_or(|(own, _)| *own != command.element);
                 if let Some((first, clip)) = stage(|s| {
@@ -1249,14 +1285,16 @@ impl Painter<'_> {
                         Step::Spark { art: Some(id), .. } => self.frame.resources.particle_art(id).cloned(),
                         _ => None,
                     };
-                    let clips = if matches!(playing, drawing::Playing::Leaf(_) | drawing::Playing::Line(_)) { batch.clips[..batch.depth].into() } else { Box::default() };
-                    let mut draw = ParticleStep { playing: playing.clone(), start, canvas, asset, between, clips };
+                    let clips = if matches!(playing, drawing::Playing::Particles(_) | drawing::Playing::Shimmer(_)) { Box::default() } else { batch.clips[..batch.depth].into() };
+                    let outline = matches!(step, Step::Path { .. }).then(|| self.under_leaf(step, at..at + 1, canvas).t);
+                    let outline = outline.map(|t| [t.tx - canvas.t.tx, t.ty - canvas.t.ty]);
+                    let mut draw = ParticleStep { playing: playing.clone(), start, canvas, asset, between, clips, outline };
                     let wait = match playing {
-                        drawing::Playing::Particles(particles) => {
+                        drawing::Playing::Particles(_) | drawing::Playing::Voice(_) | drawing::Playing::Wave(_) => {
                             for i in at..end {
                                 self.step(batch, i, scene.commands[i].step, canvas)?;
                             }
-                            particles.wait
+                            if let drawing::Playing::Particles(particles) = playing { particles.wait } else { 1. / 60. }
                         }
                         drawing::Playing::Shimmer(shimmer) => draw.shine(shimmer, batch, canvas, start)?,
                         drawing::Playing::Leaf(leaf) => {

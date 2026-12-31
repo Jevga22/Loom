@@ -89,6 +89,57 @@ ScrollView { LazyGrid(columns: 4, spacing: 3) { for p in photos key p.id { Rect(
     }
 }
 
+fn groups(count: i64, title: bool, rows: impl Fn(i64) -> i64) -> Value {
+    list((0..count).map(|id| record([("id", id.into()), ("title", title.into()), ("rows", list(0..rows(id)))])))
+}
+
+fn grouped(container: &str) -> String {
+    format!(
+        "state groups = []
+ScrollView {{ {container} {{ for group in groups key group.id {{
+    if group.title {{ Rect().id(\"title-\\(group.id)\").frame(height: 30).fillWidth() }}
+    for row in group.rows key row {{ Rect().id(\"\\(group.id)-\\(row)\").frame(height: 70).fillWidth() }}
+}} }} }}"
+    )
+}
+
+#[test]
+fn groups_built_for_the_screen_stand_where_a_full_layout_has_them() {
+    let source = grouped("List(spacing: 0)");
+    for title in [false, true] {
+        let state = [("groups", groups(2_000, title, |_| 3))];
+        let [mut lazy, mut full] = [CHAT, every_row(CHAT)].map(|opening| View::new(&source, &state, opening));
+        assert!(lazy.rows(0).len() <= 8, "{title}: {:?}", lazy.rows(0));
+        for offset in [0., 100_000., 100_130., 99_000., 180_000., 35.] {
+            let [(place, seen), expected] = [&mut lazy, &mut full].map(|view| {
+                view.scroll_to(offset);
+                let scroll = view.first(Kind::Scroll);
+                (view.offset(scroll), view.visible(scroll))
+            });
+            assert!(!seen.is_empty());
+            assert_eq!((place, seen), expected, "{title} {offset}");
+            assert!(lazy.rows(0).len() < 40, "{title} {offset}: {:?}", lazy.rows(0));
+        }
+    }
+}
+
+#[test]
+fn a_jump_into_groups_ends_at_the_group_that_stood_there() {
+    for (container, sizes) in [("List(spacing: 0)", 5), ("LazyGrid(columns: 2, spacing: 0)", 1)] {
+        let state = [("groups", groups(20_000, false, |id| 1 + id % sizes))];
+        let mut view = View::new(&grouped(container), &state, CHAT);
+        let tops = view.geometry().offsets.clone();
+        let group = tops.partition_point(|&top| top <= 100_000.) - 1;
+        view.scroll_to(100_000.);
+        let scroll = view.first(Kind::Scroll);
+        assert_eq!(view.visible(scroll)[&format!("{group}-0")][1], tops[group] - 100_000., "{container}");
+        let place = view.offset(scroll);
+        view.layout();
+        assert_eq!(view.offset(scroll), place, "{container}");
+        assert!(view.rows(0).len() < 40, "{container}: {:?}", view.rows(0));
+    }
+}
+
 #[test]
 fn a_hidden_list_builds_no_rows_while_its_scroll_moves() {
     let source = "state shut = false

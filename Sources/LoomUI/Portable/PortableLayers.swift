@@ -142,7 +142,8 @@ open class SimpleLayer: LoomHostLayer {
     #endif
 
     package static func wholePixels(_ rect: CGRect, _ scale: CGFloat) -> CGRect {
-        loom_picture_host_align(LoomPictureRect(rect), scale).rect
+        let edge = { ($0 * scale - 1 / 256).rounded() / scale }, x = edge(rect.minX), y = edge(rect.minY)
+        return CGRect(x: x, y: y, width: edge(rect.minX + rect.width) - x, height: edge(rect.minY + rect.height) - y)
     }
 
     public func presentation() -> SimpleLayer? {
@@ -183,12 +184,14 @@ open class SimpleLayer: LoomHostLayer {
                        minifyNearest: minificationFilter == .nearest, magnifyNearest: magnificationFilter == .nearest)
     }
 
-    private func placement(_ picture: LoomPixelImage) -> LoomLayerPlacement {
-        let size = runFrame.size
-        return loom_picture_host_fit(source(picture), size.width, size.height, Self.screenScale)
+    private func placement(_ picture: LoomPixelImage) -> (frame: CGRect, nearest: Bool) {
+        let size = runFrame.size, unit = contentsScale > 0 ? contentsScale : 1, w = CGFloat(picture.width) / unit, h = CGFloat(picture.height) / unit
+        let k = contentsGravity == .center ? 1 : contentsGravity == .resizeAspect ? CGFloat.minimum(size.width / w, size.height / h) : CGFloat.maximum(size.width / w, size.height / h)
+        let frame = !(w > 0 && h > 0) || contentsGravity == .resize ? CGRect(origin: .zero, size: size) : CGRect(x: (size.width - w * k) / 2, y: (size.height - h * k) / 2, width: w * k, height: h * k)
+        return (frame, CGFloat(picture.width) > frame.size.width * Self.screenScale ? minificationFilter == .nearest : magnificationFilter == .nearest)
     }
 
-    public var pictureFrame: CGRect? { picture.map { placement($0).frame.rect } }
+    public var pictureFrame: CGRect? { picture.map { placement($0).frame } }
 
     var drawsItself: Bool { false }
 
@@ -207,7 +210,7 @@ open class SimpleLayer: LoomHostLayer {
         }
         if let drawn = drawnContent { return (drawn.image, drawn.frame, nil) }
         guard let picture else { return nil }
-        let place = placement(picture), frame = place.frame.rect
+        let place = placement(picture), frame = place.frame
         if place.nearest, let sharp = sharpened(picture, to: frame.size) { return (sharp, frame, contentsTint) }
         return (picture, frame, contentsTint)
     }

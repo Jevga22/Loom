@@ -44,7 +44,6 @@ thread_local! {
     static OWN: RefCell<Option<Own>> = const { RefCell::new(None) };
 }
 
-#[cfg_attr(not(feature = "desktop-tools"), allow(dead_code))]
 pub fn set_own(source: Option<PictureSource>) {
     let own = source.map(|source| Own { source, files: RefCell::default(), vectors: RefCell::default() });
     drop(OWN.replace(own));

@@ -18,8 +18,6 @@ extension LoomDeveloperSession {
     func press(_ key: String) throws -> Bool { try controls().press(key) }
 
     func select(_ index: Int, in element: Element) throws -> Bool { try controls().select(index, in: element) }
-
-    func move(_ element: Element, to index: Int) throws -> String? { try controls().move(element, to: index) }
 }
 
 extension LoomTheme {

@@ -4,12 +4,9 @@
 #include "loom_bridge.h"
 #include "loom_scroll.h"
 
-typedef struct { LoomControlRect rect; double radius, falloff; float rate; } LoomDustEmitter;
 typedef struct { double x, y, width, height, births; uint64_t stream; double from, until; } LoomDustWord;
 typedef struct { double offset, local; bool frozen; } LoomDustClock;
 typedef struct { uint64_t made; size_t count; bool filled, changed; } LoomDustUpdate;
-LoomDustClock loom_dust_clock(LoomDustClock state, double now, bool frozen);
-LoomDustEmitter loom_dust_emitter(double width, double height);
 LoomDustUpdate loom_dust_words(LoomDustUpdate state, const LoomDustWord *_Nullable words, size_t count,
                                 const LoomControlRect *_Nullable rects, size_t length, double rate, LoomDustClock clock,
                                 LoomDustWord *_Nullable out, size_t capacity);

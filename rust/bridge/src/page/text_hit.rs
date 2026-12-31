@@ -145,6 +145,11 @@ impl Measurements {
             selectable,
             press: None,
         };
+        if let Some(press) = self.own_press(spot, session) {
+            hit.selectable &= press != Some(TextPress::Hidden);
+            hit.press = press;
+            return Some(hit);
+        }
         let host = self.hosted.as_mut()?;
         let area = spot.inner;
         host.reset_scratch();

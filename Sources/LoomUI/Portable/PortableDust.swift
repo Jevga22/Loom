@@ -26,7 +26,9 @@ public final class LoomDustLayer: SimpleLayer {
     @_spi(LoomDesktop) public var isFrozen: Bool { clock.frozen }
 
     @_spi(LoomDesktop) public func time() -> Double {
-        clock = loom_dust_clock(clock, LoomHostMotion.now(), asksFreeze || LoomPortableInput.shared.reducesMotion)
+        let now = LoomHostMotion.now(), frozen = asksFreeze || LoomPortableInput.shared.reducesMotion
+        if !clock.frozen { clock.local = now - clock.offset } else if !frozen { clock.offset = now - clock.local }
+        clock.frozen = frozen
         return clock.local
     }
 

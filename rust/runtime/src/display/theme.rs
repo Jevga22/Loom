@@ -257,7 +257,7 @@ impl Theme {
         }
     }
 
-    pub(crate) fn with_palette(mut self, tokens: &HashMap<String, Rgba>) -> Self {
+    pub fn with_palette(mut self, tokens: &HashMap<String, Rgba>) -> Self {
         self.tokens
             .extend(tokens.iter().map(|(name, rgba)| (Cow::Owned(name.clone()), *rgba)));
         self.generation = THEMES.fetch_add(1, Ordering::Relaxed);
@@ -365,6 +365,21 @@ impl Theme {
 
     pub fn resolve_color(&self, name: &str) -> Option<Rgba> {
         self.resolved(&Color::or_clear(name)?, 0)
+    }
+
+    pub fn missing_colors(&self) -> impl Iterator<Item = &str> {
+        let unknown = self.names.iter().filter(|(_, ink)| **ink == Ink::UNKNOWN);
+        unknown.filter_map(|(name, _)| self.missing(&Color::parse(name)?))
+    }
+
+    fn missing<'a>(&self, color: &Color<'a>) -> Option<&'a str> {
+        match color {
+            Color::Token(name) => self.named(name).is_none().then_some(*name),
+            Color::Rgba(_) => None,
+            Color::Pair(pair) => self.missing(if self.dark { &pair.1 } else { &pair.0 }),
+            Color::Adjust(base, ..) => self.missing(base),
+            Color::Mix(pair, ..) => self.missing(&pair.0).or_else(|| self.missing(&pair.1)),
+        }
     }
 
     pub fn color_source(name: &str) -> Option<String> {

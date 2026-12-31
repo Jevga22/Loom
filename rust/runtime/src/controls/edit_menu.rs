@@ -17,6 +17,7 @@ pub const GAP: f64 = 9.;
 pub const CORNER: f64 = 8.;
 pub const MOST_GUESSES: usize = 8;
 const DRAG: f64 = 4.;
+const SLACK: f64 = 0.001;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditCommand {
@@ -306,7 +307,7 @@ impl EditMenus {
     }
 
     pub fn resize(&mut self, window: Size) {
-        if self.open().is_some_and(|menu| menu.frame.x + menu.frame.width > window.width || menu.frame.y + menu.frame.height > window.height) {
+        if self.open().is_some_and(|menu| menu.frame.x + menu.frame.width > window.width + SLACK || menu.frame.y + menu.frame.height > window.height + SLACK) {
             self.close();
         }
     }
@@ -378,6 +379,19 @@ mod tests {
             assert_eq!(menu.rows[0].frame, Frame { x: origin[0] + 5., y: origin[1] + 5., width: 150., height: 26. });
             assert_eq!(menu.rows.last().unwrap().frame.y + 26. + 5., menu.frame.y + menu.frame.height);
             assert_eq!(menu.separators().map(|line| line.y - origin[1]).collect::<Vec<_>>(), [61.5, 174.5]);
+        }
+    }
+
+    #[test]
+    fn a_menu_as_high_as_its_window_stays_open() {
+        for height in (60..=210).map(f64::from) {
+            let window = Size { width: 120., height };
+            let mut menus = EditMenus::default();
+            let shown = menu([0., 0.], EditCommand::EDITING.to_vec(), &[], window, false);
+            let is_whole = shown.frame.y + shown.frame.height <= height + 1e-6;
+            menus.show(shown, Point { x: 0., y: 0. });
+            menus.resize(window);
+            assert_eq!(menus.open().is_some(), is_whole, "{height}");
         }
     }
 

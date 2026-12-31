@@ -1,4 +1,4 @@
-use super::{Measurements, PageHandle, find, frame, input::*, library, surface};
+use super::{Measurements, PageHandle, commands::{control, sign, typing}, find, frame, input::*, library, program::Asked, surface};
 use loom_runtime::{
     layout::page::PageLayout,
     page::Surface,
@@ -101,7 +101,7 @@ const DOCUMENT_ASKED: u32 = 1 << 30;
 
 fn typed(v: Input<'_>) -> Option<Typed<'_>> {
     Some(match list(v)? {
-        &[Input::Int(11), Input::Text(""), Input::Text(command), Input::Int(0)] if command.ends_with(':') => {
+        &[Input::Int(typing::KEY), Input::Text(""), Input::Text(command), Input::Int(0)] if command.ends_with(':') => {
             use loom_runtime::controls::keyboard::COMMAND;
             let code = match command {
                 "cancelOperation:" => 53,
@@ -115,7 +115,7 @@ fn typed(v: Input<'_>) -> Option<Typed<'_>> {
             };
             Typed::Key { code, letter: Some(command), flags }
         }
-        &[Input::Int(11), key, letter, flags] => Typed::Key {
+        &[Input::Int(typing::KEY), key, letter, flags] => Typed::Key {
             code: match key {
                 Input::Text(name) => code(name).unwrap_or(u16::MAX),
                 _ => integer(key)?,
@@ -126,23 +126,23 @@ fn typed(v: Input<'_>) -> Option<Typed<'_>> {
             },
             flags: integer(flags)?,
         },
-        &[Input::Int(12), Input::Text(text)] => Typed::Text(text),
-        &[Input::Int(13), Input::Text(text)] => Typed::Paste(text),
-        &[Input::Int(13), Input::Text(text), x, y] => Typed::Land { point: point(x, y)?, offset: None, text },
-        &[Input::Int(14), Input::Text(text), start, end] => Typed::Marked {
+        &[Input::Int(typing::TEXT), Input::Text(text)] => Typed::Text(text),
+        &[Input::Int(typing::PASTE), Input::Text(text)] => Typed::Paste(text),
+        &[Input::Int(typing::PASTE), Input::Text(text), x, y] => Typed::Land { point: point(x, y)?, offset: None, text },
+        &[Input::Int(typing::MARKED), Input::Text(text), start, end] => Typed::Marked {
             text,
             start: integer(start)?,
             end: integer(end)?,
         },
-        &[Input::Int(12), Input::Text(text), from, to] => Typed::Replace {
+        &[Input::Int(typing::TEXT), Input::Text(text), from, to] => Typed::Replace {
             range: [integer(from)?, integer(to)?], text, marked: None,
         },
-        &[Input::Int(14), Input::Text(text), from, to, start, end] => Typed::Replace {
+        &[Input::Int(typing::MARKED), Input::Text(text), from, to, start, end] => Typed::Replace {
             range: [integer(from)?, integer(to)?], text, marked: Some([integer(start)?, integer(end)?]),
         },
-        &[Input::Int(18), start, end] => Typed::Select([integer(start)?, integer(end)?]),
-        &[Input::Int(15)] => Typed::Unmark,
-        &[Input::Int(16), target, Input::Int(found)] => {
+        &[Input::Int(typing::SELECT), start, end] => Typed::Select([integer(start)?, integer(end)?]),
+        &[Input::Int(typing::UNMARK)] => Typed::Unmark,
+        &[Input::Int(typing::FOCUS), target, Input::Int(found)] => {
             use loom_runtime::{controls::typing::InputTarget, identity::InstanceId};
             let target = match target {
                 Input::Text(name) => InputTarget::Name(name),
@@ -156,11 +156,11 @@ fn typed(v: Input<'_>) -> Option<Typed<'_>> {
                 _ => return None,
             })
         }
-        &[Input::Int(16), place] => Typed::Focus(integer(place), None),
-        &[Input::Int(16), place, x, y, Input::Int(clicks), Input::Bool(extends)] => {
+        &[Input::Int(typing::FOCUS), place] => Typed::Focus(integer(place), None),
+        &[Input::Int(typing::FOCUS), place, x, y, Input::Int(clicks), Input::Bool(extends)] => {
             Typed::Focus(integer(place), Some(Press { point: point(x, y)?, clicks, extends }))
         }
-        &[Input::Int(21), x, y, Input::Bool(extends)] => Typed::Drag(Press { point: point(x, y)?, clicks: 1, extends }),
+        &[Input::Int(typing::DRAG), x, y, Input::Bool(extends)] => Typed::Drag(Press { point: point(x, y)?, clicks: 1, extends }),
         _ => return None,
     })
 }
@@ -852,26 +852,26 @@ fn native_scroll_answer(consumed: bool, report: &native_scroll::Report) -> Optio
 
 pub(super) fn control(v: Input<'_>) -> Option<Control<'_>> {
     Some(match list(v)? {
-        &[Input::Int(0), x, y, clicks] | &[Input::Int(0), x, y, clicks, Input::Bool(_)] => Control::ClickPress {
+        &[Input::Int(control::PRESS), x, y, clicks] | &[Input::Int(control::PRESS), x, y, clicks, Input::Bool(_)] => Control::ClickPress {
             point: point(x, y)?,
             clicks: integer(clicks)?,
         },
-        &[Input::Int(1), x, y, local, Input::Bool(cancelled)] | &[Input::Int(1), x, y, local, Input::Bool(cancelled), Input::Int(_)] => Control::Release {
+        &[Input::Int(control::RELEASE), x, y, local, Input::Bool(cancelled)] | &[Input::Int(control::RELEASE), x, y, local, Input::Bool(cancelled), Input::Int(_)] => Control::Release {
             point: point(x, y)?,
             window_local: optional_point(local)?,
             cancelled,
         },
-        &[Input::Int(2), x, y, leave, Input::Bool(content_changed)] => Control::Hover {
+        &[Input::Int(control::HOVER), x, y, leave, Input::Bool(content_changed)] => Control::Hover {
             point: point(x, y)?,
             leave_local: optional_point(leave)?,
             content_changed,
         },
-        &[Input::Int(2)] => Control::LeaveLook,
-        &[Input::Int(2), Input::Null, x, y] => Control::LeaveHover(point(x, y)?),
-        &[Input::Int(2), Input::Null] => Control::HoverAction { point: None, slide: None },
-        &[Input::Int(2), x, y, scroll, distance] => Control::HoverAction { point: Some(point(x, y)?), slide: slide(scroll, distance)? },
+        &[Input::Int(control::HOVER)] => Control::LeaveLook,
+        &[Input::Int(control::HOVER), Input::Null, x, y] => Control::LeaveHover(point(x, y)?),
+        &[Input::Int(control::HOVER), Input::Null] => Control::HoverAction { point: None, slide: None },
+        &[Input::Int(control::HOVER), x, y, scroll, distance] => Control::HoverAction { point: Some(point(x, y)?), slide: slide(scroll, distance)? },
         &[
-            Input::Int(3),
+            Input::Int(control::WHEEL),
             x,
             y,
             dx,
@@ -891,43 +891,43 @@ pub(super) fn control(v: Input<'_>) -> Option<Control<'_>> {
             modifiers: integer(mods)?,
             inverted,
         },
-        &[Input::Int(4), Input::Text(key)] | &[Input::Int(4), Input::Text(key), Input::Bool(_)] if key.len() <= 128 => Control::Key(key),
-        &[Input::Int(5), Input::Bool(forward)] => Control::Traverse { forward },
-        &[Input::Int(19)] => Control::RevealFocus,
-        &[Input::Int(6), x, y, threshold] => Control::MovePress {
+        &[Input::Int(control::KEY), Input::Text(key)] | &[Input::Int(control::KEY), Input::Text(key), Input::Bool(_)] if key.len() <= 128 => Control::Key(key),
+        &[Input::Int(control::TRAVERSE), Input::Bool(forward)] => Control::Traverse { forward },
+        &[Input::Int(control::REVEAL_FOCUS)] => Control::RevealFocus,
+        &[Input::Int(control::MOVE_PRESS), x, y, threshold] => Control::MovePress {
             point: point(x, y)?,
             threshold: scalar(threshold)?.max(0.),
         },
-        &[Input::Int(7)] | &[Input::Int(7), Input::Bool(_)] => Control::CancelPress,
-        &[Input::Int(9), Input::Bool(rolls)] => Control::WheelRules { rolls, embedded: false },
-        &[Input::Int(9), Input::Bool(rolls), Input::Bool(embedded)] => Control::WheelRules { rolls, embedded },
-        &[Input::Int(10)] => Control::WheelFrame,
-        &[Input::Int(23), Input::Bool(bounces)] => Control::HostBounces(bounces),
-        &[Input::Int(25), x, y, delta, Input::Bool(vertical)] => Control::StretchEdge { point: point(x, y)?, delta: scalar(delta)?, vertical },
-        &[Input::Int(24), Input::Bool(rests)] => Control::HostRests(rests),
-        &[Input::Int(27)] => Control::CancelScroll,
-        &[Input::Int(28), x, y] => Control::BarPress { point: point(x, y)? },
-        &[Input::Int(22), x, y] => Control::LiftSpeed { velocity: point(x, y)? },
-        &[Input::Int(14)] => Control::DropSwipe,
-        &[Input::Int(13), Input::Bool(late), Input::Bool(trailing), Input::Bool(leading)] => Control::SwipeRules { late, refused: [trailing, leading] },
-        &[Input::Int(11)] => Control::Leave,
-        &[Input::Int(12), x, y] => Control::CheckHold {
+        &[Input::Int(control::CANCEL_PRESS)] | &[Input::Int(control::CANCEL_PRESS), Input::Bool(_)] => Control::CancelPress,
+        &[Input::Int(control::WHEEL_RULES), Input::Bool(rolls)] => Control::WheelRules { rolls, embedded: false },
+        &[Input::Int(control::WHEEL_RULES), Input::Bool(rolls), Input::Bool(embedded)] => Control::WheelRules { rolls, embedded },
+        &[Input::Int(control::WHEEL_FRAME)] => Control::WheelFrame,
+        &[Input::Int(control::HOST_BOUNCES), Input::Bool(bounces)] => Control::HostBounces(bounces),
+        &[Input::Int(control::STRETCH_EDGE), x, y, delta, Input::Bool(vertical)] => Control::StretchEdge { point: point(x, y)?, delta: scalar(delta)?, vertical },
+        &[Input::Int(control::HOST_RESTS), Input::Bool(rests)] => Control::HostRests(rests),
+        &[Input::Int(control::CANCEL_SCROLL)] => Control::CancelScroll,
+        &[Input::Int(control::BAR_PRESS), x, y] => Control::BarPress { point: point(x, y)? },
+        &[Input::Int(control::LIFT_SPEED), x, y] => Control::LiftSpeed { velocity: point(x, y)? },
+        &[Input::Int(control::DROP_SWIPE)] => Control::DropSwipe,
+        &[Input::Int(control::SWIPE_RULES), Input::Bool(late), Input::Bool(trailing), Input::Bool(leading)] => Control::SwipeRules { late, refused: [trailing, leading] },
+        &[Input::Int(control::LEAVE)] => Control::Leave,
+        &[Input::Int(control::CHECK_HOLD), x, y] => Control::CheckHold {
             point: point(x, y)?,
             window_hit: true,
             shown: true,
         },
-        &[Input::Int(15), x, y] => Control::ContextMenu {
+        &[Input::Int(control::CONTEXT_MENU), x, y] => Control::ContextMenu {
             point: point(x, y)?,
             segments: None,
         },
-        &[Input::Int(16), x, y, Input::Bool(rotate), phase, amount] => Control::Pinch {
+        &[Input::Int(control::PINCH), x, y, Input::Bool(rotate), phase, amount] => Control::Pinch {
             kind: if rotate { Pinch::Rotate } else { Pinch::Magnify },
             point: point(x, y)?,
             phase: Phase::from_flags(integer(phase)?),
             amount: scalar(amount)?,
         },
-        &[Input::Int(17), x, y] => Control::DragBegin { point: point(x, y)? },
-        &[Input::Int(18), x, y, threshold, modifiers] => Control::DragMove {
+        &[Input::Int(control::DRAG_BEGIN), x, y] => Control::DragBegin { point: point(x, y)? },
+        &[Input::Int(control::DRAG_MOVE), x, y, threshold, modifiers] => Control::DragMove {
             point: point(x, y)?,
             threshold: scalar(threshold)?,
             modifiers: integer(modifiers)?,
@@ -937,7 +937,7 @@ pub(super) fn control(v: Input<'_>) -> Option<Control<'_>> {
             threshold: scalar(threshold)?,
             modifiers: integer(modifiers)?,
         },
-        &[Input::Int(8), x, y, clicks] => Control::DoubleTap {
+        &[Input::Int(control::DOUBLE_TAP), x, y, clicks] => Control::DoubleTap {
             point: point(x, y)?,
             clicks: integer(clicks)?,
         },
@@ -947,11 +947,11 @@ pub(super) fn control(v: Input<'_>) -> Option<Control<'_>> {
 
 fn sign(v: Input<'_>) -> Option<(&str, Sign)> {
     Some(match list(v)? {
-        &[Input::Int(0), Input::Text(name), start] => (name, Sign::Pulse { start: scalar(start)? }),
-        &[Input::Int(1), Input::Text(name), Input::Bool(whole)] => (name, Sign::Shake { whole, start: None }),
-        &[Input::Int(1), Input::Text(name), Input::Bool(whole), start] => (name, Sign::Shake { whole, start: Some(scalar(start)?) }),
-        &[Input::Int(2), Input::Text(name), start] => (name, Sign::Light { start: scalar(start)? }),
-        &[Input::Int(3), Input::Text(name)] => (name, Sign::Dark),
+        &[Input::Int(sign::PULSE), Input::Text(name), start] => (name, Sign::Pulse { start: scalar(start)? }),
+        &[Input::Int(sign::SHAKE), Input::Text(name), Input::Bool(whole)] => (name, Sign::Shake { whole, start: None }),
+        &[Input::Int(sign::SHAKE), Input::Text(name), Input::Bool(whole), start] => (name, Sign::Shake { whole, start: Some(scalar(start)?) }),
+        &[Input::Int(sign::LIGHT), Input::Text(name), start] => (name, Sign::Light { start: scalar(start)? }),
+        &[Input::Int(sign::DARK), Input::Text(name)] => (name, Sign::Dark),
         _ => return None,
     })
 }
@@ -990,8 +990,12 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer 
             Some(super::bytes(|| Some(data)))
         });
     }
+    receive(id, Asked::Packet(data.unwrap_or_default()))
+}
+
+pub(super) fn receive(id: u64, asked: Asked<'_>) -> super::LoomBridgeAnswer {
     super::reply(id, |guard, reason| {
-        packet(data?, |root| {
+        asked.read(|root| {
             let [settings, measurements, context, inputs, replies @ ..] = list(root)? else {
                 return None;
             };
@@ -1051,7 +1055,7 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer 
             }
             for &row in rows {
                 let row = press.unwrap_or(row);
-                if let Some(&[Input::Int(26), target]) = list(row) {
+                if let Some(&[Input::Int(control::ESCAPE), target]) = list(row) {
                     if rows.len() != 1 { return None }
                     let page = &mut guard.as_mut()?.page;
                     let next = match target {
@@ -1065,7 +1069,7 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer 
                     if next.is_some() { events.push(TimedInput { time: surface.now, event: Control::RevealFocus }); }
                     continue;
                 }
-                if let Some(&[Input::Int(19), way]) = list(row) {
+                if let Some(&[Input::Int(control::REVEAL_FOCUS), way]) = list(row) {
                     if rows.len() != 1 {
                         return None;
                     }
@@ -1078,7 +1082,7 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer 
                     continue;
                 }
                 let event = control(row)?;
-                if let Some(&[Input::Int(7), Input::Bool(false)]) = list(row) {
+                if let Some(&[Input::Int(control::CANCEL_PRESS), Input::Bool(false)]) = list(row) {
                     events.push(TimedInput { time: surface.now, event: Control::ForgetScrub });
                 }
                 if let Some(event) = press_handler(event) {
@@ -1090,10 +1094,10 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer 
                 if matches!(event, Control::ClickPress { .. } | Control::Key(_)) && modifiers & SHIFT != 0 {
                     events.push(TimedInput { time: surface.now, event: Control::HoldShift });
                 }
-                if let Some(&[Input::Int(0), .., Input::Bool(jumps)]) = list(row) {
+                if let Some(&[Input::Int(control::PRESS), .., Input::Bool(jumps)]) = list(row) {
                     events.push(TimedInput { time: surface.now, event: if jumps { Control::HoldShift } else { Control::KeepPage } });
                 }
-                if let Some(&[Input::Int(4), _, Input::Bool(true)]) = list(row) {
+                if let Some(&[Input::Int(control::KEY), _, Input::Bool(true)]) = list(row) {
                     events.push(TimedInput { time: surface.now, event: Control::RepeatsKey });
                 }
                 events.push(TimedInput { time: surface.now, event });
@@ -1277,7 +1281,7 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer 
     })
 }
 
-fn field_speech(snapshot: &loom_runtime::page::Snapshot<'_, '_>, node: &loom_runtime::access::AccessNode) -> Option<loom_runtime::controls::field_speech::FieldSpeech> {
+pub(super) fn field_speech(snapshot: &loom_runtime::page::Snapshot<'_, '_>, node: &loom_runtime::access::AccessNode) -> Option<loom_runtime::controls::field_speech::FieldSpeech> {
     use loom_runtime::controls::field_speech::FieldSpeech;
     let field = loom_runtime::access::spoken_field(snapshot.session, snapshot.layout, node).ok()??;
     let identity = snapshot.session.instances().get(node.instance as usize)?.identity;
@@ -1562,6 +1566,10 @@ pub(crate) fn accessibility_action(
     action: u32,
     data: Option<&[u8]>,
 ) -> super::LoomBridgeAnswer {
+    act_on_page(id, revision, row, action, data.map(Asked::Packet))
+}
+
+pub(super) fn act_on_page(id: u64, revision: u64, row: u32, action: u32, data: Option<Asked<'_>>) -> super::LoomBridgeAnswer {
     use loom_runtime::page::AccessAction;
     super::reply(id, |guard, reason| {
         let live = guard.as_mut()?;
@@ -1572,7 +1580,7 @@ pub(crate) fn accessibility_action(
         }
         if matches!(action, 14..=16) {
             let before = live.page.snapshot().ok()?.session.revision();
-            let (series, unchanged, sensitive) = packet(data?, |root| {
+            let (series, unchanged, sensitive) = data?.read(|root| {
                 let args = list(root)?;
                 let [_, Input::Bool(sensitive), ..] = args else { return None };
                 let mut series = SpokenSeries::requested(live, action, row, args);
@@ -1602,7 +1610,7 @@ pub(crate) fn accessibility_action(
             })?;
             if live.metrics.missing { return None; }
             track_editor(live);
-            let unanswered = live.page.take_unhandled_link();
+            let unanswered = if live.calls.is_none() { live.page.take_unhandled_link() } else { None };
             let snap = live.page.snapshot().ok()?;
             super::selection::check(&mut live.selection, &snap, &live.metrics);
             let mut out = frame::Writer(super::state::outcome(live, before, frame::Writer(Vec::new()))?);
@@ -1616,7 +1624,7 @@ pub(crate) fn accessibility_action(
             live.spoken_step = next.map(|series| SpokenStep { read: revision, reached: snap.revision, session: snap.session.revision(), series, sensitive });
             return Some(out.0);
         }
-        let (action, tap) = packet(data?, |root| match (action, list(root)?) {
+        let (action, tap) = data?.read(|root| match (action, list(root)?) {
             (0..=2, &[x, y, wx, wy]) => {
                 let action = match action {
                     0 => AccessAction::Press,
@@ -7863,6 +7871,33 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
         assert_eq!(asked(), 0);
         assert!(crate::free(checker));
         assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_program_checks_only_a_field_of_many_lines_and_hears_when_words_are_known() {
+        install_field_host();
+        let marks = |lines: &str| {
+            let id = hosted(&format!(r#"
+                state name = ""
+                TextField("Name", text: $name){lines}.frame(width: 200, height: 50)
+            "#));
+            let checker = crate::spelling::given(b"SET UTF-8\n", b"1\nhello\n");
+            type_field(id, Typed::Focus(Some(0), None));
+            type_field(id, Typed::Paste("hello wrold "));
+            let mut found = vec![crate::spell_page(id, checker.id, 0, false).unwrap()];
+            while found[found.len() - 1].is_pending {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                found.push(crate::spell_page(id, checker.id, found[found.len() - 1].revision, false).unwrap());
+            }
+            assert!(crate::spell_page(id, 0, 0, false).is_none());
+            type_field(id, Typed::Paste("wrold "));
+            let at_once = crate::spell_page(id, checker.id, found[found.len() - 1].revision, true).unwrap();
+            assert!(crate::free(checker.id));
+            assert!(crate::free(id));
+            [found.iter().any(|found| found.is_changed), at_once.is_changed]
+        };
+        assert_eq!(marks(".lineLimit(3)"), [true; 2]);
+        assert_eq!(marks(""), [false; 2]);
     }
 
     #[test]

@@ -13,11 +13,8 @@ protocol LoomDropReceiver: AnyObject {
     func pageDrop(_ contents: LoomDropContents, phase: String, drag: Drag?) -> Bool?
     func dropContents(_ drag: Drag) -> LoomDropContents
     func dropElement(under drag: Drag, where accepts: (Element) -> Bool) -> Element?
-    func hostDropOperation(_ drag: Drag) -> Operation?
-    func performHostDrop(_ drag: Drag) -> Bool?
     func inputDropOperation(_ drag: Drag) -> Operation?
     func performInputDrop(_ drag: Drag) -> Bool?
-    func endHostDrop()
     func endInputDrop()
     func relayoutDrop()
 }
@@ -26,29 +23,26 @@ extension LoomDropReceiver {
     func pageDrop(_ contents: LoomDropContents, phase: String, drag: Drag?) -> Bool? { nil }
 
     func dropEntered(_ drag: Drag) -> Operation {
-        if let operation = hostDropOperation(drag) ?? inputDropOperation(drag) { return operation }
+        if let operation = inputDropOperation(drag) { return operation }
         endDropSession()
         dropSession = LoomDropSession(dropContents(drag))
         return hoverDrop(drag)
     }
 
     func dropMoved(_ drag: Drag) -> Operation {
-        hostDropOperation(drag) ?? inputDropOperation(drag) ?? hoverDrop(drag)
+        inputDropOperation(drag) ?? hoverDrop(drag)
     }
 
     func dropEnded() {
-        endHostDrop()
         endInputDrop()
         endDropSession()
     }
 
     func dropPrepared(_ drag: Drag) -> Bool {
-        if let operation = hostDropOperation(drag) { return !operation.isEmpty }
         return dropSession != nil || hasDropInput
     }
 
     func dropPerformed(_ drag: Drag) -> Bool {
-        if let handled = performHostDrop(drag) { return handled }
         if let handled = performInputDrop(drag) {
             endInputDrop()
             return handled

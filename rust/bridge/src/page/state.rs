@@ -161,6 +161,7 @@ fn changed_slots(out: &mut frame::Writer, session: &Session<'_>, before: u64) ->
 }
 
 pub(super) fn outcome(live: &mut LivePage, before: u64, mut out: frame::Writer) -> Option<Vec<u8>> {
+    program::hear(live);
     let answered = code::effects(live)?;
     let session = live.page.session();
     out.u32(session.animation_ms())?;
@@ -352,10 +353,14 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
         }
         return Reason::Stale.refused();
     };
-    reply_handle(&handle, |guard, reason| {
+    command(id, &handle, program::Asked::Packet(data))
+}
+
+pub(super) fn command(id: u64, handle: &PageHandle, asked: program::Asked<'_>) -> LoomBridgeAnswer {
+    reply_handle(handle, |guard, reason| {
         let live = guard.as_mut()?;
         let mut restore_missed = false;
-        let result = packet(data, |root| {
+        let result = asked.read(|root| {
             let request = list(root)?;
             let snap = live.page.snapshot().ok()?;
             let session = snap.session;
@@ -944,7 +949,7 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     if shown.layout.asks_for_more() && shown.session.effects().is_empty() {
                         perform(live, surface, &[], &[], Output::Advance)?;
                     }
-                    if live.display_link && super::interaction::mark_field(live).is_none()
+                    if (live.display_link || live.calls.is_some()) && super::interaction::mark_field(live).is_none()
                         && (live.selection.is_none() || live.mark_selection().is_none()) {
                         live.page.mark_text(None, Vec::new());
                     }

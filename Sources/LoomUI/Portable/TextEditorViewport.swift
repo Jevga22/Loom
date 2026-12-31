@@ -28,8 +28,7 @@ extension LoomTextEditor {
 
     func clampScrollOffset() {
         guard bounceTimer == nil else { return }
-        let target = CGFloat(loom_scroll_clamped(scrollOffset, maximumScrollOffset))
-        setScrollOffset(target)
+        setScrollOffset(min(max(0, scrollOffset), maximumScrollOffset))
     }
 
     public func revealCaret() {

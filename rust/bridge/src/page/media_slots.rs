@@ -88,6 +88,10 @@ pub(crate) fn lifted(page: &Snapshot<'_, '_>) -> loom_runtime::hashing::Set<u32>
     lifted
 }
 
+pub(super) fn is_hosted_field(page: &Snapshot<'_, '_>, at: usize) -> bool {
+    page.layout.fields.hosts_text_fields && page.session.instances().get(at).is_some_and(|item| item.kind == Kind::TextField as u8)
+}
+
 pub(super) fn is_slot(page: &Snapshot<'_, '_>, at: usize) -> bool { ancestry(page, at).is_some() }
 
 pub(super) fn visible_playback(page: &mut Page<'_>, players: &[Input<'_>], viewport: Rect, slide: Option<Scroll>, w: &mut Writer) -> Option<()> {
@@ -226,7 +230,7 @@ fn ancestry_within(page: &Snapshot<'_, '_>, at: usize, controls: bool, presented
                 84 if p.value != Value::Null => found.matrices.push(i as u32),
                 250 if p.value != Value::Null => found.tilts = true,
                 81 | 116 if !stays && i != at => found.unsupported |= p.value != Value::Null && number() != Some(1.),
-                73 if !controls && !stays && i != at && p.value != Value::Null => return None,
+                73 if !controls && !is_hosted_field(page, at) && !stays && i != at && p.value != Value::Null => return None,
                 _ => {}
             }
         }
@@ -317,6 +321,7 @@ fn ordered(page: &mut Page<'_>, kinds: &[Input<'_>], controls: bool, shields: bo
     let mut wanted = requested(kinds)?;
     if !controls { wanted[Kind::TextField as usize] = true; }
     let snapshot = page.snapshot().ok()?;
+    let mounts = |at: u32| controls || is_hosted_field(&snapshot, at as usize);
     let mut order: Vec<u32> = snapshot.session.instances().iter().enumerate()
         .filter(|(_, item)| wanted[item.kind as usize]).map(|(at, _)| at as u32).take(2).collect();
     if order.len() > 1 {
@@ -327,9 +332,9 @@ fn ordered(page: &mut Page<'_>, kinds: &[Input<'_>], controls: bool, shields: bo
     }
     order.retain(|&at| shields && snapshot.session.instances()[at as usize].kind == Kind::Media as u8
         || !protected_ancestor(snapshot.session, at as usize));
-    order.retain(|&at| if controls {
+    order.retain(|&at| if mounts(at) {
         snapshot.layout.element(at as usize).is_some_and(|e| !snapshot.layout.is_hidden(e))
-            && ancestry_within(&snapshot, at as usize, true, &[]).is_some()
+            && ancestry_within(&snapshot, at as usize, controls, &[]).is_some()
     } else { !skip(&snapshot, at as usize) });
     order.retain(|&at| {
         let keep = controls && page.snapshot().is_ok_and(|s| s.session.instances()[at as usize].kind == Kind::Media as u8);
@@ -856,7 +861,7 @@ fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, apart: bool, s
     let item = page.snapshot().ok()?.session.instances().get(at)?;
     let id = item.identity.0;
     w.byte(item.kind)?; w.put(&id.to_le_bytes())?;
-    if !controls && item.kind == Kind::TextField as u8 { return Some(None) }
+    if !controls && item.kind == Kind::TextField as u8 && !is_hosted_field(&page.snapshot().ok()?, at) { return Some(None) }
     let mut found = ancestry_within(&page.snapshot().ok()?, at, controls, presented)?;
     let is_media = item.kind == Kind::Media as u8;
     let media = controls && is_media;
@@ -1850,6 +1855,35 @@ fn a_view_of_the_host_stands_inside_its_padding() {
         assert!(sent.windows(32).any(|bytes| bytes == place), "{kind:?}");
     }
     assert!(crate::free(id));
+}
+
+#[test]
+fn a_page_that_hosts_its_fields_sends_them_like_media() {
+    use super::{Output, PageHandle, find, motion_tests::test_page, perform, queries};
+    for (view, is_secret) in [(r#"Media("m")"#, false), (r#"TextField("Note").rich(["entities": []])"#, false), (r#"TextField("Note").secretField("auth.password")"#, true)] {
+        let id = test_page(&format!(r#"ZStack(alignment: .topLeading) {{
+            ScrollView {{ {view}.frame(width: 80, height: 90) }}.frame(width: 80, height: 40).margin(leading: 20, top: 30)
+        }}.fillWidth().fillHeight()"#));
+        for hosts in [false, true, false] {
+            let handle = find::<PageHandle>(id).unwrap();
+            {
+                let mut guard = handle.lock().unwrap();
+                let live = guard.as_mut().unwrap();
+                let mut surface = live.surface;
+                surface.fields.hosts_text_fields = hosts;
+                perform(live, surface, &[], &[], Output::Advance).unwrap();
+            }
+            let sent = queries::query(id, &[Input::Text("mediaSlots"), Input::List(&[Input::Int(Kind::Media as i64)]), Input::Int(0), Input::Bool(false)]).unwrap();
+            let is_mounted = !is_secret && (hosts || view.starts_with("Media"));
+            assert_eq!(sent[8..12], u32::from(!is_secret).to_le_bytes(), "{view} {hosts}");
+            assert_eq!(sent.len() > 33, is_mounted, "{view} {hosts}");
+            if !is_mounted { continue }
+            assert_eq!(sent[45..77], [20f64, 30., 80., 90.].map(f64::to_le_bytes).concat(), "{view}");
+            let window = [20f64, 30., 80., 40.].map(f64::to_le_bytes).concat();
+            assert_eq!(sent[77..].windows(32).filter(|part| *part == window).count(), 1, "{view}");
+        }
+        assert!(crate::free(id));
+    }
 }
 
 #[test]

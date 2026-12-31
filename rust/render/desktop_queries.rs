@@ -22,6 +22,14 @@ const KERN: u16 = 271;
 pub(crate) fn answer_pages() {
     loom_bridge::set_dictionary(super::desktop_field::words);
     loom_bridge::set_page_texts(super::desktop_measure::page_text, super::desktop_measure::page_title);
+    loom_bridge::set_page_pictures(super::desktop_measure::page_picture, super::desktop_measure::page_icon);
+    loom_bridge::set_page_spots(loom_bridge::PageSpots {
+        shown: super::desktop_measure::page_shown,
+        press: super::desktop_measure::page_press,
+        links: super::desktop_measure::page_links,
+        field: super::desktop_measure::page_field,
+        field_baseline: super::desktop_measure::page_field_baseline,
+    });
     loom_bridge::set_text_queries(|query| {
         let borrowed = text::loom_ink_begin();
         let facts = answer(query);

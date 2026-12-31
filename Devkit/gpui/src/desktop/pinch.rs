@@ -53,6 +53,10 @@ pub fn loom_host_on_pinch(change: extern "C" fn(bool, u32, f32, f32, f32)) {
     HOOK.set(Some(change));
 }
 
+pub(super) fn forget() {
+    HOOK.take();
+}
+
 #[cfg(all(test, feature = "capture"))]
 mod tests {
     use super::*;

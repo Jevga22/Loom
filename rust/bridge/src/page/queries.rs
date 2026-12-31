@@ -977,7 +977,8 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let layout = snapshot.layout;
             let root = layout.element(at as usize)?;
             let slots = snapshot.session.instances().iter().enumerate().filter(|(i, item)| {
-                item.kind == Kind::Media as u8 && layout.element(*i).is_some_and(|e| e == root || layout.is_inside(e, root))
+                (item.kind == Kind::Media as u8 || super::media_slots::is_hosted_field(&snapshot, *i))
+                    && layout.element(*i).is_some_and(|e| e == root || layout.is_inside(e, root))
             });
             for (_, item) in slots { w.u64(item.identity.0)?; }
         }

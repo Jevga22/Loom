@@ -3,7 +3,7 @@ import Foundation
 
 package enum LoomGlyphCaretRules {
     static func isPlain(_ unit: UInt16) -> Bool {
-        loom_glyph_plain(unit)
+        (0x20...0x7E).contains(unit) || (0xA0...0xAC).contains(unit) || (0xAE...0x2FF).contains(unit) || (0x400...0x481).contains(unit) || (0x2010...0x2027).contains(unit)
     }
 
     package static func keepsGlyphs(recoloredAt borders: [Int], in text: String) -> Bool {

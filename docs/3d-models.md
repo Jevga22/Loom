@@ -60,7 +60,7 @@ model in the page's Rust library (shared, cached) ──▶ player (per node) �
 
 Model names are 1–200 bytes. Below app trust, a view without a `models` source resolves no models.
 
-Without `LoomView`, set `Options.models` in LoomDesktop. The [desktop CLI](../Devkit/desktop/README.md) accepts `--models` with a JSON map of names to payload files. A source resolves names within its own scope. If it has no entry, that model stays absent even if an app registered the same name globally.
+The [desktop CLI](../Devkit/desktop/README.md) accepts `--models` with a JSON map of names to payload files. A source resolves names within its own scope. If it has no entry, that model stays absent even if an app registered the same name globally.
 
 ## Payload format (`LoomModelPayload`)
 

@@ -897,10 +897,6 @@ pub fn align_bounce(distance: f64, scale: f64) -> f64 {
         distance
     }
 }
-pub fn slide_adopt(offset: f64, overscroll: f64, vertical: bool) -> f64 {
-    let includes_pull = cfg!(any(target_os = "linux", target_os = "windows"));
-    if vertical && !includes_pull { offset + overscroll } else { offset }
-}
 #[cfg(test)]
 mod slide_tests {
     use super::*;
@@ -913,26 +909,9 @@ mod slide_tests {
         let step = Slide::step(-1.25, false, false, true, -0.1, 2.);
         assert_eq!((step.action, step.distance), (1, -1.5));
     }
-
-    #[test]
-    fn a_pull_is_adopted_once_where_the_page_holds_it() {
-        let pulled = [0., -40., -60., -20., 0., 30.];
-        let adopted: Vec<f64> = pulled
-            .iter()
-            .scan(0_f64, |place, &offset| {
-                *place = slide_adopt(offset, place.min(0.), true);
-                Some(*place)
-            })
-            .collect();
-        if cfg!(any(target_os = "linux", target_os = "windows")) {
-            assert_eq!(adopted, pulled);
-        } else {
-            assert_eq!(slide_adopt(10., -4., true), 6.);
-        }
-        assert_eq!(slide_adopt(10., -4., false), 10.);
-    }
 }
 
+#[cfg(test)]
 #[repr(C)]
 #[derive(Default)]
 pub struct LiveFlight {
@@ -940,6 +919,7 @@ pub struct LiveFlight {
     pub(crate) remaining: f64,
     active: bool,
 }
+#[cfg(test)]
 pub fn displayed(old: f64, residual: f64, start: f64, duration: f64, now: f64) -> LiveFlight {
     let remaining = NavigationPlan::remaining(Some(start + duration), now, 0.);
     let active = remaining > 0. && residual.is_finite();
@@ -1131,48 +1111,6 @@ fn path_tracks_keep_plateau_edges_and_rebase_the_scale() {
     assert!(path_at(&[0.; 10], 5.).is_none());
 }
 
-pub fn live_event(
-    phase: u8,
-    vertical: bool,
-    follows: bool,
-    current: bool,
-    offset: f64,
-    previous: f64,
-) -> u8 {
-    if !vertical {
-        return 0;
-    }
-    match phase {
-        1 if follows => 1,
-        2 if follows && current && previous != offset => 2,
-        3 if current => 3,
-        _ => 0,
-    }
-}
-
-#[test]
-fn live_events_follow_only_the_claimed_vertical_list() {
-    let event = |phase, current, offset| live_event(phase, true, true, current, offset, 20.);
-    assert_eq!(event(1, false, 20.), 1);
-    assert_eq!(event(2, true, 20.), 0);
-    assert_eq!(event(2, true, 21.), 2);
-    assert_eq!(event(2, false, 21.), 0);
-    assert_eq!(event(3, false, 21.), 0);
-    assert_eq!(event(3, true, 21.), 3);
-    assert_eq!(live_event(1, false, true, true, 0., 0.), 0);
-    assert_eq!(live_event(1, true, false, true, 0., 0.), 0);
-}
-
-#[test]
-fn the_current_scroll_ends_even_after_the_last_observer_leaves() {
-    let removed = |phase, current| live_event(phase, true, false, current, 21., 20.);
-    assert_eq!(removed(1, false), 0);
-    assert_eq!(removed(2, true), 0);
-    assert_eq!(removed(3, false), 0);
-    assert_eq!(removed(3, true), 3);
-    assert_eq!(live_event(3, false, false, true, 21., 20.), 0);
-}
-
 use loom_runtime::{controls::segments_wheel::WheelEvent, identity::InstanceId};
 
 #[repr(C)]
@@ -1361,19 +1299,11 @@ impl PagingFrame {
     }
 }
 
+#[cfg(test)]
 #[repr(C)]
 pub struct PagingTravel {
     offset: f64,
     neighbor: i64,
-}
-
-impl PagingTravel {
-    pub fn rest(offset: f64) -> Self {
-        Self {
-            offset,
-            neighbor: -1,
-        }
-    }
 }
 
 #[repr(C)]
@@ -1436,6 +1366,7 @@ pub fn paging_handle(
     .unwrap_or_default()
 }
 
+#[cfg(test)]
 pub fn paging_offset(
     current: f64,
     delta: f64,

@@ -65,11 +65,10 @@ final class TokenList {
         return tokens.indices.filter { removed.contains(tokens[$0].part) }
     }
 
-    private func scroll(_ e: Element, to y: CGFloat = 0) -> LoomChipScroll {
-        loom_chip_scroll(height, e.style.padding.vertical, e.style.padding.top, e.frame.height, e.scrollOffset.y, y)
+    func origin(_ e: Element) -> CGPoint {
+        let overflow = CGFloat.maximum(height + e.style.padding.vertical - e.frame.height, 0)
+        return CGPoint(x: e.style.padding.leading, y: e.style.padding.top - min(max(e.scrollOffset.y, 0), overflow))
     }
-
-    func origin(_ e: Element) -> CGPoint { CGPoint(x: e.style.padding.leading, y: scroll(e).origin) }
 
     func area(_ e: Element) -> CGRect {
         let origin = origin(e)

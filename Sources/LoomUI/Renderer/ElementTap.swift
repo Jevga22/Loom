@@ -39,19 +39,4 @@ extension Screen {
         }
         return placement.apply(p)
     }
-
-    public func fill(_ id: String, _ text: String) -> Bool {
-        wakeForReading()
-        guard let found = runtime.root.descendant(id: id), Field.takes(found), !found.style.disabled else { return false }
-        return runtime.write(.string(found.style.text + text), to: found)
-    }
-
-    public func scrollFirst(by distance: Double) {
-        wakeForReading()
-        var found: Element?
-        runtime.root.forEachDescendant { if found == nil, $0.kind.isScroll { found = $0 } }
-        guard let found, found.kind == .scroll else { return }
-        found.scrollOffset.y = min(found.maxScrollOffset, max(0, found.scrollOffset.y + CGFloat(distance)))
-        found.invalidateLayout()
-    }
 }

@@ -6801,7 +6801,7 @@ fn a_glass_wave_out_of_sight_asks_for_no_frames_and_a_new_one_starts_over() {
             let Some(scene) = snap.display.drawing() else { return (None, false) };
             let shape = scene.commands.iter().find_map(|c| scene.wave(c.instance))
                 .map(|wave| wave.crests.iter().map(|crest| format!("{:?}", crest.arcs)).collect::<Vec<_>>());
-            (shape, scene.wake.is_some())
+            (shape, scene.frame_wake().is_some())
         })
     };
     let wave = "GlassWave(level: 0.5, seed: 5).frame(width: 80, height: 70)";
@@ -6846,7 +6846,7 @@ ZStack {{ GlassWave(level: 0.5, seed: 5, {arguments}).color("#00f").frame(width:
             let snap = page.step(events, &[], Surface { now, ..start }, &mut Room).unwrap();
             let scene = snap.display.drawing().unwrap();
             let wave = scene.commands.iter().find_map(|c| scene.wave(c.instance));
-            seen.push((wave.map(|wave| wave.colors), scene.wake.is_some()));
+            seen.push((wave.map(|wave| wave.colors), scene.frame_wake().is_some()));
         }
         seen
     };

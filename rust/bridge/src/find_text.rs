@@ -80,18 +80,6 @@ pub fn selection_band(baseline: f64, height: f64, descent: f64, leading: f64) ->
     let (y, height) = selection_shape::band(baseline, height, descent - leading);
     ControlRect { y, height, ..ControlRect::default() }
 }
-
-pub fn menu_kind(text: bool, hidden: bool, local: bool, parent: bool, selectable: bool) -> u8 {
-    if !text || hidden {
-        0
-    } else if local || parent {
-        1
-    } else if selectable {
-        2
-    } else {
-        0
-    }
-}
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Line {

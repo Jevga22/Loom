@@ -55,6 +55,20 @@ final class TextDragTests: DesktopTextTestCase {
         screen.frame(size, scale: 1, time: 0)
     }
 
+    func testTheAppsOwnDragDropsOnItsViewAndScrollsAListWhileItRests() throws {
+        let screen = try open("""
+        ScrollView { VStack(spacing: 0) { for i in range(20) key i { Rect().frame(height: 40).dropKinds("app").onDrop { note = text } } } }
+            .frame(height: 100).id("list")
+        """)
+        screen.frame(size, scale: 1, time: 0)
+        let list = try element(screen, "list"), edge = screen.window(list).apply(CGPoint(x: 20, y: 95))
+        screen.dragApp("token", to: edge, lands: false)
+        for time in [0.4, 0.5, 0.6] { screen.frame(size, scale: 1, time: time) }
+        XCTAssertGreaterThan(try element(screen, "list").scrollOffset.y, 0)
+        XCTAssertTrue(screen.dragApp("token", to: edge, lands: true))
+        XCTAssertEqual(screen.runtime.value(of: "note"), .string("token"))
+    }
+
     func testSelectedTextMovesWithinItsFieldAsOneUndoStep() throws {
         for options in ["", ".lineLimit(4)"] {
             let (screen, field) = try note(options)

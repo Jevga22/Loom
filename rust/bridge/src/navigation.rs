@@ -20,7 +20,6 @@ impl From<Route> for PageMetrics {
 fn optional(n: f64) -> Option<f64> {
     (!n.is_nan()).then_some(n)
 }
-pub use loom_runtime::layout::request::center;
 
 use loom_motion::pages::{Direction, Scroll};
 

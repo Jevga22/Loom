@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 
 package struct LoomElementRow {
@@ -201,6 +200,7 @@ extension Element {
         return { [unowned self] in (storedStyle, parent) = (style, above); invalidateLayout() }
     }
 
+    package var styleCopy: Style { storedStyle }
     package func moveSlot(_ rect: CGRect, under above: Element?) { adoptSlot(rect, under: above); styleStamp &+= 1 }
     package func adoptSlot(_ rect: CGRect, under above: Element?) { frame = rect; rendered = true; parent = above }
 
@@ -214,7 +214,7 @@ extension Element {
     package func adoptRustScroll(content: CGSize, size: CGSize, offset: CGPoint, lead: CGFloat = 0, preservingOverscroll: Bool = true) -> (moved: Bool, resized: Bool) {
         let bounce = preservingOverscroll && kind == .scroll ? overscroll : 0, old = (scrollOffset, contentSize)
         rendered = true; frame.size = size; contentSize = content; contentLead = lead
-        scrollOffset = CGPoint(x: offset.x, y: loom_slide_adopt(offset.y, bounce, kind == .scroll))
+        scrollOffset = CGPoint(x: offset.x, y: kind == .scroll && LoomSystem.current == .mac ? offset.y + bounce : offset.y)
         if kind == .scroll { sticksToBottom = isAtBottom }; return (scrollOffset != old.0, contentSize != old.1)
     }
 }
