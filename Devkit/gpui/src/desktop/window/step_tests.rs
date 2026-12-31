@@ -5553,7 +5553,7 @@ fn sparks_in_a_rounded_view_move_without_the_page_and_match_full_frames() {
     assert!(report.is_empty(), "\n{report}");
 }
 
-const LEAVES_WHILE_IT_PLAYS: [&str; 11] = [
+const LEAVES_WHILE_IT_PLAYS: [&str; 12] = [
     r##"state n = 0
     ZStack { if n == 0 { Spinner().color("#ffffff").frame(width: 40, height: 40).transition("|fade/0.4/linear") } }"##,
     r##"state n = 0
@@ -5596,6 +5596,9 @@ const LEAVES_WHILE_IT_PLAYS: [&str; 11] = [
     r##"state n = 0
     ZStack { if n == 0 { ZStack { Rect().fill("#ffffff").frame(width: 110, height: 70) Rect().particles(image: "star", scale: 0.3, scaleRange: 0.2, colors: ["#0000ff", "#0000ff"], shape: "circle", mode: "surface", birthRate: 40, lifetime: 1, velocity: 12, emissionRange: 360).frame(width: 20, height: 10) }
         .frame(width: 110, height: 70).cornerRadius(16).clip().transition("|fade/0.4/linear") } }"##,
+    r##"state n = 0
+    ZStack { if n == 0 { Chart(type: .line, x: [1, 2, 3, 4], series: [["id": "a", "name": "A", "values": [1, 4, 2, 5]]], loading: true)
+        .frame(width: 100, height: 80).transition("|fade/0.4/linear") } }"##,
 ];
 
 #[test]
@@ -5866,6 +5869,54 @@ fn the_waves_of_a_voice_move_without_the_page_and_match_full_frames() {
         for (step, (alone, whole)) in steps.into_iter().zip(alone.iter().zip(&whole)) {
             let wrong = alone.iter().zip(whole).filter(|&(&a, &b)| a.abs_diff(b) > 1).count();
             assert_eq!(wrong, 0, "step {step}, scale {scale}, {document}");
+        }
+    }
+}
+
+const LOADING_CHARTS: [&str; 4] = [
+    r##"Chart(type: .line, x: [1, 2, 3, 4], series: [["id": "a", "name": "A", "values": [1, 4, 2, 5]]], loading: true).frame(width: 104, height: 84)"##,
+    r##"ZStack(alignment: .topLeading) {
+        Chart(type: .line, x: [1, 2, 3, 4], series: [["id": "a", "name": "A", "values": [1, 4, 2, 5]]], loading: true)
+            .frame(width: 90, height: 80).margin(leading: 6.3, top: 2.7)
+        Rect().fill("#20a040").frame(width: 12, height: 12)
+    }.frame(width: 104, height: 84)"##,
+    r##"ZStack(alignment: .topLeading) {
+        Chart(type: .line, x: [1, 2, 3, 4], series: [["id": "a", "name": "A", "values": [1, 4, 2, 5]]], loading: true)
+            .frame(width: 100, height: 80)
+    }.frame(width: 100, height: 80).background("#ffffff").cornerRadius(30).clip()"##,
+    r##"state n = 0
+    ZStack { if n == 0 { ZStack(alignment: .topLeading) {
+        Chart(type: .line, x: [1, 2, 3, 4], series: [["id": "a", "name": "A", "values": [1, 4, 2, 5]]], loading: true)
+            .frame(width: 100, height: 80)
+    }.frame(width: 100, height: 80).background("#1c2733").cornerRadius(30).clip().transition("|fade/1/linear") } }"##,
+];
+
+#[test]
+fn the_light_of_a_loading_chart_moves_without_the_page_and_matches_full_frames() {
+    let _guard = exclusive();
+    crate::desktop::text::tests::install_bundled();
+    let steps = [2, 3, 20, 33, 47, 61, 79, 81, 82, 200];
+    for (document, scale) in LOADING_CHARTS.into_iter().flat_map(|document| [(document, 1.), (document, 1.5), (document, 2.)]) {
+        for is_dark in [false, true] {
+            let shown = |refuses: bool| {
+                REFUSES.set(refuses);
+                let mut stand = PageStand::new(Page { open: open_words, document, is_dark, at: [7.5, 3., 1., 1.], ..PAGE }, scale);
+                stand.0.pass(moment(1));
+                let before = ADVANCED.get();
+                let shown = steps.map(|step| {
+                    stand.0.pass(moment(step));
+                    stand.0.pixels()
+                });
+                REFUSES.set(false);
+                (shown, ADVANCED.get() - before)
+            };
+            let ((alone, none), (whole, all)) = (shown(false), shown(true));
+            assert_eq!((none, all), (0, steps.len() as u32), "scale {scale}, dark {is_dark}, {document}");
+            assert!(alone.windows(2).any(|pair| pair[0] != pair[1]), "scale {scale}, dark {is_dark}, {document}");
+            for (step, (alone, whole)) in steps.into_iter().zip(alone.iter().zip(&whole)) {
+                let worst = alone.iter().zip(whole).map(|(&a, &b)| a.abs_diff(b)).max().unwrap_or_default();
+                assert!(worst <= 1, "{worst} at step {step}, scale {scale}, dark {is_dark}, {document}");
+            }
         }
     }
 }

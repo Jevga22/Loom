@@ -186,6 +186,7 @@ impl ParticleStep {
             Played::Scene(drawing::Playing::Line(line)) => line.track,
             Played::Scene(drawing::Playing::Voice(voice)) => voice.reach,
             Played::Scene(drawing::Playing::Wave(wave)) => wave.frame,
+            Played::Scene(drawing::Playing::Chart(chart)) => chart.reach,
             Played::Sweep(sweep, _) => sweep.area,
             Played::Lit(.., area) => return *area,
         };
@@ -285,6 +286,16 @@ impl ParticleStep {
             Played::Scene(drawing::Playing::Leaf(leaf)) => (leaf.sample(time - self.start), leaf.shade.as_ref()),
             Played::Scene(drawing::Playing::Line(line)) => (Some(line.sample(time - self.start)), None),
             Played::Scene(drawing::Playing::Voice(voice)) => return self.voice(voice, batch, canvas, time),
+            Played::Scene(drawing::Playing::Chart(chart)) => {
+                let mut drawn = Ok(());
+                let scale = stage(|s| f64::from(s.scale));
+                let wait = chart.sample(time - self.start, |shell, stops| {
+                    let between = self.between && loom_render::clip::off_grid(canvas.t.bounds(shell.frame), scale);
+                    let shown = shade(batch, canvas, shell, between, GradientShape::Linear { angle: 90. }, stops);
+                    drawn = std::mem::replace(&mut drawn, Ok(())).and(shown);
+                });
+                return drawn.map(|()| wait);
+            }
             Played::Scene(drawing::Playing::Wave(wave)) => {
                 let (sample, wait) = wave.sample(time - self.start);
                 return glass_wave::draw(batch, canvas, wave.frame, &sample).map(|()| wait);
@@ -1359,7 +1370,7 @@ impl Painter<'_> {
                 let between = match playing {
                     drawing::Playing::Particles(_) => false,
                     drawing::Playing::Shimmer(shimmer) => self.between(command.element, shimmer.shell().frame, canvas),
-                    drawing::Playing::Leaf(_) | drawing::Playing::Line(_) | drawing::Playing::Voice(_) => self.is_between(command.element, canvas),
+                    drawing::Playing::Leaf(_) | drawing::Playing::Line(_) | drawing::Playing::Voice(_) | drawing::Playing::Chart(_) => self.is_between(command.element, canvas),
                     drawing::Playing::Wave(wave) => self.between(command.element, wave.frame, canvas),
                 };
                 let separate = end <= range_end && (canvas.alpha == 1. || matches!(playing, drawing::Playing::Shimmer(_))) && !canvas.mixing && canvas.t.straight()
@@ -1369,6 +1380,7 @@ impl Painter<'_> {
                         drawing::Playing::Leaf(leaf) => canvas.refused.is_none()
                             && (!between && matches!(leaf.step, Step::Fill { .. } | Step::Shade { .. }) || uncut(leaf.reach())),
                         drawing::Playing::Line(line) => canvas.refused.is_none() && (!between || uncut(line.track)),
+                        drawing::Playing::Chart(chart) => canvas.refused.is_none() && (!between || uncut(chart.reach)),
                         drawing::Playing::Voice(voice) => canvas.refused.is_none() && uncut(voice.reach),
                         drawing::Playing::Wave(wave) => canvas.refused.is_none() && !between && uncut(wave.frame),
                     } && batch.blend.is_none()
@@ -1390,7 +1402,7 @@ impl Painter<'_> {
                     let outline = outline.map(|t| [t.tx - canvas.t.tx, t.ty - canvas.t.ty]);
                     let mut draw = ParticleStep { playing: Played::Scene(playing.clone()), start, canvas, asset, between, clips, outline };
                     let wait = match playing {
-                        drawing::Playing::Particles(_) | drawing::Playing::Voice(_) | drawing::Playing::Wave(_) => {
+                        drawing::Playing::Particles(_) | drawing::Playing::Voice(_) | drawing::Playing::Wave(_) | drawing::Playing::Chart(_) => {
                             for i in at..end {
                                 self.step(batch, i, scene.commands[i].step, canvas)?;
                             }

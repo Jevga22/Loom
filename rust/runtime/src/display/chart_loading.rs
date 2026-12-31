@@ -1,6 +1,7 @@
 use super::{
     motion::FRAME,
-    scene::{GradientShape, Pen, SceneGradient, Shell, Step},
+    scene::{GradientShape, Pen, Playing, SceneGradient, Shell, Step},
+    theme::Rgba,
 };
 use crate::{
     layout::{
@@ -9,6 +10,7 @@ use crate::{
     },
     model::{Frame, TableRange},
 };
+use std::sync::Arc;
 
 pub(crate) fn measure(host: &mut impl TextHost) -> [f64; 8] {
     let mut sizes = [0.; 8];
@@ -128,6 +130,38 @@ fn stop(at: f64, from: f64, to: f64, width: f64, phase: f64, dark: bool) -> (f64
     )
 }
 
+pub struct ChartLight {
+    bones: Vec<(Shell, [f64; 2])>,
+    pub reach: Frame,
+    width: f64,
+    is_dark: bool,
+    now: f64,
+}
+
+impl ChartLight {
+    pub fn sample(&self, elapsed: f64, mut draw: impl FnMut(Shell, &[(f64, Rgba)])) -> f64 {
+        let phase = phase(Some(self.now + elapsed));
+        let mut stops = Vec::with_capacity(5);
+        for &(shell, span) in &self.bones {
+            stops.clear();
+            light(span, self.width, phase, self.is_dark, &mut stops);
+            draw(shell, &stops);
+        }
+        FRAME
+    }
+}
+
+fn light([from, to]: [f64; 2], width: f64, phase: f64, dark: bool, stops: &mut Vec<(f64, Rgba)>) {
+    let point = |at| stop(at, from, to, width, phase, dark);
+    stops.push(point(from));
+    for bend in [phase - 0.5, phase, phase + 0.5] {
+        if bend > from && bend < to {
+            stops.push(point(bend));
+        }
+    }
+    stops.push(point(to));
+}
+
 pub(super) fn draw(
     frame: Frame,
     legend: &Legend,
@@ -139,7 +173,9 @@ pub(super) fn draw(
     if !(frame.width > 1. && frame.height > 1.) {
         return;
     }
-    let phase = phase(time);
+    let (first, phase) = (pen.reached(), phase(time));
+    let mut bones = Vec::new();
+    let mut reach = frame;
     shapes(frame.width, legend, sizes, |mut rect, radius| {
         let from = rect.x / frame.width;
         let to = (rect.x + rect.width) / frame.width;
@@ -150,14 +186,7 @@ pub(super) fn draw(
         let Ok(start) = u32::try_from(stops.len()) else {
             return;
         };
-        let point = |at| stop(at, from, to, frame.width, phase, dark);
-        stops.push(point(from));
-        for bend in [phase - 0.5, phase, phase + 0.5] {
-            if bend > from && bend < to {
-                stops.push(point(bend));
-            }
-        }
-        stops.push(point(to));
+        light([from, to], frame.width, phase, dark, stops);
         let count = (stops.len() - start as usize) as u32;
         let gradient = pen.shade(SceneGradient {
             shape: GradientShape::Linear { angle: 90. },
@@ -172,10 +201,13 @@ pub(super) fn draw(
             smooth: false,
         };
         pen.put(Step::Shade { shell, gradient });
+        reach.width = reach.width.max(rect.x + rect.width - reach.x);
+        reach.height = reach.height.max(rect.y + rect.height - reach.y);
+        bones.push((shell, [from, to]));
     });
-    if time.is_some() {
-        pen.endless(FRAME);
-    }
+    let Some(now) = time.filter(|_| !pen.native_cycle()) else { return };
+    let playing = ChartLight { bones, reach, width: frame.width, is_dark: dark, now };
+    pen.plays(first, (None, [frame.x, frame.y]), Playing::Chart(Arc::new(playing)), FRAME);
 }
 
 #[test]

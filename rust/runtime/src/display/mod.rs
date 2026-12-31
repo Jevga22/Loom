@@ -97,6 +97,7 @@ pub(crate) use row_moves::RowMoves;
 mod row_slides;
 pub use row_slides::RowSlide;
 pub use motion::{ExitColor, ExitSlides, FadeTurn, Slid, SlidEdge, SlidSides, Uneven};
+pub use chart_loading::ChartLight;
 pub use glass_wave::WaveLoop;
 pub use voice_blob::{LeavingWave, VoiceBand, VoiceLoop, VoicePlayback};
 mod keyframes;

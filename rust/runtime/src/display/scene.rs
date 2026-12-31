@@ -129,6 +129,7 @@ pub enum Playing {
     Voice(Arc<super::VoiceLoop>),
     Wave(Arc<super::WaveLoop>),
     Line(Arc<super::LineLoop>),
+    Chart(Arc<super::ChartLight>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
