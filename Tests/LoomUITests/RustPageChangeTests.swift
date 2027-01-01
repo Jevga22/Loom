@@ -1384,13 +1384,13 @@ final class RustPageChangeTests: XCTestCase {
         for (first, before) in steps { for (second, after) in steps { for (third, last) in steps {
             let split = LoomSplit(frame: CGRect(x: 0, y: 0, width: 900, height: 500)), window = makeWindow(split.view)
             window.orderFrontRegardless(); windows.append(window)
-            split.setProportion(LoomSplitProportion(min: 300, max: 2000), state: .dual)
+            split.setRange(min: 300, max: 2000, state: .dual)
             let list = SplitTestPane(), chat = SplitTestPane(), folders = SplitTestPane()
-            split.add(pane: list, proportion: LoomSplitProportion(min: 300, max: 300))
-            split.add(pane: chat, proportion: LoomSplitProportion(min: 380, max: 2000))
+            split.insert(pane: list, min: 300, max: 300)
+            split.insert(pane: chat, min: 380, max: 2000)
             split.layout(); flush(split.view); before(split.view)
-            split.insert(pane: folders, proportion: LoomSplitProportion(min: 90, max: 90), at: 0)
-            split.setSidebarAccessory(pane: folders, side: .leading, width: 90, collapsedWidth: 90)
+            split.insert(pane: folders, min: 90, max: 90, at: 0)
+            split.setSidebarAccessory(pane: folders, trails: false, width: 90, collapsedWidth: 90)
             after(split.view); split.layout(); last(split.view); flush(split.view)
             for pane in [folders, list, chat] { XCTAssertTrue(pane.splitPaneView.superview === split.view, "\(first) \(second) \(third) \(pane === folders ? "folders" : pane === list ? "list" : "chat")") }
             XCTAssertEqual(folders.splitPaneView.frame.width, 90, "\(first) \(second) \(third)")

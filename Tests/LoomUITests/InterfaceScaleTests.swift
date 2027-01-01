@@ -235,7 +235,7 @@ final class InterfaceScaleTests: XCTestCase {
         let root = try XCTUnwrap(window.contentView)
         let split = LoomSplit(frame: root.bounds)
         split.collapseToSingle = true
-        split.setProportion(LoomSplitProportion(min: 650, max: 1250), state: .dual)
+        split.setRange(min: 650, max: 1250, state: .dual)
         root.addSubview(split.view)
         split.layout()
         let original = window.frame
