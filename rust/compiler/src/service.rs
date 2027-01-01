@@ -129,26 +129,45 @@ pub fn module(ask: Ask, path: &str, importer: Option<&str>) -> Result<(ModuleSou
     Ok((source, payload))
 }
 
+type Kept<T> = RefCell<Vec<(String, Rc<T>)>>;
+
 thread_local! {
-    static PRELUDES: RefCell<Vec<(String, Rc<Prelude>)>> = const { RefCell::new(Vec::new()) };
+    static PRELUDES: Kept<Prelude> = const { RefCell::new(Vec::new()) };
+    static LIBRARIES: Kept<Libraries> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn prelude(source: &str) -> Result<Rc<Prelude>, CompileError> {
-    PRELUDES.with_borrow_mut(|cache| {
+fn kept<T>(
+    cache: &'static std::thread::LocalKey<Kept<T>>,
+    source: &str,
+    limit: usize,
+    parse: impl FnOnce(&str) -> Result<T, CompileError>,
+) -> Result<Rc<T>, CompileError> {
+    cache.with_borrow_mut(|cache| {
         if let Some(i) = cache.iter().position(|(text, _)| text == source) {
             let item = cache.remove(i);
             let found = item.1.clone();
             cache.push(item);
             return Ok(found);
         }
-        let ready = Rc::new(Prelude::parse(source)?);
+        let ready = Rc::new(parse(source)?);
         if source.len() <= 2 << 20 {
-            if cache.len() == 2 {
+            if cache.len() == limit {
                 cache.remove(0);
             }
             cache.push((source.to_owned(), ready.clone()));
         }
         Ok(ready)
+    })
+}
+
+pub fn prelude(source: &str) -> Result<Rc<Prelude>, CompileError> {
+    kept(&PRELUDES, source, 2, Prelude::parse)
+}
+
+fn attached_libraries(source: &str) -> Result<Rc<Libraries>, CompileError> {
+    kept(&LIBRARIES, source, 4, |source| {
+        let data = json::read(source.as_bytes(), 1 << 20, 16, true);
+        libraries(Some(&data.ok_or_else(|| CompileError::new("invalid libraries", 1, 1))?))
     })
 }
 
@@ -169,7 +188,13 @@ struct Output {
 }
 
 impl Output {
-    fn run(&mut self, request: &Record, ask: Ask, host: FixtureHost) -> Result<(), CompileError> {
+    fn run(
+        &mut self,
+        request: &Record,
+        attached: Option<(&str, &str)>,
+        ask: Ask,
+        host: FixtureHost,
+    ) -> Result<(), CompileError> {
         let text = |name| request.get(name).and_then(Value::as_str);
         let flag = |name| matches!(request.get(name), Some(Value::Bool(true)));
         let input = || CompileError::new("invalid compiler request", 1, 1);
@@ -317,8 +342,11 @@ impl Output {
             "app" => Trust::App,
             _ => return Err(input()),
         };
-        let libraries = libraries(request.get("libraries"))?;
-        let prelude = text("prelude").map(prelude).transpose()?;
+        let (libraries, shared) = match attached {
+            Some((list, shared)) => (attached_libraries(list)?, flag("prelude").then_some(shared)),
+            None => (Rc::new(libraries(request.get("libraries"))?), text("prelude")),
+        };
+        let prelude = shared.map(prelude).transpose()?;
         let set = |name| {
             request
                 .get(name)
@@ -404,9 +432,13 @@ pub fn request_with_fixture_host(input: &[u8], ask: Ask, host: FixtureHost) -> O
 }
 
 fn respond(input: &[u8], ask: Ask, host: FixtureHost) -> Option<Vec<u8>> {
-    let data = json::read(input, 1 << 20, 16, true)?;
+    let (head, attached) = match input.iter().position(|&b| b == b'\n') {
+        Some(end) => (&input[..end], Some(std::str::from_utf8(&input[end + 1..]).ok()?.split_once('\n')?)),
+        None => (input, None),
+    };
+    let data = json::read(head, 1 << 20, 16, true)?;
     let mut out = Output::default();
-    if let Err(e) = out.run(data.as_record()?, ask, host) {
+    if let Err(e) = out.run(data.as_record()?, attached, ask, host) {
         if let Some(warnings) = e.module_warnings() {
             out.fields.push(("warnings", list(warnings.iter(), diagnostic)));
         }
@@ -458,6 +490,31 @@ mod tests {
             assert!(bytes.is_empty());
             assert!(out.get("failure").is_some());
         }
+    }
+
+    #[test]
+    fn an_attached_list_and_prelude_compile_like_the_fields_and_are_read_once() {
+        let list = r#"[{"name":"host","functions":[{"kind":"pure","name":"title","access":"app"}]}]"#;
+        let prelude = "component Row(text) {\n    Text(text)\n}";
+        let head = r#""operation":"compile","trust":"app","id":"probe","source":"import host\nRow(host.title())""#;
+        let shared = json::encode(&Value::string(prelude)).unwrap();
+        let fields = run(&format!(r#"{{{head},"libraries":{list},"prelude":{shared}}}"#), &|_, _| None);
+        assert!(fields.0.get("failure").is_none() && !fields.1.is_empty(), "{:?}", fields.0);
+        let attached = |flag: bool| run(&format!("{{{head},\"prelude\":{flag}}}\n{list}\n{prelude}"), &|_, _| None);
+        assert_eq!(attached(true), fields);
+        assert_eq!(attached(true), fields);
+        assert!(attached(false).0.get("failure").is_some());
+
+        let first = attached_libraries(list).unwrap();
+        for i in 0..3 {
+            attached_libraries(&list.replace("title", &format!("title{i}"))).unwrap();
+        }
+        assert!(Rc::ptr_eq(&first, &attached_libraries(list).unwrap()));
+        for i in 0..4 {
+            attached_libraries(&list.replace("title", &format!("title{i}"))).unwrap();
+        }
+        assert!(!Rc::ptr_eq(&first, &attached_libraries(list).unwrap()));
+        assert!(attached_libraries("[").is_err());
     }
 
     #[test]

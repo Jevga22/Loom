@@ -38,6 +38,18 @@ struct CompilerReply: Decodable {
     let text: String?, bindings: [String]?
     var document: Data?
 
+    static let librariesLock = NSLock()
+    static var packedLibraries: [(libraries: [String: LoomLibrary], refusesSensitive: Bool, data: Data)] = []
+
+    static func packed(_ registry: LoomLibraries) throws -> Data {
+        try librariesLock.withLock {
+            if let kept = packedLibraries.first(where: { $0.refusesSensitive == registry.refusesSensitive && $0.libraries == registry.libraries }) { return kept.data }
+            let data = try JSONSerialization.data(withJSONObject: LoomCompiler.declarations(registry))
+            packedLibraries = packedLibraries.suffix(3) + [(registry.libraries, registry.refusesSensitive, data)]
+            return data
+        }
+    }
+
     static func text(_ input: [String: Any]) throws -> String {
         guard let value = try request(input).text else { throw LoomBridgeError.failed }
         return value
@@ -104,11 +116,16 @@ extension LoomCompiler {
         guard trust == .app || source.utf8.count <= LoomRuntimeLimits.sourceBytes else { throw CompileError(message: "source is larger than 1 MiB", line: 1, column: 1) }
         let prelude = try preparePrelude() ?? moduleParseCache?.emptyPrelude.get()
         let registry = libraries ?? LoomLibraries.standard
-        var input: [String: Any] = ["operation": "compile", "prune": prune, "source": source, "id": sourceID as Any, "prelude": prelude?.text as Any,
+        var input: [String: Any] = ["operation": "compile", "prune": prune, "source": source, "id": sourceID as Any, "prelude": prelude != nil,
                                     "trust": trust.name, "lints": warnings != nil, "checks": performanceChecks, "resources": resources != nil,
-                                    "modules": modules != nil || !LoomBuiltinModules.hostNames.isEmpty, "libraries": declarations(registry)]
+                                    "modules": modules != nil || !LoomBuiltinModules.hostNames.isEmpty]
         if let theme { input["colors"] = Array(theme.colors); input["fonts"] = Array(theme.fonts) }
-        let result = try CompilerReply.request(input, modules: modules, resources: resources, warnings: warnings, usedFamilies: usedFamilies)
+        var request = try JSONSerialization.data(withJSONObject: input)
+        request.append(10)
+        try request.append(CompilerReply.packed(registry))
+        request.append(10)
+        if let prelude { request.append(contentsOf: prelude.text.utf8) }
+        let result = try CompilerReply.request(request, modules: modules, resources: resources, warnings: warnings, usedFamilies: usedFamilies)
         guard let data = result.document else { throw LoomBridgeError.failed }
         var document = try Document(data: data, limits: trust == .app ? .bundled : DecodeLimits())
         if let problem = registry.violation(document, trust: trust) { throw CompileError(message: problem, line: 1, column: 1) }

@@ -16,7 +16,7 @@ public enum LoomCompiler {
         #if canImport(ObjectiveC)
         return (cached as NSString).isEqual(to: source)
         #else
-        return cached.utf8.elementsEqual(source.utf8)
+        return Data(cached.utf8) == Data(source.utf8)
         #endif
     }
 
