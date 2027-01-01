@@ -1716,11 +1716,10 @@ pub fn loom_group_end(kind: u32, opacity: f32) -> bool {
         }
         s.frame.items.push(Item { clip: bounds, shape: Shape::Group(group, bounds), curve: CornerCurve::Circular });
         let is_split = is_done && !s.keeps_groups() && matches!(group, Group::Mask) && soft::split_fade(s, start);
-        if is_done && !is_split {
-            s.parts.lose(start);
-        }
         if is_done && s.keeps_groups() && matches!(group, Group::Mask) {
             soft::lift_full(s, start, plays);
+        } else if is_done && !is_split {
+            s.parts.lose(start);
         }
         let is_flat = match group {
             _ if is_split || !is_done || s.keeps_groups() => true,

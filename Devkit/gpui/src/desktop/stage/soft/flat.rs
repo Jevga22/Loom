@@ -310,14 +310,17 @@ pub(in crate::desktop::stage) fn lift_full(s: &mut Stage, start: usize, plays: b
     let Some([_, content @ .., Item { shape: Shape::Group(Layer::Keep { .. }, _), .. }, mask, _]) = s.frame.items.get(start..) else { return };
     let Some(full) = full_rows(mask, &s.frame.stops, s.scale) else { return };
     let (mut lifted, mut left): (Vec<usize>, Vec<Bounds<Pixels>>) = Default::default();
+    let parts = s.parts.after(start);
     for (at, item) in (start + 1..start + 1 + content.len()).zip(content).rev() {
         let reads_below = matches!(item.shape, Shape::Group(..) | Shape::Backdrop(_) | Shape::Glass(_) | Shape::Blend(..) | Shape::Pattern(_));
         if reads_below || left.len() == MAX_PIECES { break; }
-        let area = drawn(item).map(|area| whole_pixels(area, s.scale));
-        if area.is_some_and(|area| area.is_contained_within(&full) && !left.iter().any(|left| left.intersects(&area))) {
+        let part = parts.iter().find(|part| part.items.contains(&at));
+        let area = part.map_or_else(|| drawn(item), |part| part.moving_area()).map(|area| whole_pixels(area, s.scale));
+        if part.is_none() && area.is_some_and(|area| area.is_contained_within(&full) && !left.iter().any(|left| left.intersects(&area))) {
             lifted.push(at);
         } else {
-            left.push(area.unwrap_or(item.clip));
+            let area = area.unwrap_or(item.clip);
+            if left.last() != Some(&area) { left.push(area); }
         }
     }
     lifted.reverse();
@@ -326,6 +329,7 @@ pub(in crate::desktop::stage) fn lift_full(s: &mut Stage, start: usize, plays: b
     let mut group: Vec<_> = s.frame.items.drain(start..).enumerate().map(|(at, item)| (place(start + at), item)).collect();
     group.sort_unstable_by_key(|(at, _)| *at);
     s.frame.items.extend(group.into_iter().map(|(_, item)| item));
+    s.parts.move_to(start, place);
     s.frame.cycles.iter_mut().for_each(|cycling| cycling.item = place(cycling.item));
     s.frame.arcs.iter_mut().for_each(|arc| arc.item = place(arc.item));
     s.layers.drawn.iter_mut().for_each(|drawn| drawn.item = place(drawn.item));

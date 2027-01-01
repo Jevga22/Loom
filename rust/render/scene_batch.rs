@@ -1404,7 +1404,8 @@ impl Painter<'_> {
                 if let Some((first, clip)) = stage(|s| {
                     #[cfg(test)]
                     if host::cycle::REFUSES.get() { return None; }
-                    (separate && s.can_play()).then_some((s.frame.items.len(), *s.clips.last()?))
+                    let can_play = if matches!(playing, drawing::Playing::Particles(_)) { s.can_play_masked() } else { s.can_play() };
+                    (separate && can_play).then_some((s.frame.items.len(), *s.clips.last()?))
                 }) {
                     let is_whole = match playing {
                         drawing::Playing::Particles(particles) => art.is_some_and(|art| uncut(reach(particles, art))),

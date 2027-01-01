@@ -5554,6 +5554,38 @@ fn hidden_words_and_photos_move_over_the_kept_page() {
     }
 }
 
+const PARTICLES_IN_A_MASK: [&str; 4] = [
+    r##"ZStack { Rect().fill("#20a040").frame(width: 100, height: 70) Rect().frame(width: 80, height: 60).particles(shape: "circle", mode: "surface", birthRate: 40, lifetime: 1.5, velocity: 12, size: 4, color: "#ff4040") }.frame(width: 110, height: 84).mask { Rect().frame(width: 110, height: 84).gradient(colors: ["#ffffff00", "#ffffff", "#ffffff", "#ffffff00"], angle: 90, stops: [0, 0.25, 0.75, 1]) }"##,
+    r##"ZStack { Rect().fill("#204060").frame(width: 100, height: 80).particles(style: "spoiler", revealed: false) Rect().fill("#ffffff").frame(width: 30, height: 30) }.frame(width: 110, height: 84).mask { Rect().frame(width: 110, height: 84).gradient(colors: ["#ffffff00", "#ffffff", "#ffffff", "#ffffff00"], angle: 90, stops: [0, 0.25, 0.75, 1]) }"##,
+    r##"VStack(spacing: 6) { Text(spans: [["text": "private", "spoiler": true]]).frame(width: 100, height: 20) Rect().fill("#20a040").frame(width: 90, height: 8) Rect().fill("#204060").frame(width: 100, height: 30).particles(style: "spoiler", revealed: false) }.frame(width: 110, height: 84).mask { Rect().frame(width: 110, height: 84).gradient(colors: ["#ffffff00", "#ffffff", "#ffffff", "#ffffff00"], angle: 90, stops: [0, 0.25, 0.75, 1]) }"##,
+    r##"ZStack { Rect().frame(width: 80, height: 60).particles(shape: "circle", mode: "surface", birthRate: 40, lifetime: 1.5, velocity: 12, size: 4, color: "#ff4040") Rect().fill("#204060").frame(width: 100, height: 20).particles(style: "spoiler", revealed: false) }.frame(width: 110, height: 84).mask { Circle().fill("#ffffff").frame(width: 70, height: 70) }"##,
+];
+
+#[test]
+fn particles_in_a_mask_move_without_the_page_and_match_full_frames() {
+    let _guard = exclusive();
+    crate::desktop::text::tests::install_bundled();
+    for document in PARTICLES_IN_A_MASK {
+        for (scale, at) in [(1., [7.5, 3., 1., 1.]), (2., [0., 0., 1., 1.])] {
+            let page = Page { open: open_words, document, at, ..PAGE };
+            let mut stand = PageStand::new(page, scale);
+            stand.0.pass(moment(1));
+            let before = (STAGED.get(), ADVANCED.get());
+            let steps = [2, 6, 11, 24, 39, 49, 80, 120];
+            let shown = steps.map(|step| {
+                stand.0.pass(moment(step));
+                stand.0.pixels()
+            });
+            assert!(shown.windows(2).all(|pair| pair[0] != pair[1]), "{document}");
+            assert_eq!((STAGED.get(), ADVANCED.get()), before, "{document}");
+            drop(stand);
+            for (step, image) in steps.into_iter().zip(&shown) {
+                assert!(page_without_turns(page, scale, moment(step)) == *image, "step {step}, scale {scale}, {document}");
+            }
+        }
+    }
+}
+
 const SHIMMERS: [&str; 5] = [
     r##"Rect().gradient(type: "shimmer", colors: ["#dddddd", "#ff0000"], band: 40).frame(width: 90, height: 40)"##,
     r##"VStack(spacing: 6) {

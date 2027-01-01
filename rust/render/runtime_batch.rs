@@ -281,7 +281,7 @@ impl Batch<'_> {
         #[cfg(test)]
         if host::cycle::REFUSES.get() { return None; }
         let separate = wait.is_finite() && opacity > 0. && transform.straight() && self.blend.is_none() && (cuts || self.depth == 0 || !self.keeps_wholes);
-        stage(|s| (separate && s.can_play()).then_some((s.frame.items.len(), *s.clips.last()?)))
+        stage(|s| (separate && s.can_play_masked()).then_some((s.frame.items.len(), *s.clips.last()?)))
     }
 
     pub(super) fn keep_dust(&self, (first, clip): DustStart, transform: Affine, opacity: f64, wait: f64, dust: Dust) {

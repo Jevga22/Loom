@@ -276,7 +276,7 @@ impl Stage {
     }
 
     pub(super) fn play_masked(&mut self) -> bool {
-        let plays = self.can_play_in(true);
+        let plays = self.can_play_masked();
         if plays && let Some(open) = self.groups.last_mut() { open.plays = true; }
         plays
     }
@@ -462,6 +462,13 @@ impl Parts {
         }
     }
 
+    pub(super) fn move_to(&mut self, start: usize, place: impl Fn(usize) -> usize) {
+        for part in self.drawn.iter_mut().filter(|part| part.items.start >= start) {
+            let first = place(part.items.start);
+            part.items = first..first + part.items.len();
+        }
+    }
+
     pub(super) fn after(&self, start: usize) -> &[Part] {
         &self.drawn[self.drawn.partition_point(|part| part.items.start < start)..]
     }
@@ -496,6 +503,10 @@ impl Stage {
 
     pub(super) fn can_play(&self) -> bool {
         self.can_play_in(!self.keeps_groups())
+    }
+
+    pub(super) fn can_play_masked(&self) -> bool {
+        self.can_play_in(true)
     }
 
     fn can_play_in(&self, mask: bool) -> bool {
@@ -705,7 +716,7 @@ impl Part {
         self.picture_area(frame).is_none_or(|area| area.intersects(&frame.viewport))
     }
 
-    fn moving_area(&self) -> Option<Bounds<Pixels>> {
+    pub(super) fn moving_area(&self) -> Option<Bounds<Pixels>> {
         match &self.draw {
             Draw::Arc(arc) => Some(arc.area()?.intersect(&self.clip)),
             #[cfg(feature = "desktop")]
