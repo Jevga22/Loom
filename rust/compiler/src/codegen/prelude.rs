@@ -333,7 +333,17 @@ impl Prelude {
             }
             constants.extend(parsed.constants.iter().cloned());
             let file = &parsed.file;
-            for shader in &file.shaders {
+            let is_drawn = id == 0
+                || file.shaders.is_empty()
+                || self.declarations.iter().zip(&reached).any(|(owner, &used)| used && owner.section == id);
+            let is_named = |name: &str| {
+                let others = self.sections.iter().enumerate().filter(|&(other, _)| selected[other] && other != id);
+                std::iter::once(source)
+                    .chain(modules.iter().map(String::as_str))
+                    .chain(others.map(|(_, section)| section.source.as_str()))
+                    .any(|text| text.contains(name))
+            };
+            for shader in file.shaders.iter().filter(|shader| is_drawn || is_named(&shader.name)) {
                 result.shaders.retain(|other| other.name != shader.name);
                 result.shaders.push(shader.clone());
             }

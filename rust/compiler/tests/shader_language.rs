@@ -251,6 +251,37 @@ Glow()"#,
 }
 
 #[test]
+fn a_document_carries_the_shaders_of_a_family_only_when_it_can_draw_them() {
+    let prelude_source = r#"component Plain() { Text("plain") }
+//@family rows
+component Row(title) { Text(title) }
+component BusyRow(title) { HStack { Row(title: title)  Glow() } }
+component QuietRow() { Quiet() }
+//@family glows
+shader familyGlow """
+LOOM_FILL(familyGlow) { return half4(half3(loom_arg(u, 0, 0.5)), 1); }
+"""
+component Glow(level = 0.5) { MetalView("familyGlow", args: [level]).frame(width: 40, height: 40) }
+component Quiet() { Text("quiet") }"#;
+    let prelude = Prelude::parse(prelude_source).unwrap();
+    let libs = Libraries::standard();
+    let opts = options(Trust::User, Some(&prelude), &libs);
+    let count = |source: &str| shader_entries(&compile(source, &opts).unwrap().document).len();
+
+    assert_eq!(count(r#"Row(title: "a")"#), 0);
+    assert_eq!(count(r#"BusyRow(title: "a")"#), 1);
+    assert_eq!(count("Glow()"), 1);
+    assert_eq!(count("Quiet()"), 1);
+    assert_eq!(count(r#"VStack { Row(title: "a")  MetalView("familyGlow") }"#), 1);
+
+    let skin = r#"component Glow(level = 0.5) { MetalView("familyGlow") }"#;
+    let prelude = Prelude::parse(&format!("{prelude_source}\n//@family skin\n{skin}")).unwrap();
+    let opts = options(Trust::User, Some(&prelude), &libs);
+    let document = compile(r#"BusyRow(title: "a")"#, &opts).unwrap().document;
+    assert_eq!(shader_entries(&document).len(), 1);
+}
+
+#[test]
 fn rejects_everything_outside_the_subset() {
     let deep = format!(
         "LOOM_FILL(s) {{ return half4({}1{}); }}",
