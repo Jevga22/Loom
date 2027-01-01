@@ -38,7 +38,7 @@ fn reach(item: &Item) -> Option<Reach> {
     let Reach { drawn, ink } = match &item.shape {
         Shape::Row(..) => same(item.clip)?,
         Shape::Quad(bounds, ..) | Shape::Blend(_, bounds, ..) => same(*bounds)?,
-        Shape::Specks(specks) => same(specks.iter().map(LoomSpeck::bounds).reduce(|whole, speck| whole.union(&speck))?)?,
+        Shape::Specks(specks) => same(specks_area(specks)?)?,
         Shape::Shadow(bounds, _, shadow) if shadow.inset => same(*bounds)?,
         Shape::Shadow(bounds, _, shadow) => same((*bounds + shadow.offset).dilate(shadow.spread_radius + shadow.blur_radius * REACH))?,
         Shape::Path(outline, _) => same(outline.area)?,
@@ -51,6 +51,16 @@ fn reach(item: &Item) -> Option<Reach> {
         Shape::Masked(..) | Shape::Pattern(_) | Shape::Glass(_) | Shape::Backdrop(_) | Shape::Group(..) => return None,
     };
     Some(Reach { drawn: drawn.intersect(&item.clip), ink: ink.intersect(&item.clip) })
+}
+
+fn specks_area(specks: &[LoomSpeck]) -> Option<Bounds<Pixels>> {
+    let first = specks.first()?;
+    let (mut left, mut top, mut right, mut bottom) = (first.x, first.y, first.x + first.w, first.y + first.h);
+    for speck in &specks[1..] {
+        (left, top) = (left.min(speck.x), top.min(speck.y));
+        (right, bottom) = (right.max(speck.x + speck.w), bottom.max(speck.y + speck.h));
+    }
+    Some(rect(left, top, right - left, bottom - top))
 }
 
 fn is_bordered(shape: &Shape) -> bool {
@@ -1174,6 +1184,24 @@ mod tests {
             assert_eq!(single.is_some(), meet);
             assert_eq!(whole(&|| loom_specks(specks.as_slice().into())), single);
         }
+        reset();
+    }
+
+    #[test]
+    fn specks_reach_as_far_as_single_quads() {
+        let _guard = exclusive();
+        let specks = [[40., 60., 2., 1.], [10., 90., 1., 1.], [80., 20., 1., 4.], [30., 70., 3., 30.]].map(|[x, y, w, h]| LoomSpeck { x, y, w, h, color: 0xffffffff });
+        reset();
+        start();
+        loom_specks(specks.as_slice().into());
+        for s in &specks {
+            loom_quad(s.x, s.y, s.w, s.h, 0., 0., 0., 0., s.color, 0., 0);
+        }
+        let areas: Vec<_> = STAGE.with_borrow(|s| s.frame.items.iter().filter_map(drawn).collect());
+        assert_eq!(areas.len(), specks.len() + 1);
+        assert_eq!(areas[0], rect(10., 20., 71., 80.));
+        assert_eq!(Some(areas[0]), areas[1..].iter().copied().reduce(|whole, one| whole.union(&one)));
+        assert!(specks_area(&[]).is_none());
         reset();
     }
 
