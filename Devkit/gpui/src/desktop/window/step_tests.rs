@@ -5511,6 +5511,49 @@ fn moving_dust_of_words_and_photos_leaves_the_page_alone_and_sleeps_when_hidden(
     }
 }
 
+#[test]
+fn hidden_words_and_photos_move_over_the_kept_page() {
+    const BEHIND: usize = 300;
+    extern "C" fn frame(w: f32, h: f32, scale: f32, time: f64) {
+        for at in 0..BEHIND { block((at % 30) as f32 * 4., (at / 30) as f32 * 9., 3., 8., 0x3487a7aa); }
+        draw_page(w, h, scale, time);
+        block(70., 10., 40., 30., 0xffffff80);
+    }
+    let _guard = exclusive();
+    crate::desktop::text::tests::install_bundled();
+    for document in [HIDDEN_WORDS, HIDDEN_PHOTO] {
+        let page = Page { open: open_words, document, ..PAGE };
+        let open = || {
+            SPINS.set(Some(((page.open)(document, 2., 0), page)));
+            PageStand(Stand::of(frame, 2.))
+        };
+        let mut stand = open();
+        for tick in 1..=30 { emoji_tick(&mut stand, tick); }
+        let before = stand.0.painted();
+        let mut shown = Vec::new();
+        for tick in 31..=120 {
+            assert!(SHOWN.with_borrow(|shown| shown.as_ref().unwrap().scene.keeps_overlays()));
+            let (turns, items) = (stand.0.painted().1, stage::painted_items());
+            emoji_tick(&mut stand, tick);
+            let turns = (stand.0.painted().1 - turns) as usize;
+            assert!(turns <= 1 && stage::painted_items() - items <= turns * BEHIND / 2, "tick {tick}");
+            if turns == 1 && tick % 5 == 0 { shown.push((tick, stand.0.pixels())); }
+        }
+        let after = stand.0.painted();
+        assert_eq!(after.0, before.0);
+        assert!((29..=30).contains(&(after.1 - before.1)));
+        assert!(shown.len() > 3);
+        drop(stand);
+        REFUSES.set(true);
+        let mut whole = open();
+        for tick in 1..=120 {
+            emoji_tick(&mut whole, tick);
+            if let Some((_, pixels)) = shown.iter().find(|(at, _)| *at == tick) { assert!(*pixels == whole.0.pixels(), "tick {tick}"); }
+        }
+        REFUSES.set(false);
+    }
+}
+
 const SHIMMERS: [&str; 5] = [
     r##"Rect().gradient(type: "shimmer", colors: ["#dddddd", "#ff0000"], band: 40).frame(width: 90, height: 40)"##,
     r##"VStack(spacing: 6) {

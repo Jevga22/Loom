@@ -708,6 +708,8 @@ impl Part {
     fn moving_area(&self) -> Option<Bounds<Pixels>> {
         match &self.draw {
             Draw::Arc(arc) => Some(arc.area()?.intersect(&self.clip)),
+            #[cfg(feature = "desktop")]
+            Draw::Dust(step, by) if !step.hosted() => Some((step.bounds()? + *by).intersect(&self.clip)),
             _ => self.particle_area(),
         }
     }
