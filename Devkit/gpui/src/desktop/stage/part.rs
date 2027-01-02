@@ -359,10 +359,9 @@ impl Stage {
         self.frame.items.iter().skip(start).any(|item| item.shape.holds_picture(picture.id))
     }
 
-    pub(super) fn put_scene(&mut self, start: usize, handle: u64, index: usize, texture: u32, time: f64, wait: f64) {
-        if crate::desktop::window::plays_scenes() {
-            self.play_image(start, texture, wait, |draw| Draw::Scene(SceneStep { handle, index, time, draw }));
-        }
+    pub(super) fn put_scene(&mut self, start: usize, handle: u64, index: usize, texture: u32, time: f64, wait: f64) -> bool {
+        crate::desktop::window::plays_scenes()
+            && self.play_image(start, texture, wait, |draw| Draw::Scene(SceneStep { handle, index, time, draw })) != 0
     }
 }
 
@@ -401,6 +400,7 @@ impl Stage {
             (std::sync::Arc::ptr_eq(&draw.data, &data) && !item.clip.is_empty()).then_some((at, draw, item.clip))
         });
         let Some((at, draw, clip)) = hits.find(|(at, _, _)| !self.parts.drawn.iter().any(|part| part.items.contains(at))) else { return 0 };
+        if super::cycle::depth_after(&self.frame.items[start..at], 0) != 0 { return 0; }
         self.play_slot(at, clip, step(draw.clone()), wait)
     }
 

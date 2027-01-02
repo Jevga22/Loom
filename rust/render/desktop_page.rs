@@ -1674,14 +1674,19 @@ impl DesktopPages {
     }
 
     pub(crate) fn step_scene(&mut self, handle: u64, index: usize, time: f64) -> Option<(u32, f64)> {
-        let page = &mut self.pages.iter_mut().find(|(id, seen, _)| *id == handle && *seen)?.2;
+        let page = &mut self.pages.iter_mut().find(|(id, seen, page)| *seen && page.shown(*id).any(|shown| shown == handle))?.2;
         if !page.is_open() { return None; }
+        let child = page.children.iter().enumerate().position(|(i, child)| child.1 == handle && page.active_children.has(i));
+        let native = match child {
+            Some(at) => &mut page.children[at].2,
+            None => &mut page.root,
+        };
         loom_bridge::with_page_snapshot(handle, |s| {
-            if page.root.resources.text.revision()? != (&s).into() { return None; }
+            if native.public.is_some() || native.resources.text.revision()? != (&s).into() { return None; }
             let protection = protection::inspect(&s, true).ok()?;
-            if protection.guarded && !page.root.shielded || protection.public.is_some() { return None; }
+            if protection.guarded && !native.shielded || protection.public.is_some() { return None; }
             page.last = None;
-            page.root.scenes.step(&s, index, time)
+            native.scenes.step(&s, index, time)
         })?
     }
 
@@ -1697,6 +1702,7 @@ impl DesktopPages {
                 return Ok(false);
             }
             page.turn(split.part);
+            page.natives(handle).for_each(|(_, native)| native.scenes.frames.rest());
             let seen = page.place(handle, surface, placing, &clips, split);
             if matches!(seen, Ok(true)) {
                 // A held page can be placed again without rebuilding its scene.
@@ -1706,12 +1712,14 @@ impl DesktopPages {
             page.turn(split.part);
             let seen = seen?;
             if seen && page.pending.is_none() {
-                if page.is_open() && !page.root.scenes.frames.images().is_empty() {
-                    loom_bridge::with_page_snapshot(handle, |snapshot| {
-                        page.root.scenes.parts(&snapshot, |index, id, wait| {
-                            super::stage(|stage| stage.put_scene(before, handle, index, id, time, wait));
+                if page.is_open() {
+                    for (handle, native) in page.natives(handle).filter(|(_, native)| native.public.is_none() && !native.scenes.frames.images().is_empty()) {
+                        loom_bridge::with_page_snapshot(handle, |snapshot| {
+                            native.scenes.parts(&snapshot, |index, id, wait| {
+                                super::stage(|stage| stage.put_scene(before, handle, index, id, time, wait))
+                            });
                         });
-                    });
+                    }
                 }
                 if page.is_open() && split.holds == 0 && split.part == 0 {
                     let grouped = &page.presenter.grouped_images;
@@ -2623,9 +2631,13 @@ impl DesktopPage {
         std::iter::once(&self.root).chain(children).filter_map(|page| page.players.next_frame()).reduce(f64::min)
     }
 
-    fn shown(&self, handle: u64) -> impl Iterator<Item = u64> + '_ {
+    fn natives(&self, handle: u64) -> impl Iterator<Item = (u64, &NativePage)> + '_ {
         let children = self.children.iter().enumerate().filter(|(slot, _)| self.active_children.has(*slot));
-        std::iter::once(handle).chain(children.map(|(_, child)| child.1))
+        std::iter::once((handle, &self.root)).chain(children.map(|(_, child)| (child.1, &child.2)))
+    }
+
+    fn shown(&self, handle: u64) -> impl Iterator<Item = u64> + '_ {
+        self.natives(handle).map(|(page, _)| page)
     }
 
     pub(crate) fn wait(&self, handle: u64, time: f64) -> f64 {
@@ -3219,6 +3231,39 @@ mod tests {
             close(other);
             assert!(draw(&child), "delivered: {delivered}");
             assert!(draw(&Hosted::open(source)));
+        }
+
+        #[cfg(feature = "capture")]
+        #[test]
+        fn a_scene_in_a_child_moves_without_its_pages_unless_the_host_blurs_it() {
+            let _guard = exclusive();
+            for (look, count) in [("", 1), (".opacity(0.5)", 0), (".blur(3)", 0)] {
+                let child = Hosted::open(r##"Scene3D(camera: .ortho(size: 4, position: [0, 0, 10], target: [0, 0, 0]), background: "#000000") {
+                    Mesh(.box).material(.unlit("#ff0000")).spin([0, 0, 90])
+                }.fillWidth().fillHeight()"##);
+                let host = Hosted::open(&format!(r#"ZStack {{ ZStack {{ Media("base").fillWidth().fillHeight() }}{look} }}.fillWidth().fillHeight()"#));
+                let moves = || loom_bridge::with_page_snapshot(child.0, |s| s.session.scene_moving()).unwrap();
+                let pixels = |pages: &DesktopPages| {
+                    let [_, _, width, height] = pages.scene_frame(child.0, 0, &mut []).unwrap();
+                    let mut pixels = vec![0; width * height * 4];
+                    pages.scene_frame(child.0, 0, &mut pixels).unwrap();
+                    pixels
+                };
+                let mut pages = DesktopPages::default();
+                pages.frame();
+                pages.begin_at(0.);
+                assert!(pages.child("base", child.0, 0, false));
+                stage::begin(stage::rect(0., 0., 120., 100.), 1.);
+                let surface = Surface { width: 120., height: 100., scale: 1., effects: true };
+                let placing = Placing { x: 0., y: 0., zoom: 1., opacity: 1., is_flat: false, background: 0 };
+                assert!(pages.place(host.0, surface, placing).unwrap());
+                assert_eq!((stage::scene_count(child.0), moves()), (count, count == 0), "{look}");
+                let first = pixels(&pages);
+                let (texture, wait) = pages.step_scene(child.0, 0, 0.1).unwrap();
+                assert!(texture != 0 && wait.is_finite() && first != pixels(&pages), "{look}");
+                assert!(pages.step_scene(host.0, 0, 0.2).is_none(), "{look}");
+                stage::end();
+            }
         }
 
         #[test]

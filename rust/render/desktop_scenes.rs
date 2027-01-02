@@ -110,10 +110,12 @@ impl DesktopScenes {
         self.generation
     }
 
-    pub(super) fn parts(&self, snapshot: &Snapshot<'_, '_>, mut add: impl FnMut(usize, u32, f64)) {
+    pub(super) fn parts(&self, snapshot: &Snapshot<'_, '_>, mut add: impl FnMut(usize, u32, f64) -> bool) {
         for (index, (texture, _)) in self.textures.iter().enumerate() {
-            if let Some(delay) = self.frames.independent(snapshot, index) && let Ok(id) = texture.handle() {
-                add(index, id, delay);
+            if let Some(delay) = self.frames.independent(snapshot, index) && let Ok(id) = texture.handle()
+                && add(index, id, delay)
+            {
+                self.frames.play(snapshot, index);
             }
         }
     }

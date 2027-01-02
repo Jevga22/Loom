@@ -218,6 +218,7 @@ fn new_scene(session: &Session<'_>) -> Live {
         moved: false,
         lively: false,
         raster_motion: false,
+        is_played: false,
         more: false,
         draw_seconds: None,
         origin: [0.; 2],
@@ -442,6 +443,19 @@ impl ScenePictures {
         let world = state.world.0.lock().ok()?;
         (world.lively && !world.document.driver.paused && !world.moved && !state.raster.refining())
             .then_some(world.clock.interval)
+    }
+
+    pub fn play(&self, snapshot: &Snapshot<'_, '_>, index: usize) {
+        let identity = self.images.get(index).and_then(|image| snapshot.session.instances().get(image.instance as usize)).map(|i| i.identity.0);
+        if let Some(mut world) = self.retained.iter().find(|r| Some(r.identity) == identity).and_then(|r| r.world.0.lock().ok()) {
+            world.is_played = true;
+        }
+    }
+
+    pub fn rest(&self) {
+        for state in &self.retained {
+            if let Ok(mut world) = state.world.0.lock() { world.is_played = false; }
+        }
     }
 
     pub fn step(&mut self, snapshot: &Snapshot<'_, '_>, index: usize, now: f64) -> Option<f64> {
@@ -834,6 +848,7 @@ impl ScenePictures {
                     }
                 }
                 let mut has_other_sprites = false;
+                let sprites = wanted.len();
                 state.sprites.retain(|old| {
                     let keep = wanted.iter().any(|name| name == old);
                     if !keep {
@@ -863,12 +878,13 @@ impl ScenePictures {
                     *current = Some(pictures);
                 }
                 let independent = !has_material_inputs && index >= composed_until
-                    && panels.is_empty() && state.sprites.is_empty() && state.models == 0;
+                    && panels.is_empty() && state.sprites.len() == sprites && world.document.has_models();
                 for (id, element, scale) in panels {
                     let driver = &mut world.document.driver;
                     let image = panel(element, scale, driver.panel_image(id))?;
                     driver.set_panel_image(id, image);
                 }
+                let is_ticking = world.document.driver.ticking;
                 let drawn = world
                     .document
                     .frame(
@@ -882,8 +898,9 @@ impl ScenePictures {
                     .map_err(|_| Error::Resource)?;
                 let start = std::time::Instant::now();
                 let lively = drawn.lively;
-                state.alone = independent && !drawn.snapshot.has_bodies() && !drawn.picture.view.ascii && !drawn.reads_time &&
-                    !["tick", "fixedTick", "animationEvent", "hover3d", "contact3d", "collision3d"].iter().any(|h| snapshot.session.has_handler(h));
+                state.alone = independent && !drawn.snapshot.has_bodies() && !drawn.picture.view.ascii && !(has_ticks && is_ticking) &&
+                    drawn.picture.view.light.clouds.is_none() && drawn.picture.detail.grass.is_empty() &&
+                    !["fixedTick", "animationEvent", "hover3d", "contact3d", "collision3d"].iter().any(|h| snapshot.session.has_handler(h));
                 let is_same = is_same && !material_changed && (elapsed == 0. || !lively);
                 if let Some(ready) = ready
                     && is_listed

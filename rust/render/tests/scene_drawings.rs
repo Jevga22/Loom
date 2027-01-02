@@ -1279,3 +1279,73 @@ Scene3D(camera: .perspective(fov: 40, position: [0, 6, 9], target: [0, 0, 0]), b
     step(&mut stage, Event::Set(SlotId(2), Input::Bool(true)));
     assert!(!stage.moves());
 }
+
+const SPARKS: &str = r#"Emitter3D(image: "spark", rate: 30, life: [0.5, 1], velocity: 2, spread: 40, size: 0.4, warmUp: 1, seed: 3)"#;
+
+fn sparkled(stage: &mut Stage, spark: Option<u8>) {
+    let snapshot = stage.page.snapshot().unwrap();
+    stage.scenes.prepare_with_sprites(
+        &snapshot, 1., true, |_, _| Ok(None),
+        |_| spark.map(|shade| PanelTexture::sprite(2, 2, [255, shade, 0, 255].repeat(4)).unwrap()),
+        |_| Ok(None),
+    ).unwrap();
+}
+
+fn with_model(source: &str) -> Stage {
+    use loom_render::scene_pictures::{ModelLibrary, Trust, demo_model};
+    let mut stage = Stage::new(source);
+    let model = ModelLibrary::default().asset("hero", None, Some(&demo_model(true)), Trust::App).unwrap();
+    stage.scenes.models.push(("hero".into(), model));
+    stage
+}
+
+#[test]
+fn a_scene_with_a_model_and_sparks_moves_alone_to_the_same_pictures() {
+    let source = scene(&format!(r#"Model("hero").spin([0, 90, 0]); {SPARKS}"#));
+    let (mut whole, mut alone) = (with_model(&source), with_model(&source));
+    for stage in [&mut whole, &mut alone] { sparkled(stage, Some(200)); }
+    let mut shown = vec![alone.pixels()];
+    for step in 1..=12 {
+        let now = f64::from(step) / 60.;
+        whole.surface.now = now;
+        whole.page.step(&[], &[], whole.surface, &mut Host).unwrap();
+        sparkled(&mut whole, Some(200));
+        let snapshot = alone.page.snapshot().unwrap();
+        assert!(alone.scenes.step(&snapshot, 0, now).is_some_and(f64::is_finite), "{step}");
+        assert!(whole.pixels() == alone.pixels(), "{step}");
+        assert!(!shown.contains(&alone.pixels()), "{step}");
+        shown.push(alone.pixels());
+    }
+}
+
+#[test]
+fn a_scene_waits_for_its_page_while_something_is_missing_or_ticks() {
+    let hero = r#"Model("hero").spin([0, 90, 0])"#;
+    for (handler, arguments, nodes, has_model, spark, is_alone) in [
+        ("", "", hero, true, None, true),
+        ("", "", hero, false, None, false),
+        ("", "", SPARKS, false, Some(9), true),
+        ("", "", SPARKS, false, None, false),
+        ("state n = 0.0\non tick(dt) { n += dt }\n", "", hero, true, None, false),
+        ("state n = 0.0\non tick(dt) { n += dt }\n", ", ticks: n < 0", hero, true, None, true),
+        ("state n = 0.0\non fixedTick(dt) { n += dt }\n", ", ticks: false", hero, true, None, false),
+    ] {
+        let source = format!("{handler}{}", seen(&format!("{VIEW}{arguments}"), nodes));
+        let mut stage = if has_model { with_model(&source) } else { Stage::new(&source) };
+        sparkled(&mut stage, spark);
+        let snapshot = stage.page.snapshot().unwrap();
+        assert_eq!(stage.scenes.independent(&snapshot, 0).is_some(), is_alone, "{source}");
+    }
+}
+
+#[test]
+fn a_played_scene_lets_its_page_rest_until_the_window_gives_it_back() {
+    let mut stage = Stage::new(&scene("Mesh(.box).spin([0, 90, 0])")).drawn();
+    assert!(stage.moves());
+    stage.scenes.play(&stage.page.snapshot().unwrap(), 0);
+    assert!(!stage.moves());
+    stage.scenes.rest();
+    assert!(stage.moves());
+    stage.scenes.play(&stage.page.snapshot().unwrap(), 0);
+    assert!(stage.step(0.1), "the page still draws the scene when it turns for another reason");
+}

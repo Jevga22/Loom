@@ -458,6 +458,9 @@ impl DocumentScene {
         let resource = asset.map(|a| ModelResource::prepare(a, self.trust)).transpose()?;
         self.model_resource(name, resource)
     }
+    pub fn has_models(&self) -> bool {
+        self.model_names.values().all(|id| self.driver.resources.contains_key(id))
+    }
     fn model_id(&mut self, name: &str) -> Result<u32, loom_raster_3d::Error> {
         if let Some(id) = self.model_names.get(name) {
             return Ok(*id);

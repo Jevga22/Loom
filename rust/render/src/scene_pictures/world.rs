@@ -16,6 +16,7 @@ pub(super) struct Live {
     pub size: [f32; 2],
     pub moved: bool,
     pub lively: bool,
+    pub is_played: bool,
     pub raster_motion: bool,
     pub more: bool,
     pub draw_seconds: Option<f64>,
@@ -106,7 +107,7 @@ impl SceneHost for World {
         self.0.lock().is_ok_and(|world| {
             let driver = &world.document.driver;
             !world.unseen && (world.more || world.moved || !driver.paused &&
-                (world.lively || fixed || ticks && driver.ticking))
+                (world.lively && !world.is_played || fixed || ticks && driver.ticking))
         })
     }
 
