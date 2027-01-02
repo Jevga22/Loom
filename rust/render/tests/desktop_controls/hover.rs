@@ -280,7 +280,7 @@ fn a_move_asks_for_a_frame_only_when_it_changes_what_is_shown() {
     }
 
     let mut screen = Screen::open("ScrollView { VStack(spacing: 0) { Rect().frame(width: 200, height: 800) } }.frame(width: 200, height: 200)", surface(200., 200.));
-    screen.surface.indicator = Some(Indicator { width: 2., expanded: 4., radius: 2., inset: 4., top: None, bottom: None, hold: 1., fade: 0.3, color: None });
+    screen.surface.indicator = Some(Indicator { width: 2., expanded: 4., radius: 2., inset: 4., top: None, bottom: None, hold: 1., fade: 0.3, color: None, track: None, over: [None; 2] });
     screen.frame();
     move_asks(&mut screen, 20., 150.);
     for (x, y, asks) in [(195., 20., true), (195., 90., false), (20., 150., true), (30., 150., false)] {

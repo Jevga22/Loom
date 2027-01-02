@@ -8225,6 +8225,19 @@ fn system_layers_compose_the_same_rows_and_glass_in_both_themes() {
 
 #[test]
 fn a_released_page_moves_the_rows_and_the_indicator_under_both_glass_bars() {
+    release_page(None);
+}
+
+#[test]
+fn a_released_page_keeps_the_track_of_the_indicator_in_place() {
+    let ink = |alpha| Some([0.5, 0.5, 0.5, alpha]);
+    release_page(Some(loom_runtime::controls::scroll::Indicator {
+        width: 4., expanded: 4., radius: 2., inset: 3., top: Some(3.), bottom: Some(3.),
+        hold: 1., fade: 0.3, color: ink(0.6), track: ink(0.3), over: [None; 2],
+    }));
+}
+
+fn release_page(indicator: Option<loom_runtime::controls::scroll::Indicator>) {
     use loom_render::presentation::Motion;
     let _guard = media::tests::exclusive();
     crate::desktop::text::tests::install_bundled();
@@ -8233,6 +8246,7 @@ fn a_released_page_moves_the_rows_and_the_indicator_under_both_glass_bars() {
     HOST_IMAGES.with_borrow_mut(|host| host.shared = shared_image(70));
     rows.surface.viewport = Size { width: 360., height: 800. };
     rows.surface.grid.backing = 2.;
+    rows.surface.indicator = indicator;
     let instance = {
         let s = rows.page.snapshot().unwrap();
         (0..s.session.instances().len()).find(|&i| s.layout.element(i).is_some_and(|e| s.layout.layout.tree.n(e).kind == loom_render::Kind::Scroll)).unwrap() as u32

@@ -191,6 +191,7 @@ pub(super) struct ScrollContent {
     pub band: ScrollBand,
     pub panels: Box<[Panel]>,
     pub(super) thumb: Option<Arc<TimedQuad>>,
+    track: Option<Arc<TimedQuad>>,
     tail: usize,
     is_list: bool,
 }
@@ -230,21 +231,25 @@ impl Scroll {
         point(px(0.), px((offset(self.band.origin) - offset(self.sample.position)) as f32))
     }
 
-    pub(super) fn knob(&self, time: f64) -> Option<super::Item> {
-        self.thumb.as_ref()?.following(self.sample.position, self.elapsed(time)).0
+    pub(super) fn bars(&self) -> usize {
+        usize::from(self.thumb.is_some()) + usize::from(self.track.is_some())
+    }
+
+    pub(super) fn shown_bars(&self, time: f64) -> [Option<super::Item>; 2] {
+        [&self.thumb, &self.track].map(|bar| bar.as_ref()?.following(self.sample.position, self.elapsed(time)).0)
     }
 
     pub(super) fn repeats_at(&self, time: f64, previous: &Self, before: f64, window: &Window) -> bool {
         if !Rc::ptr_eq(&self.content, &previous.content) { return false; }
         let scale = window.scale_factor();
         if self.translation(scale) != previous.translation(scale) { return false; }
-        if self.tail > self.band.items.end + usize::from(self.thumb.is_some()) && self.sample.position != previous.sample.position { return false; }
+        if self.tail > self.band.items.end + self.bars() && self.sample.position != previous.sample.position { return false; }
         if !previous.sample.finished && !self.panels.is_empty() && Panel::needed(window.initial_effect_frame_time()) { return false; }
-        match (self.knob(time), previous.knob(before)) {
+        self.shown_bars(time).iter().zip(&previous.shown_bars(before)).all(|bars| match bars {
             (None, None) => true,
-            (Some(a), Some(b)) => a.same_quad(&b, scale),
+            (Some(a), Some(b)) => a.same_quad(b, scale),
             _ => false,
-        }
+        })
     }
 
     fn elapsed(&self, time: f64) -> f64 {
@@ -531,30 +536,32 @@ impl Scene {
         }
         let sample = band.motion.sample(time);
         if !band.prepared.contains(&sample.position) { return None; }
-        let thumb = if let Some(old) = &self.scroll {
+        let (thumb, track) = if let Some(old) = &self.scroll {
             if old.band.items != band.items || old.band.origin != band.origin { return None; }
-            old.thumb.clone()
+            (old.thumb.clone(), old.track.clone())
         } else if let Some(i) = self.parts.iter().position(|p| p.items.start == band.items.end && p.scroll_offset().is_some()) {
-            let thumb = self.parts[i].thumb(band.items.end, band.origin)?;
-            self.parts.edit().remove(i);
-            Some(Arc::new(thumb))
+            let thumb = self.parts[i].thumb(band.items.end, Some(band.origin))?;
+            let track = self.parts.get(i + 1).and_then(|part| part.thumb(band.items.end + 1, None));
+            self.parts.edit().drain(i..=i + usize::from(track.is_some()));
+            (Some(Arc::new(thumb)), track.map(Arc::new))
         } else {
-            None
+            (None, None)
         };
         let panels = self.items().iter().enumerate().skip(band.items.end)
             .filter(|(_, item)| matches!(&item.shape, Shape::Glass(_)))
             .take(MAX_PANELS).map(|(item, _)| Panel::new(item)).collect();
+        let bars = usize::from(thumb.is_some()) + usize::from(track.is_some());
         let tail = self.frame.as_ref().and_then(|f| f.strip.as_ref()).filter(|s| s.items == band.items)
-            .and_then(|s| s.pins.last()).map_or(band.items.end + usize::from(thumb.is_some()), |(range, ..)| range.end);
+            .and_then(|s| s.pins.last()).map_or(band.items.end + bars, |(range, ..)| range.end);
         let layer = match &self.scroll {
             Some(old) if old.band.viewport == band.viewport && old.band.prepared == band.prepared => old.layer.clone(),
-            _ if tail == band.items.end + 1 => thumb.as_ref().and_then(|_| self.list_layer(&band)).map(Rc::new),
+            _ if tail == band.items.end + bars => thumb.as_ref().and_then(|_| self.list_layer(&band)).map(Rc::new),
             _ => None,
         };
         let is_list = thumb.is_some()
             || self.frame.as_ref().is_some_and(|frame| frame.lists.iter().any(|list| list.items.end == band.items.end));
         let is_refilled = self.scroll.as_ref().is_some_and(|old| old.is_refilled);
-        let content = Rc::new(ScrollContent { band, thumb, panels, tail, is_list, layer });
+        let content = Rc::new(ScrollContent { band, thumb, track, panels, tail, is_list, layer });
         self.scroll = Some(Scroll { content, sample, held: None, is_refilled });
         Some(())
     }
@@ -652,7 +659,7 @@ impl Scene {
             self.paint_shifted(scroll, first..moving.end, by, scroll.band.viewport, letters, window, cx);
         };
         let tail = range.end;
-        let end = tail.min(scroll.band.items.end + usize::from(scroll.thumb.is_some()));
+        let end = tail.min(scroll.band.items.end + scroll.bars());
         paint(start..end, by);
         if end >= tail { return; }
         start = start.max(end);
@@ -673,7 +680,7 @@ impl Scene {
     pub(super) fn paint_shifted(&self, scroll: &Scroll, range: Range<usize>, by: Point<Pixels>, viewport: Bounds<Pixels>, letters: &mut text::Letters, window: &mut Window, cx: &mut App) {
         if range.is_empty() { return; }
         let thumb = scroll.band.items.end;
-        let knob = (self.scroll.is_some() && scroll.thumb.is_some() && range.contains(&thumb)).then(|| scroll.knob(self.time));
+        let bars = (self.scroll.is_some() && scroll.thumb.is_some() && range.contains(&thumb)).then(|| scroll.shown_bars(self.time));
         let strip = self.frame.as_ref().and_then(|frame| frame.strip.as_ref())
             .filter(|strip| strip.items == scroll.band.items);
         let mut clips = strip
@@ -724,8 +731,8 @@ impl Scene {
             }
             if next >= record_to { next = range.end; }
             let mut shifted = (index..next).filter_map(|index| {
-                let (item, by) = match &knob {
-                    Some(item) if index == thumb => (item.as_ref()?, Point::default()),
+                let (item, by) = match &bars {
+                    Some(bars) if (thumb..thumb + scroll.bars()).contains(&index) => (bars[index - thumb].as_ref()?, Point::default()),
                     _ => (&self.items()[index], by),
                 };
                 let clip = clips.next_if(|(i, _)| scroll.band.items.start + i == index).map_or(item.clip, |(_, clip)| *clip);

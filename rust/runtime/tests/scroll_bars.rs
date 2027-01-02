@@ -179,7 +179,7 @@ fn a_skinned_track_has_one_geometry_for_display_and_dragging_and_its_own_clock()
     let mut window = Window::open(&data, false);
     window.surface.indicator = Some(loom_runtime::controls::scroll::Indicator {
         width: 8., expanded: 10., radius: 4., inset: 4., top: Some(10.), bottom: Some(10.),
-        hold: 0.4, fade: 0.6, color: Some([0.1, 0.2, 0.3, 0.8]),
+        hold: 0.4, fade: 0.6, color: Some([0.1, 0.2, 0.3, 0.8]), track: None, over: [None; 2],
     });
     window.wait(0.);
     let list = window.page.snapshot().unwrap().session.instances()[window.list() as usize].identity;
@@ -208,6 +208,35 @@ fn a_skinned_track_has_one_geometry_for_display_and_dragging_and_its_own_clock()
     assert!(window.bars().is_empty());
     window.hover(195., 28.);
     assert_eq!(window.bar().0, [191., 160., 7., 40.]);
+}
+
+#[test]
+fn a_skinned_bar_has_a_track_and_both_change_under_the_pointer() {
+    let data = bytes(PLAIN);
+    let mut window = Window::open(&data, false);
+    let ink = |alpha| Some([0., 0., 0., alpha]);
+    window.surface.indicator = Some(loom_runtime::controls::scroll::Indicator {
+        width: 4., expanded: 4., radius: 2., inset: 3., top: Some(3.), bottom: Some(5.),
+        hold: 1., fade: 0.2, color: ink(0.4), track: ink(0.2), over: [ink(0.6), ink(0.3)],
+    });
+    window.wait(0.);
+    assert_eq!(window.bars(), []);
+    window.wheel(100., -80.);
+    let track = [193., 3., 4., 192.];
+    let [(knob, full), rest] = window.bars()[..] else { panic!("{:?}", window.bars()) };
+    assert_eq!((full, rest), (0.4, (track, 0.2)));
+    assert!(knob[1] > track[1] && knob[3] < track[3], "{knob:?}");
+    window.wait(1.1);
+    let [(still, half), (place, pale)] = window.bars()[..] else { panic!("{:?}", window.bars()) };
+    assert_eq!((still, place), (knob, track));
+    assert!(near(half, 0.2) && near(pale, 0.1), "{half} {pale}");
+    window.hover(195., 100.);
+    assert_eq!(window.bars(), [(knob, 0.6), (track, 0.3)]);
+    window.hover(90., 100.);
+    assert_eq!(window.bars(), [(knob, 0.4), (track, 0.2)]);
+    window.wait(1.3);
+    assert_eq!(window.bars(), []);
+    assert_eq!(window.page.motion_schedule(), (false, f64::INFINITY));
 }
 
 #[test]
@@ -740,7 +769,7 @@ fn a_knob_uses_the_skin_hold_and_fade_durations() {
     let mut window = Window::open(&data, false);
     window.surface.indicator = Some(loom_runtime::controls::scroll::Indicator {
         width: 4., expanded: 4., radius: 2., inset: 3., top: None, bottom: None,
-        hold: 2., fade: 0.15, color: None,
+        hold: 2., fade: 0.15, color: None, track: None, over: [None; 2],
     });
     window.wait(0.);
     window.wheel(100., -5.);

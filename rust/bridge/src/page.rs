@@ -493,18 +493,23 @@ fn fields(value: Input<'_>, hosts_text_fields: bool) -> Option<FieldHost> {
 fn indicator(value: Input<'_>) -> Option<Option<loom_runtime::controls::scroll::Indicator>> {
     let Some(&style) = list(value)?.get(14) else { return Some(None) };
     if matches!(style, Input::Null) && list(value)?.len() >= 16 { return Some(None); }
-    let &[width, expanded, inset, radius, top, bottom, hold, fade, color] = list(style)? else { return None };
+    let &[width, expanded, inset, radius, top, bottom, hold, fade, color, ref more @ ..] = list(style)? else { return None };
     let optional = |v| if matches!(v, Input::Null) { Some(None) } else { number(v).map(Some) };
-    let color = match color {
-        Input::Null => None,
+    let ink = |color| match color {
+        Input::Null => Some(None),
         _ => {
             let &[r, g, b, a] = list(color)? else { return None };
-            Some([number(r)?, number(g)?, number(b)?, number(a)?])
+            Some(Some([number(r)?, number(g)?, number(b)?, number(a)?]))
         }
+    };
+    let [track, knob_over, track_over] = match *more {
+        [] => [None; 3],
+        [track, knob, over] => [ink(track)?, ink(knob)?, ink(over)?],
+        _ => return None,
     };
     let style = loom_runtime::controls::scroll::Indicator {
         width: number(width)?, expanded: optional(expanded)?.unwrap_or(loom_runtime::controls::scroll::Scroller::HOVER_WIDTH.max(number(width)?)), inset: number(inset)?, radius: number(radius)?,
-        top: optional(top)?, bottom: optional(bottom)?, hold: number(hold)?, fade: number(fade)?, color,
+        top: optional(top)?, bottom: optional(bottom)?, hold: number(hold)?, fade: number(fade)?, color: ink(color)?, track, over: [knob_over, track_over],
     };
     Some(Some(style).filter(|style| style.valid()))
 }

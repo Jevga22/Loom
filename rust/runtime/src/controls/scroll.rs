@@ -12,6 +12,8 @@ pub struct Indicator {
     pub hold: f64,
     pub fade: f64,
     pub color: Option<[f64; 4]>,
+    pub track: Option<[f64; 4]>,
+    pub over: [Option<[f64; 4]>; 2],
 }
 
 impl Indicator {
@@ -49,7 +51,7 @@ impl Indicator {
     pub fn valid(self) -> bool {
         [self.width, self.expanded, self.radius, self.inset, self.hold, self.fade]
             .into_iter().chain(self.top).chain(self.bottom).all(|v| (0.0..=1e7).contains(&v))
-            && self.color.is_none_or(|rgba| rgba.into_iter().all(|v| (0.0..=1.).contains(&v)))
+            && [self.color, self.track].into_iter().chain(self.over).flatten().flatten().all(|v| (0.0..=1.).contains(&v))
     }
 }
 
@@ -434,7 +436,7 @@ mod tests {
         assert!(bar(200., 200., 202.).needed());
     }
     fn skin(width: f64, expanded: f64, radius: f64) -> Indicator {
-        Indicator { width, expanded, radius, inset: 4., top: Some(6.), bottom: Some(7.), hold: 1., fade: 0.3, color: None }
+        Indicator { width, expanded, radius, inset: 4., top: Some(6.), bottom: Some(7.), hold: 1., fade: 0.3, color: None, track: None, over: [None; 2] }
     }
 
     #[test]

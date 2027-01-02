@@ -259,14 +259,14 @@ impl Scene {
         let mut right = b.items.end;
         let mut by = gpui::Point::default();
         if let Some(scroll) = &shown.scroll {
-            if scroll.band.items != a.items || scroll.thumb.is_none() || scroll.range().end != left + 1 || !a.viewport_images.is_empty()
+            if scroll.band.items != a.items || scroll.thumb.is_none() || scroll.range().end != left + scroll.bars() || !a.viewport_images.is_empty()
                 || !scroll.sample.finished && !scroll.panels.is_empty() && super::GlassPanel::needed(window.initial_effect_frame_time())
             { return false; }
             by = scroll.translation(scale);
-            left += 1;
-            if let Some(thumb) = scroll.knob(shown.time) {
+            left += scroll.bars();
+            for bar in scroll.shown_bars(shown.time).into_iter().flatten() {
                 let Some(next) = diff.new.get(right) else { return false };
-                if !thumb.same_quad(next, scale) { return false; }
+                if !bar.same_quad(next, scale) { return false; }
                 right += 1;
             }
         }

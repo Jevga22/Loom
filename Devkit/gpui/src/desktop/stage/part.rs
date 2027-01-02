@@ -878,10 +878,10 @@ impl Part {
     pub(super) fn scroll_offset(&self) -> Option<f64> {
         let Draw::Quad(step) = &self.draw else { return None };
         let QuadClock::Fade(clock) = step.clock else { return None };
-        Some(clock.offset())
+        clock.offset()
     }
 
-    pub(super) fn thumb(&self, after: usize, origin: f64) -> Option<TimedQuad> {
+    pub(super) fn thumb(&self, after: usize, origin: Option<f64>) -> Option<TimedQuad> {
         let Draw::Quad(step) = &self.draw else { return None };
         let QuadClock::Fade(clock) = step.clock else { return None };
         (self.items == (after..after + 1) && clock.offset() == origin && self.room.is_none()

@@ -36,6 +36,8 @@ fn skin(width: f64, expanded: f64) -> Indicator {
         hold: 1.,
         fade: 0.3,
         color: None,
+        track: None,
+        over: [None; 2],
     }
 }
 

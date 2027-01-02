@@ -304,7 +304,7 @@ fn the_scroll_skin_leaves_the_token_field_bar_alone() {
     assert_eq!(wide[0][2], 8.);
     window.surface.indicator = Some(loom_runtime::controls::scroll::Indicator {
         width: 14., expanded: 18., radius: 1., inset: 9., top: Some(10.), bottom: Some(10.),
-        hold: 3., fade: 2., color: None,
+        hold: 3., fade: 2., color: None, track: None, over: [None; 2],
     });
     window.page.step(&[], &[], window.surface, &mut Host).unwrap();
     assert_eq!(window.bars(), wide);

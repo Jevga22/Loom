@@ -45,6 +45,7 @@ pub struct ScrollerFade {
     age: f64,
     hold: f64,
     fade: f64,
+    is_track: bool,
 }
 
 impl ScrollerFade {
@@ -52,14 +53,15 @@ impl ScrollerFade {
         Self { age: self.age - start, ..self }
     }
 
-    pub fn offset(self) -> f64 { self.offset }
+    pub fn offset(self) -> Option<f64> { (!self.is_track).then_some(self.offset) }
 
     pub fn limit(self) -> f64 { (self.bar.content - self.bar.visible).max(0.) }
 
     pub fn following(self, offset: f64, elapsed: f64) -> (f64, f64, super::Rgba, f64) {
+        let (color, wait) = Self { age: 0., ..self }.sample(elapsed.max(0.));
+        if self.is_track { return (0., self.bar.track, color, wait); }
         let (start, _) = self.bar.knob(self.offset, self.scale);
         let (top, height) = self.bar.knob(offset, self.scale);
-        let (color, wait) = Self { age: 0., ..self }.sample(elapsed.max(0.));
         (top - start, height, color, wait)
     }
 
@@ -208,7 +210,7 @@ impl PageLayout {
             height,
         };
         let color = if self.native_loops || shown.style.is_some() {
-            shown.style.and_then(|s| s.color).unwrap_or_else(|| {
+            shown.style.and_then(|s| s.over[0].filter(|_| expanded).or(s.color)).unwrap_or_else(|| {
                 let mut color = self.theme.color(Ink::NONE, "secondary");
                 color[3] = 0.6;
                 color
@@ -220,20 +222,32 @@ impl PageLayout {
         };
         let clock = age.map(|age| {
             let (hold, fade) = shown.timing();
-            ScrollerFade { bar, offset: position.value, scale: self.scroller_scale(), color, age, hold, fade }
+            ScrollerFade { bar, offset: position.value, scale: self.scroller_scale(), color, age, hold, fade, is_track: false }
         });
         Some((Shell { frame: knob, radii: [radius; 4], smooth: false }, color, clock))
     }
 
+    fn scroller_track(&self, shown: Shown, frame: Frame) -> Option<(Shell, super::Rgba, Option<ScrollerFade>)> {
+        let style = shown.style?;
+        let color = style.over[1].filter(|_| shown.left.is_none()).or(style.track)?;
+        let (position, _, chrome) = scroll_position(&self.layout.tree, shown.element);
+        let bar = Scroller::over(&position, style.insets(shown.insets, chrome), 0.)?;
+        let (knob, _, clock) = self.scroller(shown, frame)?;
+        let shell = Shell { frame: Frame { y: frame.y + bar.start, height: bar.track, ..knob.frame }, ..knob };
+        Some((shell, color, clock.map(|clock| ScrollerFade { color, is_track: true, ..clock })))
+    }
+
     pub(super) fn put_scroller(&self, e: u32, frame: Frame, pen: &mut Pen<'_>) {
         if self.scrollers.hosted { return; }
-        let Some((shell, mut color, clock)) = self.shown_scroller(e).and_then(|s| self.scroller(s, frame)) else { return };
-        if let Some(clock) = clock {
-            let (sample, wait) = clock.sample(0.);
-            if !wait.is_finite() { return; }
-            pen.fade(clock, wait);
-            color = sample;
+        let Some(shown) = self.shown_scroller(e) else { return };
+        for (shell, mut color, clock) in [self.scroller(shown, frame), self.scroller_track(shown, frame)].into_iter().flatten() {
+            if let Some(clock) = clock {
+                let (sample, wait) = clock.sample(0.);
+                if !wait.is_finite() { return; }
+                pen.fade(clock, wait);
+                color = sample;
+            }
+            pen.put(Step::Fill { shell, color });
         }
-        pen.put(Step::Fill { shell, color });
     }
 }
